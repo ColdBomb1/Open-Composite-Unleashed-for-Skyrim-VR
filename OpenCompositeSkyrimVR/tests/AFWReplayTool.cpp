@@ -1032,17 +1032,29 @@ int main(int argc, char** argv)
         constants[38] = 1.0f;
     }
     if (options.noConfidenceBlend) {
-        const std::string original =
-            "float4 color = lerp(fallbackColor, warpedColor, warpConfidence);";
-        const std::string replacement =
-            "float4 color = (temporalMode > 0.5 && warpConfidence > 0.0) "
-            "? warpedColor : lerp(fallbackColor, warpedColor, warpConfidence);";
-        const size_t position = shaderSource.find(original);
-        if (position == std::string::npos) {
-            std::fprintf(stderr, "ERROR: confidence expression not found in captured shader\n");
-            return 1;
+        const std::string currentOriginal =
+            "&& (warpConfidence > 0.0 || exactCameraSampleValid))";
+        const std::string currentReplacement =
+            "&& (!sourceRayOOB && !firstProjectionOOB && !sourceOOB))";
+        const size_t currentPosition = shaderSource.find(currentOriginal);
+        if (currentPosition != std::string::npos) {
+            shaderSource.replace(currentPosition, currentOriginal.size(),
+                currentReplacement);
+        } else {
+            const std::string legacyOriginal =
+                "float4 color = lerp(fallbackColor, warpedColor, warpConfidence);";
+            const std::string legacyReplacement =
+                "float4 color = (temporalMode > 0.5 && warpConfidence > 0.0) "
+                "? warpedColor : lerp(fallbackColor, warpedColor, warpConfidence);";
+            const size_t legacyPosition = shaderSource.find(legacyOriginal);
+            if (legacyPosition == std::string::npos) {
+                std::fprintf(stderr,
+                    "ERROR: confidence expression not found in captured shader\n");
+                return 1;
+            }
+            shaderSource.replace(legacyPosition, legacyOriginal.size(),
+                legacyReplacement);
         }
-        shaderSource.replace(position, original.size(), replacement);
     }
     if (options.captureFitMv) {
         // Deliberately diagnostic: these coefficients were least-squares fitted

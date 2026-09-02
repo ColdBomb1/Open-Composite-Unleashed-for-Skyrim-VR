@@ -36,6 +36,8 @@ Texture2D<float2> historyMotionVectors : register(t4);
 Texture2D<float2> cameraMotionVectors : register(t5);
 RWTexture2D<float4> output     : register(u0);
 RWStructuredBuffer<uint> alignmentStats : register(u1);
+RWTexture2D<float2> warpMotionOutput : register(u2);
+RWTexture2D<float> warpedDepthOutput : register(u3);
 SamplerState linearClamp       : register(s0);
 
 cbuffer WarpParams : register(b0) {
@@ -112,6 +114,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
     uint groupIndex : SV_GroupIndex, uint3 groupId : SV_GroupID) {
     if (tid.x >= (uint)resolution.x || tid.y >= (uint)resolution.y)
         return;
+	warpMotionOutput[tid.xy] = float2(0.0, 0.0);
+	warpedDepthOutput[tid.xy] = 0.0;
 
     // Output pixel UV in the NEW (warped) view
     float2 uv = ((float2)tid.xy + 0.5) / resolution;
@@ -308,21 +312,28 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
     if (sourceRayOOB || firstProjectionOOB || sourceOOB)
         warpConfidence = 0.0;
 	float4 fallbackColor = temporalMode > 0.5 ? temporalFallback : nativeTargetColor;
-	// Blending an unwarped history sample into a valid temporal reprojection
-	// creates a literal double exposure. Temporal AFW therefore selects the
-	// warped sample outright when it is valid; confidence remains a soft blend
-	// for the legacy/non-temporal path and a validity gate at out-of-bounds areas.
-	// For exact stick-yaw reprojection, depth confidence must not punch holes
-	// back to the unwarped previous frame: that mixes two camera positions in a
-	// single eye. Use the exact camera sample for every in-bounds pixel. True
-	// out-of-bounds disocclusions retain the history fallback until a dedicated
-	// edge-fill pass is added.
-	bool exactCameraSampleValid = cameraMode > 0.5
+	// Blending or switching to an unwarped history sample at a depth edge creates
+	// a literal double exposure. In particular, the depth-ratio threshold used
+	// above reaches zero abruptly when the background behind a silhouette becomes
+	// sufficiently distant. Temporal AFW therefore keeps the reprojected sample
+	// for every in-bounds pixel, regardless of depth-edge confidence. Confidence
+	// remains a soft blend for the legacy/non-temporal path. True out-of-bounds
+	// disocclusions retain the history fallback until a dedicated edge-fill pass
+	// is added.
+	bool temporalSampleValid = temporalMode > 0.5
 	    && !sourceRayOOB && !firstProjectionOOB && !sourceOOB;
-	float4 color = (temporalMode > 0.5
-	    && (warpConfidence > 0.0 || exactCameraSampleValid))
+	float4 color = temporalSampleValid
 	    ? warpedColor
 	    : lerp(fallbackColor, warpedColor, warpConfidence);
+
+	// The AFW DLSS history is shared with this eye's authoritative render. Its
+	// immediately preceding input is therefore the native source frame sampled
+	// by this warp. Emit current-output -> source UV motion directly. This carries
+	// the same head, stick-turn, locomotion and object corrections as the color
+	// warp instead of rebuilding an incomplete head-only field later.
+	if (temporalMode > 0.5 && !sourceRayOOB && !firstProjectionOOB && !sourceOOB)
+		warpMotionOutput[tid.xy] = parallaxUV - uv;
+	warpedDepthOutput[tid.xy] = sourceOOB ? d : depthTex[finalDPix];
 
     if (debugMode > 11.5 && debugMode < 12.5)
         color = nativeTargetColor;
@@ -528,7 +539,7 @@ void ASWProvider::CaptureAFWDiagnostics(int sourceSlot, int sourceEye, int outpu
 		return;
 
 	constexpr uint64_t kCaptureWarmupNs = 10'000'000'000ull;
-	constexpr uint64_t kSustainedYawCaptureDelayNs = 750'000'000ull;
+	constexpr uint64_t kSustainedMotionCaptureDelayNs = 250'000'000ull;
 	const uint64_t nowNs = static_cast<uint64_t>(
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(
 	        std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -544,28 +555,37 @@ void ASWProvider::CaptureAFWDiagnostics(int sourceSlot, int sourceEye, int outpu
 	const float rotationMagnitude = fabsf(matrix[1]) + fabsf(matrix[2])
 	    + fabsf(matrix[4]) + fabsf(matrix[6]) + fabsf(matrix[8]) + fabsf(matrix[9]);
 	const float translationMagnitude = fabsf(matrix[3]) + fabsf(matrix[7]) + fabsf(matrix[11]);
-	const float locomotionMagnitude = fabsf(m_locoX) + fabsf(m_locoY) + fabsf(m_locoZ);
-	const float yawMagnitude = fabsf(m_locoYaw);
-	// Temporal AFW now intentionally uses an identity pose matrix because its
-	// current-eye motion-vector guide already contains head motion. Accept the
-	// independently recorded locomotion/yaw signals as capture triggers too;
-	// otherwise a thumbstick-turn capture can never pass this gate.
-	// This capture is deliberately yaw-only. Skyrim can emit isolated zero-yaw
-	// render submissions during a continuous turn, so leave an already-started
-	// wall-clock timer intact across those gaps. Locomotion must not consume it.
-	if (yawMagnitude < 0.0005f)
-		return;
-	// This diagnostic run is specifically validating the exact RSS yaw path.
-	// Do not consume the one-shot capture on the first turn frame, before both
-	// current->previous and previous->older matrices are available.
-	if (constants.cameraMode < 0.5f)
-		return;
-	if (m_afwSustainedYawEligibleAtNs == 0) {
-		m_afwSustainedYawEligibleAtNs = nowNs + kSustainedYawCaptureDelayNs;
-		OOVR_LOG("AFW CAPTURE: yaw detected; waiting 0.75 seconds for sustained turn");
+	const XrPosef& sourcePose = m_slotPose[sourceSlot][sourceEye];
+	const XrPosef& nativeTargetPose = m_slotPose[nativeTargetSlot][outputEye];
+	const float orientationDot = std::clamp(fabsf(
+		sourcePose.orientation.x * nativeTargetPose.orientation.x
+		+ sourcePose.orientation.y * nativeTargetPose.orientation.y
+		+ sourcePose.orientation.z * nativeTargetPose.orientation.z
+		+ sourcePose.orientation.w * nativeTargetPose.orientation.w), 0.0f, 1.0f);
+	const float headRotationDelta = 2.0f * acosf(orientationDot);
+	const float headDx = nativeTargetPose.position.x - sourcePose.position.x;
+	const float headDy = nativeTargetPose.position.y - sourcePose.position.y;
+	const float headDz = nativeTargetPose.position.z - sourcePose.position.z;
+	const float headTranslationDelta = sqrtf(
+		headDx * headDx + headDy * headDy + headDz * headDz);
+
+	// Wait for deliberate headset motion rather than controller locomotion/yaw.
+	// The same-eye source and native target are two AFW generations apart, so
+	// these small thresholds reject normal tracking jitter while accepting a
+	// slow lean or head turn. Requiring a short continuous interval avoids
+	// consuming the one-shot bundle on the first barely-moving frame.
+	const bool headMotion = headRotationDelta >= 0.004f
+		|| headTranslationDelta >= 0.002f;
+	if (!headMotion) {
+		m_afwSustainedMotionEligibleAtNs = 0;
 		return;
 	}
-	if (nowNs < m_afwSustainedYawEligibleAtNs)
+	if (m_afwSustainedMotionEligibleAtNs == 0) {
+		m_afwSustainedMotionEligibleAtNs = nowNs + kSustainedMotionCaptureDelayNs;
+		OOVR_LOG("AFW CAPTURE: head motion detected; waiting 0.25 seconds for sustained motion");
+		return;
+	}
+	if (nowNs < m_afwSustainedMotionEligibleAtNs)
 		return;
 
 	const std::filesystem::path folder = AFWCaptureRoot()
@@ -644,9 +664,10 @@ void ASWProvider::CaptureAFWDiagnostics(int sourceSlot, int sourceEye, int outpu
 			manifest << '[' << f.angleLeft << ',' << f.angleRight << ','
 			    << f.angleUp << ',' << f.angleDown << ']';
 		};
-		manifest << "{\n  \"formatVersion\": 3,\n"
+		manifest << "{\n  \"formatVersion\": 4,\n"
 		    << "  \"captureWarmupSeconds\": 10,\n"
-		    << "  \"sustainedYawDelaySeconds\": 0.75,\n"
+		    << "  \"captureTrigger\": \"sustainedHeadMotion\",\n"
+		    << "  \"sustainedMotionDelaySeconds\": 0.25,\n"
 		    << "  \"sourceSlot\": " << sourceSlot << ",\n"
 		    << "  \"nativeTargetSlot\": " << nativeTargetSlot << ",\n"
 		    << "  \"sourceEye\": " << sourceEye << ",\n"
@@ -692,6 +713,8 @@ void ASWProvider::CaptureAFWDiagnostics(int sourceSlot, int sourceEye, int outpu
 		    << "  \"warpSlotFraction\": " << m_slotFraction << ",\n"
 		    << "  \"rotationMagnitudeDiagnostic\": " << rotationMagnitude << ",\n"
 		    << "  \"translationMagnitudeGameUnits\": " << translationMagnitude << ",\n"
+		    << "  \"headRotationDeltaRadians\": " << headRotationDelta << ",\n"
+		    << "  \"headTranslationDeltaMeters\": " << headTranslationDelta << ",\n"
 		    << "  \"constantsFile\": \"warp_constants.bin\",\n"
 		    << "  \"shaderFile\": \"warp_shader.hlsl\"\n}\n";
 		ok = manifest.good() && ok;
@@ -794,13 +817,24 @@ ASWProvider::~ASWProvider()
 
 bool ASWProvider::Initialize(ID3D11Device* device, uint32_t eyeWidth, uint32_t eyeHeight)
 {
+	return Initialize(device, eyeWidth, eyeHeight, eyeWidth, eyeHeight);
+}
+
+bool ASWProvider::Initialize(ID3D11Device* device, uint32_t renderWidth,
+    uint32_t renderHeight, uint32_t outputWidth, uint32_t outputHeight)
+{
 	if (m_ready) return true;
-	if (!device || eyeWidth == 0 || eyeHeight == 0) return false;
+	if (!device || renderWidth == 0 || renderHeight == 0
+	    || outputWidth == 0 || outputHeight == 0)
+		return false;
 
-	OOVR_LOGF("ASW: Initializing — per-eye %ux%u", eyeWidth, eyeHeight);
+	OOVR_LOGF("ASW: Initializing — render %ux%u, output %ux%u per eye",
+	    renderWidth, renderHeight, outputWidth, outputHeight);
 
-	m_eyeWidth = eyeWidth;
-	m_eyeHeight = eyeHeight;
+	m_eyeWidth = renderWidth;
+	m_eyeHeight = renderHeight;
+	m_outputWidth = outputWidth;
+	m_outputHeight = outputHeight;
 	m_device = device;
 	m_device->AddRef(); // prevent device destruction while ASW holds a reference
 
@@ -816,20 +850,26 @@ bool ASWProvider::Initialize(ID3D11Device* device, uint32_t eyeWidth, uint32_t e
 		return false;
 	}
 
-	if (!CreateOutputSwapchain(eyeWidth * 2, eyeHeight)) {
+	if (!CreateOutputSwapchain(m_outputWidth * 2, m_outputHeight)) {
 		OOVR_LOG("ASW: Failed to create output swapchain");
 		Shutdown();
 		return false;
 	}
 
-	if (!CreateDepthSwapchain(eyeWidth * 2, eyeHeight)) {
-		OOVR_LOG("ASW: Failed to create depth swapchain (non-fatal — depth layer disabled)");
-		// Non-fatal: ASW works without depth, just no depth attachment for the runtime
+	if (m_eyeWidth == m_outputWidth && m_eyeHeight == m_outputHeight) {
+		if (!CreateDepthSwapchain(m_outputWidth * 2, m_outputHeight)) {
+			OOVR_LOG("ASW: Failed to create depth swapchain (non-fatal — depth layer disabled)");
+			// Non-fatal: ASW works without depth, just no depth attachment for the runtime
+		}
+	} else {
+		m_depthLayerValid = false;
+		OOVR_LOG("ASW: Skipping XR depth layer because render and output resolutions differ");
 	}
 
 	m_ready = true;
 	InvalidateCachedFrame();
-	OOVR_LOGF("ASW: Initialized — %ux%u per eye, compute shader ready", eyeWidth, eyeHeight);
+	OOVR_LOGF("ASW: Initialized — render %ux%u, output %ux%u per eye, compute shader ready",
+	    m_eyeWidth, m_eyeHeight, m_outputWidth, m_outputHeight);
 	return true;
 }
 
@@ -1000,6 +1040,21 @@ bool ASWProvider::CreateStagingTextures(ID3D11Device* device)
 		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
 		hr = device->CreateUnorderedAccessView(m_warpedOutput[eye], &uavDesc, &m_uavOutput[eye]);
 		if (FAILED(hr)) { OOVR_LOGF("ASW: CreateUAV output[%d] failed", eye); return false; }
+
+		desc.Format = DXGI_FORMAT_R16G16_FLOAT;
+		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+		hr = device->CreateTexture2D(&desc, nullptr, &m_warpMotionOutput[eye]);
+		if (FAILED(hr)) { OOVR_LOGF("AFW: CreateTexture2D warp MV[%d] failed", eye); return false; }
+		uavDesc.Format = DXGI_FORMAT_R16G16_FLOAT;
+		hr = device->CreateUnorderedAccessView(m_warpMotionOutput[eye], &uavDesc, &m_uavWarpMotion[eye]);
+		if (FAILED(hr)) { OOVR_LOGF("AFW: CreateUAV warp MV[%d] failed", eye); return false; }
+
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
+		hr = device->CreateTexture2D(&desc, nullptr, &m_warpDepthOutput[eye]);
+		if (FAILED(hr)) { OOVR_LOGF("AFW: CreateTexture2D warp depth[%d] failed", eye); return false; }
+		uavDesc.Format = DXGI_FORMAT_R32_FLOAT;
+		hr = device->CreateUnorderedAccessView(m_warpDepthOutput[eye], &uavDesc, &m_uavWarpDepth[eye]);
+		if (FAILED(hr)) { OOVR_LOGF("AFW: CreateUAV warp depth[%d] failed", eye); return false; }
 	}
 
 	m_depthWidth = m_eyeWidth;
@@ -1012,6 +1067,10 @@ bool ASWProvider::CreateStagingTextures(ID3D11Device* device)
 void ASWProvider::ReleaseStagingTextures()
 {
 	for (int i = 0; i < 2; i++) {
+		if (m_uavWarpDepth[i]) { m_uavWarpDepth[i]->Release(); m_uavWarpDepth[i] = nullptr; }
+		if (m_warpDepthOutput[i]) { m_warpDepthOutput[i]->Release(); m_warpDepthOutput[i] = nullptr; }
+		if (m_uavWarpMotion[i]) { m_uavWarpMotion[i]->Release(); m_uavWarpMotion[i] = nullptr; }
+		if (m_warpMotionOutput[i]) { m_warpMotionOutput[i]->Release(); m_warpMotionOutput[i] = nullptr; }
 		if (m_uavOutput[i]) { m_uavOutput[i]->Release(); m_uavOutput[i] = nullptr; }
 		if (m_warpedOutput[i]) { m_warpedOutput[i]->Release(); m_warpedOutput[i] = nullptr; }
 	}
@@ -1052,22 +1111,32 @@ bool ASWProvider::ResizeColorPath(uint32_t eyeW, uint32_t eyeH)
 	}
 	m_depthSwapchainImages.clear();
 
+	const bool outputFollowedRender = m_outputWidth == m_eyeWidth
+	    && m_outputHeight == m_eyeHeight;
 	m_eyeWidth = eyeW;
 	m_eyeHeight = eyeH;
+	if (outputFollowedRender) {
+		m_outputWidth = eyeW;
+		m_outputHeight = eyeH;
+	}
 
 	if (!CreateStagingTextures(m_device)) {
 		OOVR_LOG("ASW: adaptive resize FAILED (staging) — disabling");
 		m_ready = false;
 		return false;
 	}
-	if (!CreateOutputSwapchain(eyeW * 2, eyeH)) {
+	if (!CreateOutputSwapchain(m_outputWidth * 2, m_outputHeight)) {
 		OOVR_LOG("ASW: adaptive resize FAILED (output swapchain) — disabling");
 		m_ready = false;
 		return false;
 	}
-	if (!CreateDepthSwapchain(eyeW * 2, eyeH)) {
-		// Depth layer is optional — keep going without it
-		OOVR_LOG("ASW: adaptive resize: depth swapchain recreation failed (depth layer disabled)");
+	if (m_eyeWidth == m_outputWidth && m_eyeHeight == m_outputHeight) {
+		if (!CreateDepthSwapchain(m_outputWidth * 2, m_outputHeight)) {
+			// Depth layer is optional — keep going without it
+			OOVR_LOG("ASW: adaptive resize: depth swapchain recreation failed (depth layer disabled)");
+		}
+	} else {
+		m_depthLayerValid = false;
 	}
 	return true;
 }
@@ -1165,10 +1234,10 @@ bool ASWProvider::CreateOutputSwapchain(uint32_t width, uint32_t height)
 XrRect2Di ASWProvider::GetOutputRect(int eye) const
 {
 	XrRect2Di rect = {};
-	rect.offset.x = eye * (int32_t)m_eyeWidth;
+	rect.offset.x = eye * (int32_t)m_outputWidth;
 	rect.offset.y = 0;
-	rect.extent.width = (int32_t)m_eyeWidth;
-	rect.extent.height = (int32_t)m_eyeHeight;
+	rect.extent.width = (int32_t)m_outputWidth;
+	rect.extent.height = (int32_t)m_outputHeight;
 	return rect;
 }
 
@@ -1306,7 +1375,8 @@ bool ASWProvider::CacheFrame(int eye, ID3D11DeviceContext* ctx,
 		return failGeneration();
 
 	// The XR depth layer needs depth at the eye size; the parallax warp does not.
-	m_depthLayerValid = (m_depthWidth == m_eyeWidth && m_depthHeight == m_eyeHeight);
+	m_depthLayerValid = (m_depthWidth == m_eyeWidth && m_depthHeight == m_eyeHeight
+	    && m_eyeWidth == m_outputWidth && m_eyeHeight == m_outputHeight);
 
 	// Copy color (game eye texture → cached)
 	if (colorTex && colorRegion) {
@@ -1407,8 +1477,15 @@ bool ASWProvider::WarpFrame(int eye, ID3D11DeviceContext* ctx,
 {
 	if (eye < 0 || eye > 1 || m_publishedSlot < 0)
 		return false;
-	return WarpFrameFromSource(m_publishedSlot, eye, eye, ctx, newPose,
-	    m_slotFov[m_publishedSlot][eye], false, m_publishedSlot);
+	if (!WarpFrameFromSource(m_publishedSlot, eye, eye, ctx, newPose,
+	        m_slotFov[m_publishedSlot][eye], false, m_publishedSlot))
+		return false;
+	m_preparedSourceSlot[eye] = m_publishedSlot;
+	m_preparedTemporalAFW[eye] = false;
+	m_preparedTargetPose[eye] = newPose;
+	BuildPoseDeltaMatrix(newPose, m_slotPose[m_publishedSlot][eye],
+	    m_preparedPoseDelta[eye]);
+	return true;
 }
 
 bool ASWProvider::PrepareAlternateFrame(int sourceEye, ID3D11DeviceContext* ctx,
@@ -1433,6 +1510,17 @@ bool ASWProvider::PrepareAlternateFrame(int sourceEye, ID3D11DeviceContext* ctx,
 	        targetPoses[partnerEye], targetFovs[partnerEye], true,
 	        m_publishedSlot))
 		return false;
+
+	m_preparedSourceSlot[sourceEye] = m_publishedSlot;
+	m_preparedSourceSlot[partnerEye] = m_previousPublishedSlot;
+	m_preparedTemporalAFW[sourceEye] = false;
+	m_preparedTemporalAFW[partnerEye] = true;
+	for (int eye = 0; eye < 2; ++eye) {
+		m_preparedTargetPose[eye] = targetPoses[eye];
+		BuildPoseDeltaMatrix(targetPoses[eye],
+		    m_slotPose[m_preparedSourceSlot[eye]][eye],
+		    m_preparedPoseDelta[eye]);
+	}
 
 	return true;
 }
@@ -1685,9 +1773,11 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	ctx->CSSetShaderResources(0, 6, srvs);
 	ID3D11UnorderedAccessView* uavs[] = {
 		m_uavOutput[outputEye],
-		collectAlignment ? m_alignmentStatsUAV : nullptr
+		collectAlignment ? m_alignmentStatsUAV : nullptr,
+		m_uavWarpMotion[outputEye],
+		m_uavWarpDepth[outputEye]
 	};
-	ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+	ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 	ctx->CSSetConstantBuffers(0, 1, &m_constantBuffer);
 	ctx->CSSetSamplers(0, 1, &m_linearSampler);
 
@@ -1697,9 +1787,9 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 
 	// Unbind to avoid hazards
 	ID3D11ShaderResourceView* nullSRVs[6] = {};
-	ID3D11UnorderedAccessView* nullUAVs[2] = {};
+	ID3D11UnorderedAccessView* nullUAVs[4] = {};
 	ctx->CSSetShaderResources(0, 6, nullSRVs);
-	ctx->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
+	ctx->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
 	ctx->CSSetShader(nullptr, nullptr, 0);
 
 	if (queueAlignmentReadback) {
@@ -1757,11 +1847,56 @@ bool ASWProvider::SubmitWarpedOutput(ID3D11DeviceContext* ctx, bool submitDepth)
 		return false;
 	}
 	ID3D11Texture2D* target = m_outputSwapchainImages[idx];
-	// Copy warped output (translation-corrected) into stereo-combined swapchain
-	ctx->CopySubresourceRegion(target, 0,
-	    0, 0, 0, m_warpedOutput[0], 0, nullptr); // left eye at x=0
-	ctx->CopySubresourceRegion(target, 0,
-	    m_eyeWidth, 0, 0, m_warpedOutput[1], 0, nullptr); // right eye at x=eyeWidth
+	if (m_warpUpscaleCallback) {
+		ID3D11Texture2D* upscaled[2] = {};
+		bool upscaleOk = true;
+		for (int eye = 0; eye < 2; ++eye) {
+			const int slot = m_preparedSourceSlot[eye] >= 0
+			    ? m_preparedSourceSlot[eye] : m_publishedSlot;
+			WarpUpscaleParams params = {};
+			params.eye = eye;
+			params.ctx = ctx;
+			params.warpedColor = m_warpedOutput[eye];
+			params.cachedDepth = m_preparedTemporalAFW[eye]
+			    ? m_warpDepthOutput[eye] : m_cachedDepth[slot][eye];
+			params.renderW = m_eyeWidth;
+			params.renderH = m_eyeHeight;
+			params.outputW = m_outputWidth;
+			params.outputH = m_outputHeight;
+			params.nearZ = m_slotNear[slot];
+			params.farZ = m_slotFar[slot];
+			params.cachedPose = m_slotPose[slot][eye];
+			params.warpPose = m_preparedTargetPose[eye];
+			params.cachedFov = m_slotFov[slot][eye];
+			memcpy(params.poseDeltaMatrix, m_preparedPoseDelta[eye],
+			    sizeof(params.poseDeltaMatrix));
+			params.sourceJitterX = m_slotJitter[slot][eye][0];
+			params.sourceJitterY = m_slotJitter[slot][eye][1];
+			params.temporalAFW = m_preparedTemporalAFW[eye];
+			if (!m_warpUpscaleCallback(params, &upscaled[eye]) || !upscaled[eye]) {
+				upscaleOk = false;
+				break;
+			}
+		}
+		if (!upscaleOk) {
+			static int s_upscaleFailures = 0;
+			if (s_upscaleFailures++ < 8)
+				OOVR_LOG("AFW: warp upscale callback failed; falling back to native stereo");
+			XrSwapchainImageReleaseInfo rel = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+			xrReleaseSwapchainImage(m_outputSwapchain, &rel);
+			return false;
+		}
+		ctx->CopySubresourceRegion(target, 0,
+		    0, 0, 0, upscaled[0], 0, nullptr);
+		ctx->CopySubresourceRegion(target, 0,
+		    m_outputWidth, 0, 0, upscaled[1], 0, nullptr);
+	} else {
+		// Native-resolution path: copy both render-resolution warp results directly.
+		ctx->CopySubresourceRegion(target, 0,
+		    0, 0, 0, m_warpedOutput[0], 0, nullptr);
+		ctx->CopySubresourceRegion(target, 0,
+		    m_outputWidth, 0, 0, m_warpedOutput[1], 0, nullptr);
+	}
 
 	// No manual Flush() — xrReleaseSwapchainImage handles GPU synchronization
 	XrSwapchainImageReleaseInfo relInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
@@ -1853,5 +1988,8 @@ void ASWProvider::Shutdown()
 
 	m_eyeWidth = 0;
 	m_eyeHeight = 0;
+	m_outputWidth = 0;
+	m_outputHeight = 0;
+	m_warpUpscaleCallback = nullptr;
 	OOVR_LOG("ASW: Shutdown");
 }

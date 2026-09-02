@@ -24,12 +24,7 @@ public:
 	/// @param eyeHeight Per-eye render height
 	bool Initialize(ID3D11Device* device, uint32_t eyeWidth, uint32_t eyeHeight);
 	bool Initialize(ID3D11Device* device, uint32_t renderWidth, uint32_t renderHeight,
-	    uint32_t outputWidth, uint32_t outputHeight)
-	{
-		(void)outputWidth;
-		(void)outputHeight;
-		return Initialize(device, renderWidth, renderHeight);
-	}
+	    uint32_t outputWidth, uint32_t outputHeight);
 	void Shutdown();
 	bool IsReady() const { return m_ready; }
 	void TryFinishShaderCompilation() {}
@@ -107,6 +102,13 @@ public:
 		if (slot >= 0 && slot < (int)kCacheSlotCount)
 			m_slotDisplayTime[slot] = t;
 	}
+	void SetSlotJitter(int eye, float jitterX, float jitterY)
+	{
+		if (eye >= 0 && eye < 2) {
+			m_slotJitter[m_buildSlot][eye][0] = jitterX;
+			m_slotJitter[m_buildSlot][eye][1] = jitterY;
+		}
+	}
 	void InvalidateCachedFrame()
 	{
 		m_publishedSlot = -1;
@@ -119,6 +121,8 @@ public:
 		m_slotHasCameraMV[1][0] = m_slotHasCameraMV[1][1] = false;
 		m_slotTurnStickActive[0] = false;
 		m_slotTurnStickActive[1] = false;
+		m_preparedSourceSlot[0] = m_preparedSourceSlot[1] = -1;
+		m_preparedTemporalAFW[0] = m_preparedTemporalAFW[1] = false;
 	}
 
 	/// Cached pose/FOV for building projection views during injection
@@ -159,11 +163,18 @@ public:
 		XrPosef warpPose;
 		XrFovf cachedFov;
 		float poseDeltaMatrix[16];
+		float sourceJitterX, sourceJitterY;
+		// True only for the eye reconstructed from the preceding AFW generation.
+		// The authoritative eye can reuse the normal per-eye upscaler output.
+		bool temporalAFW;
 	};
 	using WarpUpscaleCallback = bool (*)(const WarpUpscaleParams& params, ID3D11Texture2D** outResult);
-	void SetWarpUpscaleCallback(WarpUpscaleCallback cb) { (void)cb; }
-	bool HasWarpUpscaleCallback() const { return false; }
-	ID3D11Texture2D* GetWarpMVTex(int eye) const { (void)eye; return nullptr; }
+	void SetWarpUpscaleCallback(WarpUpscaleCallback cb) { m_warpUpscaleCallback = cb; }
+	bool HasWarpUpscaleCallback() const { return m_warpUpscaleCallback != nullptr; }
+	ID3D11Texture2D* GetWarpMVTex(int eye) const
+	{
+		return eye >= 0 && eye < 2 ? m_warpMotionOutput[eye] : nullptr;
+	}
 
 	void CacheStencil(int eye, ID3D11DeviceContext* ctx, ID3D11Texture2D* tex, const D3D11_BOX* region)
 	{
@@ -223,7 +234,7 @@ public:
 		// window only after AFW resumes valid gameplay frames.
 		if (paused && !m_afwCaptureComplete) {
 			m_afwCaptureEligibleAtNs = 0;
-			m_afwSustainedYawEligibleAtNs = 0;
+			m_afwSustainedMotionEligibleAtNs = 0;
 		}
 	}
 	bool IsPaused() const { return m_paused; }
@@ -273,18 +284,22 @@ private:
 	bool m_injectionWanted = true;
 	bool m_afwCaptureComplete = false;
 	uint64_t m_afwCaptureEligibleAtNs = 0;
-	uint64_t m_afwSustainedYawEligibleAtNs = 0;
+	uint64_t m_afwSustainedMotionEligibleAtNs = 0;
 	// Stick locomotion delta for warp correction (view space, new − old, game units)
 	float m_locoX = 0.0f, m_locoY = 0.0f, m_locoZ = 0.0f;
 	float m_locoYaw = 0.0f; // stick yaw delta (old − new, radians)
 	bool m_turnStickActive = false;
 	float m_slotFraction = 0.5f; // warp position within the game frame (0..1)
 	uint32_t m_eyeWidth = 0, m_eyeHeight = 0;
+	// AFW is generated at render resolution, then an optional DLSS/FSR callback
+	// produces the display-resolution images copied into this XR swapchain.
+	uint32_t m_outputWidth = 0, m_outputHeight = 0;
 	// Depth cache dims — differ from eye dims when an external render-scale mod
 	// upscales the submitted frame while depth stays at render resolution.
 	uint32_t m_depthWidth = 0, m_depthHeight = 0;
 	bool m_depthLayerValid = true;
 	ID3D11Device* m_device = nullptr; // kept for obtaining immediate context in XrBackend
+	WarpUpscaleCallback m_warpUpscaleCallback = nullptr;
 
 	// Compute shader
 	ID3D11ComputeShader* m_warpCS = nullptr;
@@ -321,6 +336,10 @@ private:
 	// Per-eye warped output (compute shader writes here)
 	ID3D11Texture2D* m_warpedOutput[2] = {};
 	ID3D11UnorderedAccessView* m_uavOutput[2] = {};
+	ID3D11Texture2D* m_warpMotionOutput[2] = {};
+	ID3D11UnorderedAccessView* m_uavWarpMotion[2] = {};
+	ID3D11Texture2D* m_warpDepthOutput[2] = {};
+	ID3D11UnorderedAccessView* m_uavWarpDepth[2] = {};
 
 	// Stereo-combined XR swapchain for warped output (both eyes side-by-side)
 	XrSwapchain m_outputSwapchain = {};
@@ -339,6 +358,7 @@ private:
 	float m_slotNear[kCacheSlotCount] = { 0.1f, 0.1f };
 	float m_slotFar[kCacheSlotCount] = { 10000.0f, 10000.0f };
 	XrTime m_slotDisplayTime[kCacheSlotCount] = {};
+	float m_slotJitter[kCacheSlotCount][2][2] = {};
 	float m_slotLocoYaw[kCacheSlotCount] = {};
 	bool m_slotTurnStickActive[kCacheSlotCount] = {};
 	// Exact render-camera motion used by the DLSS/FSR camera-MV path. The
@@ -348,6 +368,13 @@ private:
 	int m_publishedSlot = -1;
 	int m_previousPublishedSlot = -1;
 	int m_buildSlot = 0;
+	// Source generation and target pose used for each eye in the most recently
+	// prepared output. The authoritative eye comes from the newest generation;
+	// its reconstructed partner comes from the previous generation.
+	int m_preparedSourceSlot[2] = { -1, -1 };
+	bool m_preparedTemporalAFW[2] = { false, false };
+	XrPosef m_preparedTargetPose[2] = {};
+	float m_preparedPoseDelta[2][16] = {};
 	// Eyes successfully written for the in-progress generation.
 	uint8_t m_cacheBuildEyeMask = 0;
 

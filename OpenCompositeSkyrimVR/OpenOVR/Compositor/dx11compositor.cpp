@@ -1271,6 +1271,22 @@ static bool AFWRasterSuppressionRequested()
 		&& !s_pBridge->isMenuOpen;
 }
 
+// The game still submits both eye textures when AFW suppresses one eye's main
+// raster work. Upscalers must follow the same authoritative-eye selection or
+// they would spend a full evaluation on the intentionally omitted eye.
+static bool AFWSingleEyeRenderActive()
+{
+	return oovr_global_configuration.AFWEnabled()
+		&& oovr_global_configuration.AFWRenderSkip()
+		&& AFWRasterSuppressionRequested();
+}
+
+static bool AFWOmittedSubmitEye(int eye)
+{
+	return AFWSingleEyeRenderActive()
+		&& static_cast<uint32_t>(eye) != s_pBridge->afwRenderEye;
+}
+
 static ID3D11RasterizerState* GetAFWScissorRasterizer(ID3D11RasterizerState* original)
 {
 	if (!original)
@@ -1818,6 +1834,19 @@ static bool s_hasPrevVP[2] = { false, false };
 static XrPosef s_prevWarpPose[2] = {};
 static bool s_hasPrevWarpPose[2] = { false, false };
 
+#ifdef OC_HAS_DLSS
+// Set only after this submitted eye successfully completed the normal DLSS
+// evaluation. The authoritative AFW eye reuses that output instead of paying
+// for a second warp-DLSS evaluation of identical current-frame color.
+static bool s_dlssMainOutputFresh[2] = { false, false };
+// AFW feeds each eye's normal DLSS handle on every game generation: a native
+// authoritative input, then a reconstructed input, alternating. Track the real
+// generation interval independently of the normal path, which only runs for
+// each eye every other generation under render suppression.
+static std::chrono::steady_clock::time_point s_dlssAFWLastFrameTime;
+static float s_dlssAFWFrameDeltaMs = 11.1f;
+#endif
+
 #ifdef OC_HAS_FSR3
 // Per-eye previous warp pose for FSR3's separate ASW temporal history.
 static XrPosef s_fsr3PrevWarpPose[2] = {};
@@ -1843,6 +1872,14 @@ static bool s_cmvHasPrevActorPos = false;
 static float s_cmvPrevCamZ = 0.0f;  // Previous NiCamera::world.translate.z
 static bool s_cmvHasPrevCamZ = false;
 static float s_cmvLocoDx = 0.0f, s_cmvLocoDy = 0.0f, s_cmvLocoDz = 0.0f; // Shared: computed on eye 0, reused for eye 1
+
+// AFW has its own camera-MV cadence. Keep this state separate from the DLSS/
+// FSR path so combined locomotion + stick yaw works when no upscaler is active.
+static float s_afwPrevActorPos[2] = {};
+static bool s_afwHasPrevActorPos = false;
+static float s_afwPrevCamZ = 0.0f;
+static bool s_afwHasPrevCamZ = false;
+static float s_afwLocoDx = 0.0f, s_afwLocoDy = 0.0f, s_afwLocoDz = 0.0f;
 
 // Inject locomotion translation into a column-major VP matrix.
 // adjustedVP = VP * T^{-1} where T = translation by (dx, dy, dz).
@@ -3625,7 +3662,29 @@ static bool ComputeWarpPoseClipToClip(const XrPosef& prev, const XrPosef& cur,
 
 static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3D11Texture2D** outResult)
 {
-	if (!s_dlssUpscaler || !s_dlssUpscaler->IsReady() || !p.warpedColor || !outResult)
+	if (!s_dlssUpscaler || !s_dlssUpscaler->IsReady() || !outResult
+	    || p.eye < 0 || p.eye > 1)
+		return false;
+	*outResult = nullptr;
+
+	const bool continuousAFWHistory = AFWSingleEyeRenderActive();
+
+	// PrepareAlternateFrame sends the newly rendered eye through an identity
+	// warp only to normalize OpenVR bounds. Its normal DLSS output already has
+	// the correct color, eye, dimensions and temporal history, so reuse it.
+	if (continuousAFWHistory && !p.temporalAFW) {
+		if (!s_dlssMainOutputFresh[p.eye])
+			return false;
+		*outResult = s_dlssUpscaler->GetOutputDX11(p.eye);
+		static bool s_loggedAuthoritativeReuse = false;
+		if (!s_loggedAuthoritativeReuse && *outResult) {
+			s_loggedAuthoritativeReuse = true;
+			OOVR_LOG("AFW DLSS: reusing authoritative eye's normal DLSS output; two-pass path active");
+		}
+		return *outResult != nullptr;
+	}
+
+	if (!p.warpedColor)
 		return false;
 
 	ID3D11Device* dev = nullptr;
@@ -3714,12 +3773,11 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 	s_prevWarpPose[p.eye] = p.warpPose;
 	s_hasPrevWarpPose[p.eye] = true;
 
-	// Warp jitter: zero. The warp shader doesn't apply sub-pixel jitter to its output,
-	// so telling DLSS about fake jitter would cause it to misalign temporal history.
-	// Warp DLSS normally accumulates center-sampled frames (no sub-pixel diversity).
-	// aswUpscalerReset can force spatial-only warp upscaling when this separate
-	// history causes trails on thin alpha-tested geometry.
-	float warpJitterX = 0.0f, warpJitterY = 0.0f;
+	// Under AFW this reconstructed input immediately follows the authoritative
+	// native source in the same per-eye DLSS history, and it retains that source's
+	// projection phase. Legacy ASW keeps its proven zero-jitter private history.
+	float warpJitterX = continuousAFWHistory ? p.sourceJitterX : 0.0f;
+	float warpJitterY = continuousAFWHistory ? p.sourceJitterY : 0.0f;
 
 	// 2. Get warp MVs. Prefer the simple-mode shader-produced texture (which
 	// includes both head and game-MV contributions — correct for locomotion /
@@ -3768,7 +3826,20 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 	params.depthSourceRegion = nullptr;
 	params.jitterX = warpJitterX;
 	params.jitterY = warpJitterY;
-	params.deltaTimeMs = 11.1f;
+	if (continuousAFWHistory) {
+		params.deltaTimeMs = s_dlssAFWFrameDeltaMs;
+	} else {
+		static std::chrono::steady_clock::time_point s_lastWarpDispatch[2];
+		const auto warpNow = std::chrono::steady_clock::now();
+		float warpDeltaMs = 22.2f;
+		if (s_lastWarpDispatch[p.eye].time_since_epoch().count() > 0) {
+			const auto delta = std::chrono::duration_cast<std::chrono::microseconds>(
+			    warpNow - s_lastWarpDispatch[p.eye]);
+			warpDeltaMs = std::clamp(delta.count() / 1000.0f, 1.0f, 100.0f);
+		}
+		s_lastWarpDispatch[p.eye] = warpNow;
+		params.deltaTimeMs = warpDeltaMs;
+	}
 	params.renderWidth = p.renderW;
 	params.renderHeight = p.renderH;
 	params.outputWidth = p.outputW;
@@ -3779,8 +3850,11 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 	// Optional spatial-only ASW upscaler mode. Synthetic ASW frames do not have
 	// the same jittered source history as real game frames, so accumulated warp
 	// history can drift on thin alpha-tested foliage while moving.
+	const uint8_t historyEyeBit = static_cast<uint8_t>(1u << p.eye);
 	params.reset = oovr_global_configuration.ASWUpscalerReset()
-	    || (!hasValidMVs && !aswProvidedMVs);
+	    || (!hasValidMVs && !aswProvidedMVs)
+	    || (continuousAFWHistory
+	        && (s_bridgeTemporalResetEyeMask & historyEyeBit) != 0);
 	params.mvScaleX = (float)p.renderW;
 	params.mvScaleY = (float)p.renderH;
 	params.biasMask = warpBiasMask;
@@ -3804,8 +3878,12 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 		}
 	}
 
-	// Use separate warp DLSS handles (2-3) — independent from game history.
-	if (!s_dlssUpscaler->DispatchWarp(p.eye, p.ctx, params)) {
+	// AFW alternates native and reconstructed inputs through one continuous
+	// per-eye history. Legacy injected ASW retains its separate warp handles.
+	const bool dispatched = continuousAFWHistory
+	    ? s_dlssUpscaler->Dispatch(p.eye, p.ctx, params)
+	    : s_dlssUpscaler->DispatchWarp(p.eye, p.ctx, params);
+	if (!dispatched) {
 		static int s_warpFail = 0;
 		if (s_warpFail++ < 5)
 			OOVR_LOGF("DLSS warp: DispatchWarp failed eye=%d render=%ux%u output=%ux%u",
@@ -3813,7 +3891,11 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 		return false;
 	}
 
-	*outResult = s_dlssUpscaler->GetWarpOutputDX11(p.eye);
+	if (continuousAFWHistory)
+		s_bridgeTemporalResetEyeMask &= static_cast<uint8_t>(~historyEyeBit);
+	*outResult = continuousAFWHistory
+	    ? s_dlssUpscaler->GetOutputDX11(p.eye)
+	    : s_dlssUpscaler->GetWarpOutputDX11(p.eye);
 	return (*outResult != nullptr);
 }
 #endif
@@ -6090,7 +6172,8 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 	    && ValidateBridgeTexture(bridgeResources.mvTexture, "MV")
 	    && oovr_global_configuration.DlssEnabled()
 	    && (oovr_global_configuration.FsrRenderScale() < 0.99f || oovr_global_configuration.DlssPreset() == 4)
-	    && !isOverlay && !swapchain_rtvs.empty()) {
+	    && !isOverlay && !swapchain_rtvs.empty()
+	    && !AFWOmittedSubmitEye(s_currentEyeIdx)) {
 
 		{
 			static bool s_dlssFirstLog = false;
@@ -6457,7 +6540,8 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			dlssParams.depthSourceRegion = dlssDepthRegionPtr;
 			dlssParams.jitterX = s_fsr3RenderJitterX; // shared jitter
 			dlssParams.jitterY = s_fsr3RenderJitterY;
-			dlssParams.deltaTimeMs = s_dlssFrameDeltaMs;
+			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
+			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
 			dlssParams.renderWidth = dlssRenderW;
 			dlssParams.renderHeight = dlssRenderH;
 			dlssParams.outputWidth = dlssDisplayW;
@@ -6479,8 +6563,9 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			if (dlssOk)
 				s_bridgeTemporalResetEyeMask &= static_cast<uint8_t>(~bridgeResetEyeBit);
 
-			// Eye sync: ensure both eyes transition to DLSS output on the same stereo frame
-			{
+			// Ordinary stereo needs both eyes to transition together. Under AFW only
+			// the authoritative eye is evaluated here; its partner uses warp DLSS.
+			if (!AFWSingleEyeRenderActive()) {
 				static bool s_dlssLeftEyeReady = false;
 				if (s_currentEyeIdx == 0) {
 					s_dlssLeftEyeReady = dlssOk;
@@ -6488,6 +6573,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 					dlssOk = false; // Force right eye fallback if left eye failed
 				}
 			}
+			s_dlssMainOutputFresh[s_currentEyeIdx] = dlssOk;
 
 			if (dlssOk) {
 				ID3D11Texture2D* dlssOutput = s_dlssUpscaler->GetOutputDX11(s_currentEyeIdx);
@@ -6995,6 +7081,10 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 
 	// Set current eye index for FSR radius matching (inner Invoke reads this)
 	s_currentEyeIdx = (eye == XruEyeLeft) ? 0 : 1;
+#ifdef OC_HAS_DLSS
+	// A stale normal-DLSS output must never be mistaken for this submitted eye.
+	s_dlssMainOutputFresh[s_currentEyeIdx] = false;
+#endif
 
 	// The render-target bridge is only consumed by the temporal upscalers and
 	// space-warp paths.  The ordinary compositor must not pin seven bridge COM
@@ -7018,6 +7108,21 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	    AcquireBridgeResourceSnapshot(bridgeResources);
 	ScopedBridgeResourceSnapshot bridgeResourceScope(&bridgeResources);
 	const bool bridgeResourcesReady = bridgeSnapshotValid && bridgeResources.Ready();
+#ifdef OC_HAS_DLSS
+	// The ordinary DLSS block only sees the authoritative eye under AFW, so its
+	// per-eye timer measures two generations. Measure the actual AFW generation
+	// cadence here, where both submitted eyes still pass through every frame.
+	if (AFWSingleEyeRenderActive() && s_currentEyeIdx == 0) {
+		const auto now = std::chrono::steady_clock::now();
+		if (s_dlssAFWLastFrameTime.time_since_epoch().count() > 0) {
+			const auto delta = std::chrono::duration_cast<std::chrono::microseconds>(
+			    now - s_dlssAFWLastFrameTime);
+			s_dlssAFWFrameDeltaMs = std::clamp(
+			    delta.count() / 1000.0f, 1.0f, 100.0f);
+		}
+		s_dlssAFWLastFrameTime = now;
+	}
+#endif
 	static uint64_t s_activeBridgeGeneration = 0;
 	if (bridgeSnapshotValid &&
 	    bridgeResources.generation != 0 &&
@@ -7170,7 +7275,9 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 #endif
 #ifdef OC_HAS_DLSS
 				dlssEn = oovr_global_configuration.DlssEnabled();
-				upscalerActive = upscalerActive || (!fsr3Temporal && dlssEn && renderScale < 0.99f);
+				upscalerActive = upscalerActive || (!fsr3Temporal && dlssEn
+				    && s_dlssUpscaler && s_dlssUpscaler->IsReady()
+				    && renderScale < 0.99f);
 #endif
 				OOVR_LOGF("ASW INIT_DIAG: renderScale=%.3f dlssEnabled=%d upscalerActive=%d render=%ux%u swapchain=%ux%u",
 				    renderScale, dlssEn ? 1 : 0, upscalerActive ? 1 : 0,
@@ -7238,6 +7345,25 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 
 	// Copy the texture across
 	Invoke(texture, ptrBounds);
+
+#ifdef OC_HAS_DLSS
+	// The next authoritative render must produce motion relative to the previous
+	// displayed AFW target, not relative to the last time this eye was rasterized.
+	// Advance the normal DLSS camera transform on the omitted submission even
+	// though no DLSS evaluation ran for it. Skyrim updates the RSS view-projection
+	// matrix for both eyes before the compositor receives their textures.
+	if (s_dlssUpscaler && s_dlssUpscaler->IsReady()
+	    && AFWOmittedSubmitEye(s_currentEyeIdx)
+	    && s_pBridge && s_pBridge->rssBasePtr) {
+		const float* rssVPRM = reinterpret_cast<const float*>(
+		    reinterpret_cast<const uint8_t*>(
+		        static_cast<uintptr_t>(s_pBridge->rssBasePtr))
+		    + 0x3E0 + s_currentEyeIdx * 0x250 + 0x130);
+		memcpy(s_prevVP[s_currentEyeIdx], rssVPRM,
+		    sizeof(s_prevVP[s_currentEyeIdx]));
+		s_hasPrevVP[s_currentEyeIdx] = true;
+	}
+#endif
 
 	// External render-scale mismatch (e.g. Community Shaders VR render scale):
 	// set in the ASW cache block below when the game's submitted eye size stops
@@ -7553,11 +7679,64 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 				float curVP[16];
 				memcpy(curVP, rssVPRM, sizeof(curVP));
 
+				// RSS is camera-relative, so its VP delta contains stick/head rotation
+				// but not actor translation. Measure the current generation's world-space
+				// locomotion once on eye 0 and reuse it for eye 1, matching the proven
+				// DLSS/FSR camera-MV path without depending on that path being enabled.
+				if (oovr_global_configuration.AFWEnabled() && eyeIdx == 0) {
+					s_afwLocoDx = s_afwLocoDy = s_afwLocoDz = 0.0f;
+					if (s_pBridge->actorPosPtr) {
+						const float* actorPos = reinterpret_cast<const float*>(
+						    static_cast<uintptr_t>(s_pBridge->actorPosPtr));
+						const float px = actorPos[0];
+						const float py = actorPos[1];
+						if (s_afwHasPrevActorPos) {
+							const float dx = px - s_afwPrevActorPos[0];
+							const float dy = py - s_afwPrevActorPos[1];
+							const float dist2 = dx * dx + dy * dy;
+							if (dist2 > 0.0001f && dist2 < 225.0f) {
+								s_afwLocoDx = dx;
+								s_afwLocoDy = dy;
+							}
+						}
+						s_afwPrevActorPos[0] = px;
+						s_afwPrevActorPos[1] = py;
+						s_afwHasPrevActorPos = true;
+					}
+					if (s_pBridge->cameraPosPtr) {
+						const float* cameraPos = reinterpret_cast<const float*>(
+						    static_cast<uintptr_t>(s_pBridge->cameraPosPtr));
+						const float cameraZ = cameraPos[2];
+						if (s_afwHasPrevCamZ) {
+							const float dz = cameraZ - s_afwPrevCamZ;
+							if (fabsf(dz) < 50.0f)
+								s_afwLocoDz = dz;
+						}
+						s_afwPrevCamZ = cameraZ;
+						s_afwHasPrevCamZ = true;
+					}
+				}
+
 				if (s_aswHasPrevVP[eyeIdx]) {
 					// No-loco c2c: head rotation + head translation only
 					float c2cNoLoco[16];
 					if (ComputeClipToClip(curVP, s_aswPrevVP[eyeIdx], c2cNoLoco)) {
 						g_aswProvider->SetClipToClipNoLoco(eyeIdx, c2cNoLoco);
+
+						// The AFW yaw field must carry locomotion in the same per-pixel,
+						// depth-aware projection. A flat pose translation is not equivalent
+						// once yaw and translation occur together.
+						float afwCameraC2C[16];
+						memcpy(afwCameraC2C, c2cNoLoco, sizeof(afwCameraC2C));
+						if (oovr_global_configuration.AFWEnabled()
+						    && (s_afwLocoDx != 0.0f || s_afwLocoDy != 0.0f || s_afwLocoDz != 0.0f)) {
+							float curVPWithAFWLoco[16];
+							memcpy(curVPWithAFWLoco, curVP, sizeof(curVPWithAFWLoco));
+							InjectLocoIntoVP(curVPWithAFWLoco,
+							    s_afwLocoDx, s_afwLocoDy, s_afwLocoDz);
+							ComputeClipToClip(curVPWithAFWLoco,
+							    s_aswPrevVP[eyeIdx], afwCameraC2C);
+						}
 
 						// AFW needs a camera-first field that is independent of Skyrim's
 						// raw geometry MVs. Generate the same RSS/depth current->previous
@@ -7568,7 +7747,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 						    && EnsureCameraMVResources(device, mvEyeW, mvDesc.Height)) {
 							auto* cmvDepthSRV = GetOrCreateCameraMVDepthSRV(device, aswDepthSrc);
 							if (cmvDepthSRV && GenerateCameraMVs(context, cmvDepthSRV,
-							        mvEyeW, mvDesc.Height, c2cNoLoco,
+							        mvEyeW, mvDesc.Height, afwCameraC2C,
 							        static_cast<int>(depthRegion.left),
 							        static_cast<int>(depthRegion.top),
 							        0.0f, 0.0f, 0.0f, 0.0f,
@@ -7579,9 +7758,10 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 								};
 								static int s_afwCameraMVLog = 0;
 								if (s_afwCameraMVLog++ < 6) {
-									OOVR_LOGF("AFW: generated camera-first MV eye=%d %ux%u depthOffset=(%u,%u)",
+									OOVR_LOGF("AFW: generated camera-first MV eye=%d %ux%u depthOffset=(%u,%u) loco=(%.4f,%.4f,%.4f)",
 									    eyeIdx, mvEyeW, mvDesc.Height,
-									    depthRegion.left, depthRegion.top);
+									    depthRegion.left, depthRegion.top,
+									    s_afwLocoDx, s_afwLocoDy, s_afwLocoDz);
 								}
 							}
 						}
@@ -7688,6 +7868,10 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 
 			// Menu state — skip MV corrections when a menu is open
 			g_aswProvider->SetMenuOpen(s_pBridge->isMenuOpen != 0);
+			// Preserve the actual projection jitter of the native source. Reconstructed
+			// AFW color retains this phase and warp DLSS consumes it later.
+			g_aswProvider->SetSlotJitter(eyeIdx,
+			    s_fsr3RenderJitterX, s_fsr3RenderJitterY);
 
 			bool aswEyeCached = false;
 			if (!aswDepthSrc) {
