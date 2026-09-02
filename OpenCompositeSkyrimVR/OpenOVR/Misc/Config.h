@@ -220,6 +220,14 @@ public:
 	inline bool ASWAutoNative() const { return aswAutoNative; }
 	inline float ASWAutoEngageFps() const { return aswAutoEngageFps; }
 
+	// OCU AFW — alternating-eye temporal warp prototype
+	inline bool AFWEnabled() const { return afwEnabled; }
+	inline bool AFWRenderSkip() const { return afwRenderSkip; }
+	inline float AFWTranslationScale() const { return afwTranslationScale; }
+	inline float AFWMotionVectorScale() const { return afwMotionVectorScale; }
+	inline float AFWGuideReject() const { return afwGuideReject; }
+	inline float AFWYawMotionVectorScale() const { return afwYawMotionVectorScale; }
+
 	// CAS sharpening (RCAS) — independent of FSR
 	inline bool CasEnabled() const { return casEnabled; }
 	inline float CasSharpness() const { return casSharpness; }
@@ -437,6 +445,15 @@ private:
 	bool aswUpscalerReactiveMask = true;     // If true, bias ASW warp-upscale history at warped depth/color edges
 	// NOTE: aswWarpStrength, aswRotationScale, aswTranslationScale, aswDepthScale
 	// are declared in the public section above for hot-reload access
+
+	// OCU AFW — alternating-eye temporal warp prototype. Render skipping is a
+	// separate opt-in while its Skyrim stereo-instancing hook is validated.
+	bool afwEnabled = false;
+	bool afwRenderSkip = false;
+	float afwTranslationScale = 1.0f;
+	float afwMotionVectorScale = 1.0f;
+	float afwGuideReject = 0.0075f;
+	float afwYawMotionVectorScale = 1.0f;
 
 	// CAS sharpening (RCAS) — independent of FSR
 	bool casEnabled = false;

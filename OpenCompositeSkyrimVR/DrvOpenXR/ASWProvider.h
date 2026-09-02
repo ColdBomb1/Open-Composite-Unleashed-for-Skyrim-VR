@@ -42,6 +42,7 @@ public:
 	    ID3D11Texture2D* colorTex, const D3D11_BOX* colorRegion,
 	    bool sourceFlipV,
 	    ID3D11Texture2D* mvTex, const D3D11_BOX* mvRegion,
+	    ID3D11Texture2D* cameraMVTex, const D3D11_BOX* cameraMVRegion,
 	    ID3D11Texture2D* depthTex, const D3D11_BOX* depthRegion,
 	    const XrPosef& eyePose, const XrFovf& eyeFov,
 	    float nearZ, float farZ);
@@ -50,6 +51,13 @@ public:
 	/// Call for each eye during the injected frame.
 	bool WarpFrame(int eye, ID3D11DeviceContext* ctx,
 	    const XrPosef& newPose);
+
+	/// AFW validation path: keep the selected eye from the newest generation
+	/// and reconstruct its partner from that eye's previous-generation history.
+	/// Skyrim still renders both eyes in this milestone; the current native
+	/// partner is retained only for diagnostics and safe fallback.
+	bool PrepareAlternateFrame(int sourceEye, ID3D11DeviceContext* ctx,
+	    const XrPosef targetPoses[2], const XrFovf targetFovs[2]);
 	bool WarpFrame(int eye, const XrPosef& newPose, int slotOverride = -1,
 	    XrTime warpDisplayTime = 0)
 	{
@@ -77,7 +85,9 @@ public:
 	/// sampling that the unchanged XR depth swapchain cannot represent.
 	bool DepthLayerValid() const
 	{
-		return m_depthLayerValid && !m_cachedSourceFlipV[0] && !m_cachedSourceFlipV[1];
+		return m_depthLayerValid && m_publishedSlot >= 0
+		    && !m_slotSourceFlipV[m_publishedSlot][0]
+		    && !m_slotSourceFlipV[m_publishedSlot][1];
 	}
 
 	/// Get per-eye sub-image rect for the warped output (stereo-combined).
@@ -85,28 +95,54 @@ public:
 
 	/// Acquire output swapchain, copy warped textures, release.
 	/// Call once after WarpFrame for both eyes.
-	bool SubmitWarpedOutput(ID3D11DeviceContext* ctx);
+	bool SubmitWarpedOutput(ID3D11DeviceContext* ctx, bool submitDepth = true);
 	bool SubmitBlackOutput(ID3D11DeviceContext* ctx) { (void)ctx; return false; }
 
-	bool HasCachedFrame() const { return m_hasCachedFrame; }
-	bool HasPreviousCachedFrame() const { return false; }
-	int GetPublishedSlot() const { return m_hasCachedFrame ? 0 : -1; }
-	int GetBuildSlot() const { return 0; }
-	void SetSlotDisplayTime(int slot, XrTime t) { (void)slot; (void)t; }
+	bool HasCachedFrame() const { return m_publishedSlot >= 0; }
+	bool HasPreviousCachedFrame() const { return m_previousPublishedSlot >= 0; }
+	int GetPublishedSlot() const { return m_publishedSlot; }
+	int GetBuildSlot() const { return m_buildSlot; }
+	void SetSlotDisplayTime(int slot, XrTime t)
+	{
+		if (slot >= 0 && slot < (int)kCacheSlotCount)
+			m_slotDisplayTime[slot] = t;
+	}
 	void InvalidateCachedFrame()
 	{
-		m_hasCachedFrame = false;
+		m_publishedSlot = -1;
+		m_previousPublishedSlot = -1;
+		m_buildSlot = 0;
 		m_cacheBuildEyeMask = 0;
+		m_slotClipToClipMask[0] = 0;
+		m_slotClipToClipMask[1] = 0;
+		m_slotHasCameraMV[0][0] = m_slotHasCameraMV[0][1] = false;
+		m_slotHasCameraMV[1][0] = m_slotHasCameraMV[1][1] = false;
+		m_slotTurnStickActive[0] = false;
+		m_slotTurnStickActive[1] = false;
 	}
 
 	/// Cached pose/FOV for building projection views during injection
-	XrPosef GetCachedPose(int eye) const { return m_cachedPose[eye]; }
-	XrPosef GetPrecompPose(int eye) const { return m_cachedPose[eye]; }
-	XrFovf GetCachedFov(int eye) const { return m_cachedFov[eye]; }
+	XrPosef GetCachedPose(int eye) const
+	{
+		return (m_publishedSlot >= 0 && eye >= 0 && eye < 2)
+		    ? m_slotPose[m_publishedSlot][eye] : XrPosef{};
+	}
+	XrPosef GetPrecompPose(int eye) const { return GetCachedPose(eye); }
+	XrFovf GetCachedFov(int eye) const
+	{
+		return (m_publishedSlot >= 0 && eye >= 0 && eye < 2)
+		    ? m_slotFov[m_publishedSlot][eye] : XrFovf{};
+	}
 
 	/// Cached near/far for depth layer submission
-	float GetCachedNear() const { return m_cachedNear; }
-	float GetCachedFar() const { return m_cachedFar; }
+	float GetCachedNear() const
+	{
+		return m_publishedSlot >= 0 ? m_slotNear[m_publishedSlot] : 0.1f;
+	}
+	float GetCachedFar() const
+	{
+		return m_publishedSlot >= 0 ? m_slotFar[m_publishedSlot] : 10000.0f;
+	}
 
 	/// Get the D3D11 device used during initialization (for obtaining context in XrBackend)
 	ID3D11Device* GetDevice() const { return m_device; }
@@ -138,7 +174,7 @@ public:
 		(void)eye; (void)ctx; (void)tex; (void)region;
 	}
 	void SetFPDepthTex(ID3D11Texture2D* tex) { (void)tex; }
-	void SetClipToClipNoLoco(int eye, const float* m) { (void)eye; (void)m; }
+	void SetClipToClipNoLoco(int eye, const float* m);
 	void SetClipToClipWithLoco(int eye, const float* m) { (void)eye; (void)m; }
 	void SetSlotControllerUV(int eye, const float* leftUV, const float* rightUV, float radius)
 	{
@@ -152,7 +188,19 @@ public:
 	void SetMenuOpen(bool open) { (void)open; }
 	// View-space camera delta per game frame (new − old, game units) from dx11compositor
 	void SetLocomotionTranslation(float x, float y, float z) { m_locoX = x; m_locoY = y; m_locoZ = z; }
-	void SetLocomotionYaw(float yaw) { m_locoYaw = yaw; }
+	void SetLocomotionYaw(float yaw, bool turnStickActive = false)
+	{
+		m_locoYaw = yaw;
+		m_turnStickActive = turnStickActive;
+		// dx11compositor computes yaw after publishing the right eye. Attach it
+		// and the live stick state to that completed generation. The stick state
+		// is important because Skyrim can publish an isolated zero actor-yaw delta
+		// during a continuous smooth turn.
+		if (m_publishedSlot >= 0 && m_publishedSlot < 2) {
+			m_slotLocoYaw[m_publishedSlot] = yaw;
+			m_slotTurnStickActive[m_publishedSlot] = turnStickActive;
+		}
+	}
 	// Where this warp sits in the game frame (slot i of n → (i+1)/(n+1)); scales loco shift
 	void SetWarpSlotFraction(float f) { m_slotFraction = f; }
 	void SetMVConfidenceScale(float scale) { (void)scale; }
@@ -168,7 +216,16 @@ public:
 		static float zero[3] = {};
 		return zero;
 	}
-	void SetPaused(bool paused) { m_paused = paused; }
+	void SetPaused(bool paused)
+	{
+		m_paused = paused;
+		// A loading screen invalidates the capture warm-up. Start a fresh ten-second
+		// window only after AFW resumes valid gameplay frames.
+		if (paused && !m_afwCaptureComplete) {
+			m_afwCaptureEligibleAtNs = 0;
+			m_afwSustainedYawEligibleAtNs = 0;
+		}
+	}
 	bool IsPaused() const { return m_paused; }
 
 	// Auto-native: XrBackend signals whether injection will run; compositor skips
@@ -183,6 +240,7 @@ public:
 	bool IsInjectionWanted() const { return m_injectionWanted; }
 
 private:
+	struct WarpConstants;
 	bool CreateComputeShader(ID3D11Device* device);
 	bool CreateStagingTextures(ID3D11Device* device);
 	bool CreateOutputSwapchain(uint32_t width, uint32_t height);
@@ -194,6 +252,14 @@ private:
 	void ReleaseStagingTextures();
 	bool ResizeColorPath(uint32_t eyeW, uint32_t eyeH);
 	bool ResizeDepthCache(uint32_t w, uint32_t h);
+	bool WarpFrameFromSource(int sourceSlot, int sourceEye, int outputEye,
+	    ID3D11DeviceContext* ctx, const XrPosef& targetPose,
+	    const XrFovf& targetFov, bool temporalAFW,
+	    int nativeTargetSlot = -1);
+	void CaptureAFWDiagnostics(int sourceSlot, int sourceEye, int outputEye,
+	    int nativeTargetSlot, ID3D11DeviceContext* ctx,
+	    const XrPosef& targetPose, const XrFovf& targetFov,
+	    const WarpConstants& constants);
 
 	// Quaternion math helpers
 	static void QuatInverse(const XrQuaternionf& q, XrQuaternionf& out);
@@ -205,9 +271,13 @@ private:
 	bool m_ready = false;
 	bool m_paused = false;
 	bool m_injectionWanted = true;
+	bool m_afwCaptureComplete = false;
+	uint64_t m_afwCaptureEligibleAtNs = 0;
+	uint64_t m_afwSustainedYawEligibleAtNs = 0;
 	// Stick locomotion delta for warp correction (view space, new − old, game units)
 	float m_locoX = 0.0f, m_locoY = 0.0f, m_locoZ = 0.0f;
 	float m_locoYaw = 0.0f; // stick yaw delta (old − new, radians)
+	bool m_turnStickActive = false;
 	float m_slotFraction = 0.5f; // warp position within the game frame (0..1)
 	uint32_t m_eyeWidth = 0, m_eyeHeight = 0;
 	// Depth cache dims — differ from eye dims when an external render-scale mod
@@ -221,13 +291,32 @@ private:
 	ID3D11Buffer* m_constantBuffer = nullptr;
 	ID3D11SamplerState* m_linearSampler = nullptr;
 
-	// Per-eye cached textures (staging copies of game frame data)
-	ID3D11Texture2D* m_cachedColor[2] = {};
-	ID3D11Texture2D* m_cachedMV[2] = {};
-	ID3D11Texture2D* m_cachedDepth[2] = {};
-	ID3D11ShaderResourceView* m_srvColor[2] = {};
-	ID3D11ShaderResourceView* m_srvMV[2] = {};
-	ID3D11ShaderResourceView* m_srvDepth[2] = {};
+	// Debug mode 15 samples the generated eye against the retained native target
+	// at several camera-warp strengths. An eight-entry staging ring keeps the
+	// readback asynchronous so a continuous thumbstick turn is not disturbed.
+	static constexpr uint32_t kAlignmentStatCount = 8;
+	static constexpr uint32_t kAlignmentReadbackCount = 8;
+	ID3D11Buffer* m_alignmentStats = nullptr;
+	ID3D11UnorderedAccessView* m_alignmentStatsUAV = nullptr;
+	ID3D11Buffer* m_alignmentReadback[kAlignmentReadbackCount] = {};
+	bool m_alignmentReadbackValid[kAlignmentReadbackCount] = {};
+	int m_alignmentReadbackEye[kAlignmentReadbackCount] = {};
+	float m_alignmentReadbackYaw[kAlignmentReadbackCount] = {};
+	float m_alignmentReadbackSourceYaw[kAlignmentReadbackCount] = {};
+	uint32_t m_alignmentReadbackIndex = 0;
+
+	// Two complete generations are enough for AFW: the newest generation
+	// supplies the authoritative eye while the previous generation supplies
+	// same-eye temporal history for its missing partner.
+	static constexpr uint32_t kCacheSlotCount = 2;
+	ID3D11Texture2D* m_cachedColor[kCacheSlotCount][2] = {};
+	ID3D11Texture2D* m_cachedMV[kCacheSlotCount][2] = {};
+	ID3D11Texture2D* m_cachedCameraMV[kCacheSlotCount][2] = {};
+	ID3D11Texture2D* m_cachedDepth[kCacheSlotCount][2] = {};
+	ID3D11ShaderResourceView* m_srvColor[kCacheSlotCount][2] = {};
+	ID3D11ShaderResourceView* m_srvMV[kCacheSlotCount][2] = {};
+	ID3D11ShaderResourceView* m_srvCameraMV[kCacheSlotCount][2] = {};
+	ID3D11ShaderResourceView* m_srvDepth[kCacheSlotCount][2] = {};
 
 	// Per-eye warped output (compute shader writes here)
 	ID3D11Texture2D* m_warpedOutput[2] = {};
@@ -241,29 +330,53 @@ private:
 	XrSwapchain m_depthSwapchain = {};
 	std::vector<ID3D11Texture2D*> m_depthSwapchainImages;
 
-	// Cached pose/FOV/depth from real frame
-	XrPosef m_cachedPose[2] = {};
-	XrFovf m_cachedFov[2] = {};
-	bool m_cachedSourceFlipV[2] = {};
-	float m_cachedNear = 0.1f;
-	float m_cachedFar = 10000.0f;
-	bool m_hasCachedFrame = false;
-	// Eyes successfully written for the in-progress generation. A published
-	// frame is never exposed while this mask is non-zero.
+	// Cached metadata follows the same generation ring as the GPU resources.
+	XrPosef m_slotPose[kCacheSlotCount][2] = {};
+	XrFovf m_slotFov[kCacheSlotCount][2] = {};
+	bool m_slotSourceFlipV[kCacheSlotCount][2] = {};
+	bool m_slotHasMV[kCacheSlotCount][2] = {};
+	bool m_slotHasCameraMV[kCacheSlotCount][2] = {};
+	float m_slotNear[kCacheSlotCount] = { 0.1f, 0.1f };
+	float m_slotFar[kCacheSlotCount] = { 10000.0f, 10000.0f };
+	XrTime m_slotDisplayTime[kCacheSlotCount] = {};
+	float m_slotLocoYaw[kCacheSlotCount] = {};
+	bool m_slotTurnStickActive[kCacheSlotCount] = {};
+	// Exact render-camera motion used by the DLSS/FSR camera-MV path. The
+	// transform maps this generation's clip space into the preceding one.
+	float m_slotClipToClip[kCacheSlotCount][2][16] = {};
+	uint8_t m_slotClipToClipMask[kCacheSlotCount] = {};
+	int m_publishedSlot = -1;
+	int m_previousPublishedSlot = -1;
+	int m_buildSlot = 0;
+	// Eyes successfully written for the in-progress generation.
 	uint8_t m_cacheBuildEyeMask = 0;
 
-	// Constant buffer layout (must match HLSL, 16-byte aligned = 128 bytes)
+	// Constant buffer layout (must match HLSL, 16-byte aligned = 336 bytes)
 	struct WarpConstants {
 		float poseDeltaMatrix[16]; // 4x4 row-major
 		float resolution[2];
 		float nearZ, farZ;
-		float fovTanLeft, fovTanRight, fovTanUp, fovTanDown;
+		float targetFovTanLeft, targetFovTanRight, targetFovTanUp, targetFovTanDown;
+		float sourceFovTanLeft, sourceFovTanRight, sourceFovTanUp, sourceFovTanDown;
 		float depthScale;          // multiplier on linearized depth
 		float edgeFadeWidth;       // depth-edge fade threshold (depth ratio units)
 		float nearFadeDepth;       // parallax fades to 0 below this depth (game units); 0 = disabled
-		float debugTint;           // >0.5 = red-tint warp frames (aswDebugMode=10)
+		float debugMode;           // 1=raw depth, 2=linear depth, 10=red temporal-eye tint
 		float depthResolution[2];  // depth grid size (may differ from resolution under external render scale)
 		float sourceFlip[2];       // x is reserved; y=1 preserves reversed-V submit bounds
+		float targetFlip[2];       // target-eye orientation for native disocclusion fallback
+		float mvScale;             // cached MV extrapolation scale; zero disables MVs
+		float temporalMode;        // >0.5 for previous-same-eye AFW reconstruction
+		float guideFovTanLeft, guideFovTanRight, guideFovTanUp, guideFovTanDown;
+		float guideFlip[2];        // orientation of the current authoritative eye's MV texture
+		float guideReject;         // fall back to history when the two MV estimates disagree
+		float guideMode;           // >0.5 when t1 is current-other-eye MV and t4 is history MV
+		float yawMvScale;          // extrapolation calibrated for steady thumbstick yaw
+		float yawMode;             // >0.5 selects camera-first world/raw near MV for thumbstick yaw
+		float cameraMode;          // >0.5 uses exact RSS clip-to-clip camera motion
+		float cameraMvAvailable;   // >0.5 when source camera-first MV is bound
+		float currentClipToClip[16]; // current target generation -> source generation
+		float sourceClipToClip[16];  // source generation -> preceding generation
 	};
-	static_assert(sizeof(WarpConstants) == 128);
+	static_assert(sizeof(WarpConstants) == 336);
 };

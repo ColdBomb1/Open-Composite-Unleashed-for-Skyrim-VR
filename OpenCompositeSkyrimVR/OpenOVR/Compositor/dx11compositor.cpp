@@ -5,6 +5,7 @@
 #include "../Reimpl/BaseCompositor.h"
 #include "../Reimpl/BaseInput.h"
 #include "dx11compositor.h"
+#include "RenderTargetBridgeControl.h"
 #include "VRSGaze.h"
 
 
@@ -169,7 +170,7 @@ static bool ResolveSubmittedTextureRegion(
 #pragma pack(push, 1)
 struct OCRenderTargetBridge {
 	static constexpr uint32_t MAGIC = 0x56544F4D; // 'MOTV'
-	static constexpr uint32_t VERSION = 2;
+	static constexpr uint32_t VERSION = 3;
 
 	uint32_t magic;
 	uint32_t version;
@@ -266,11 +267,20 @@ struct OCRenderTargetBridge {
 	uint8_t  isMenuOpen;               // 1 = a gameplay menu is open, 0 = gameplay
 	uint8_t  isConsoleOpen;            // 1 = the game console menu is open (VR keyboard overlay sync)
 	uint8_t  _padMenu[6];              // alignment
+
+	// AFW render suppression control. OpenComposite publishes the authoritative
+	// eye before returning from WaitGetPoses; OpenCompositeInput consumes it in
+	// the game's stereo-instanced draw hook. Counters are diagnostics only.
+	uint32_t afwControlSequence;
+	uint32_t afwRenderSkipEnabled;
+	uint32_t afwRenderEye;
+	uint32_t afwStereoDrawsReduced; // Main-scene draws covered by single-eye viewport clipping.
 };
 #pragma pack(pop)
-static_assert(sizeof(OCRenderTargetBridge) == 704);
+static_assert(sizeof(OCRenderTargetBridge) == 720);
 static_assert(offsetof(OCRenderTargetBridge, publishSequence) % alignof(uint32_t) == 0);
 static_assert(offsetof(OCRenderTargetBridge, resourceReaders) % alignof(uint32_t) == 0);
+static_assert(offsetof(OCRenderTargetBridge, afwControlSequence) % alignof(uint32_t) == 0);
 
 static HANDLE s_hBridgeMap = nullptr;
 static OCRenderTargetBridge* s_pBridge = nullptr;
@@ -339,6 +349,47 @@ static void OpenRenderTargetBridge()
 	}
 
 	OOVR_LOG("RT Bridge: Connected to SKSE shared memory");
+}
+
+void OCBridge_SetAFWRenderControl(bool enabled, uint32_t renderEye)
+{
+	OpenRenderTargetBridge();
+	if (!s_pBridge)
+		return;
+
+	const bool safeToSkip = enabled && renderEye < 2
+	    && !s_pBridge->isMainMenu
+	    && !s_pBridge->isLoadingScreen
+	    && !s_pBridge->isMenuOpen;
+
+	// Publish the payload first and the sequence last. Both DLLs execute inside
+	// SkyrimVR.exe and these fields are naturally aligned despite the packed ABI.
+	InterlockedExchange(
+	    reinterpret_cast<volatile LONG*>(&s_pBridge->afwRenderEye),
+	    static_cast<LONG>(renderEye < 2 ? renderEye : 0));
+	InterlockedExchange(
+	    reinterpret_cast<volatile LONG*>(&s_pBridge->afwRenderSkipEnabled),
+	    safeToSkip ? 1 : 0);
+	const LONG sequence = InterlockedIncrement(
+	    reinterpret_cast<volatile LONG*>(&s_pBridge->afwControlSequence));
+
+	static bool s_initialized = false;
+	static bool s_lastEnabled = false;
+	static uint32_t s_lastReducedDraws = 0;
+	static int s_logCount = 0;
+	const uint32_t reducedDraws = s_pBridge->afwStereoDrawsReduced;
+	const bool stateChanged = !s_initialized || safeToSkip != s_lastEnabled;
+	const bool beganReducing = reducedDraws > 0 && s_lastReducedDraws == 0;
+	const bool periodic = safeToSkip && (static_cast<uint32_t>(sequence) % 300u) == 0;
+	if ((s_logCount < 16 && (stateChanged || beganReducing)) || periodic) {
+		OOVR_LOGF("AFW EyeSkip: control seq=%ld enabled=%d renderEye=%u reducedDraws=%u",
+		    sequence, safeToSkip ? 1 : 0, renderEye,
+		    reducedDraws);
+		++s_logCount;
+	}
+	s_initialized = true;
+	s_lastEnabled = safeToSkip;
+	s_lastReducedDraws = reducedDraws;
 }
 
 struct OCBridgeResourceSnapshot {
@@ -761,11 +812,12 @@ static bool ExtractFPMask(ID3D11DeviceContext* ctx, ID3D11Device* device,
 
 // ── First-person depth buffer detection via MinHook ──
 // Skyrim VR renders first-person arms/weapons to a SEPARATE depth-stencil texture
-// with zNear=1 (world uses zNear=13). We detect the FP render pass via RSSetViewports
-// hook (reading NiFrustum.Near) and capture the FP depth-stencil texture pointer.
+// with zNear=1 (world uses zNear=13). The optional experimental ASW path detects
+// that pass from output-merger depth-target changes.
 // The warp shader uses the FP depth buffer to identify player model pixels:
 // any pixel with valid depth in the FP DS = player character (hands, arms, weapons, shields).
 static bool s_fpHooked = false;
+static bool s_afwRasterHooksInstalled = false;
 static bool s_inFirstPersonPass = false;
 static ID3D11Texture2D* s_fpDepthStencilTex = nullptr; // FP depth-stencil (game's live texture)
 static ID3D11Texture2D* s_fpDepthCopy = nullptr;        // Our copy (persists after game clears)
@@ -905,6 +957,17 @@ static DrawIndexedInstanced_fn s_origDrawIndexedInstanced = nullptr;
 
 static int s_drawIndexedCallCount = 0;
 static int s_drawIndexedInstancedCallCount = 0;
+static bool s_afwMainEyeViewportActive = false;
+static uint32_t s_afwMainEyeViewport = 0;
+
+static void CountAFWViewportDraw()
+{
+	if (s_afwMainEyeViewportActive && s_pBridge
+		&& s_pBridge->afwRenderSkipEnabled != 0
+		&& s_pBridge->afwRenderEye == s_afwMainEyeViewport) {
+		InterlockedIncrement(reinterpret_cast<volatile LONG*>(&s_pBridge->afwStereoDrawsReduced));
+	}
+}
 
 // Shared logic for stencil injection around any draw call
 static bool InjectFPStencil(ID3D11DeviceContext* ctx)
@@ -932,6 +995,7 @@ static void STDMETHODCALLTYPE Hook_DrawIndexed_OC(ID3D11DeviceContext* ctx,
     UINT indexCount, UINT startIndex, INT baseVertex)
 {
 	s_drawIndexedCallCount++;
+	CountAFWViewportDraw();
 	if (s_drawIndexedCallCount <= 3 || s_drawIndexedCallCount == 1000)
 		OOVR_LOGF("FPStencil: DrawIndexed #%d injectNow=%d",
 		    s_drawIndexedCallCount, s_pBridge ? (int)s_pBridge->fpStencilInjectNow : -1);
@@ -965,6 +1029,7 @@ static void STDMETHODCALLTYPE Hook_DrawIndexedInstanced_OC(ID3D11DeviceContext* 
     UINT indexCountPerInstance, UINT instanceCount, UINT startIndex, INT baseVertex, UINT startInstance)
 {
 	s_drawIndexedInstancedCallCount++;
+	CountAFWViewportDraw();
 	if (s_drawIndexedInstancedCallCount <= 3 || s_drawIndexedInstancedCallCount == 1000)
 		OOVR_LOGF("FPStencil: DrawIndexedInstanced #%d injectNow=%d",
 		    s_drawIndexedInstancedCallCount, s_pBridge ? (int)s_pBridge->fpStencilInjectNow : -1);
@@ -1036,10 +1101,15 @@ static OMSetRT_fn s_origOMSetRT = nullptr;
 static bool s_fpDSWasBound = false; // true when FP DS was bound last OMSetRT call
 static bool s_fpRTUAVCall = false;  // true when Hook_OMSetRenderTargets is called from RTUAV wrapper
 
+// The output-merger hook scopes AFW raster suppression to the live bridge
+// kMAIN depth target. Rasterizer and scissor state are restored on every exit.
+static void UpdateAFWRasterScopeForTarget(ID3D11DeviceContext* ctx, bool isMainDepth);
+
 static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
     ID3D11DeviceContext* ctx, UINT numViews, ID3D11RenderTargetView* const* ppRTVs, ID3D11DepthStencilView* pDSV)
 {
 	// Check if the DSV being bound is the FP DS or the main DS
+	bool isMainDS = false;
 	OCBridgeResourceSnapshot bridgeResources;
 	const auto& activeBridgeResources = ReuseOrAcquireBridgeResourceSnapshot(bridgeResources);
 	if (s_pBridge &&
@@ -1059,6 +1129,9 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 			}
 		}
 
+		const bool useExperimentalFPDepth =
+			oovr_global_configuration.ASWEnabled()
+			&& oovr_global_configuration.aswExperimentalMode;
 		bool isFPDS = false;
 		if (dsvTex) {
 			D3D11_TEXTURE2D_DESC td, mainDesc;
@@ -1072,7 +1145,8 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 				    mainDS, mainDesc.Width, mainDesc.Height, mainDesc.Format,
 				    (int)(dsvTex == mainDS));
 			}
-			if (dsvTex != mainDS) {
+			isMainDS = dsvTex == mainDS;
+			if (useExperimentalFPDepth && !isMainDS) {
 				isFPDS = (td.Width == mainDesc.Width && td.Height == mainDesc.Height
 				    && td.Format == mainDesc.Format);
 			}
@@ -1154,8 +1228,8 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 			}
 		}
 
-		s_fpDSWasBound = isFPDS;
-		s_inFirstPersonPass = isFPDS;
+		s_fpDSWasBound = useExperimentalFPDepth && isFPDS;
+		s_inFirstPersonPass = useExperimentalFPDepth && isFPDS;
 		if (dsvTex) dsvTex->Release();
 	}
 
@@ -1163,16 +1237,302 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 	// The RTUAV wrapper calls its own original.
 	if (!s_fpRTUAVCall)
 		s_origOMSetRT(ctx, numViews, ppRTVs, pDSV);
+
+	UpdateAFWRasterScopeForTarget(ctx, isMainDS);
 }
 
-// ── RSSetViewports hook (kept for FP detection logging only) ──
-using RSSetViewports_fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);
-static RSSetViewports_fn s_origRSSetViewports = nullptr;
+// ── Rasterizer/scissor hooks ──
+using RSSetState_fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11RasterizerState*);
+static RSSetState_fn s_origRSSetState = nullptr;
+using RSSetScissorRects_fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, const D3D11_RECT*);
+static RSSetScissorRects_fn s_origRSSetScissorRects = nullptr;
 
-static void STDMETHODCALLTYPE Hook_RSSetViewports(
-    ID3D11DeviceContext* ctx, UINT numViewports, const D3D11_VIEWPORT* viewports)
+struct AFWRasterizerCacheEntry {
+	ID3D11RasterizerState* original = nullptr;
+	ID3D11RasterizerState* scissorEnabled = nullptr;
+};
+static AFWRasterizerCacheEntry s_afwRasterizerCache[64] = {};
+static UINT s_afwRasterizerCacheCount = 0;
+static bool s_afwRasterScopeActive = false;
+static ID3D11DeviceContext* s_afwRasterScopeContext = nullptr;
+static D3D11_RECT s_afwRasterTargetRect = {};
+static ID3D11RasterizerState* s_afwLastRequestedRasterizer = nullptr;
+static bool s_afwLastRequestedRasterizerUsedScissor = false;
+static D3D11_RECT s_afwLastRequestedScissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+static UINT s_afwLastRequestedScissorCount = 0;
+
+static bool AFWRasterSuppressionRequested()
 {
-	s_origRSSetViewports(ctx, numViewports, viewports);
+	return s_pBridge
+		&& s_pBridge->afwRenderSkipEnabled != 0
+		&& s_pBridge->afwRenderEye < 2
+		&& !s_pBridge->isMainMenu
+		&& !s_pBridge->isLoadingScreen
+		&& !s_pBridge->isMenuOpen;
+}
+
+static ID3D11RasterizerState* GetAFWScissorRasterizer(ID3D11RasterizerState* original)
+{
+	if (!original)
+		return nullptr;
+
+	D3D11_RASTERIZER_DESC desc = {};
+	original->GetDesc(&desc);
+	if (desc.ScissorEnable)
+		return original;
+
+	for (UINT i = 0; i < s_afwRasterizerCacheCount; ++i) {
+		if (s_afwRasterizerCache[i].original == original)
+			return s_afwRasterizerCache[i].scissorEnabled;
+	}
+	if (s_afwRasterizerCacheCount >= _countof(s_afwRasterizerCache))
+		return original;
+
+	ID3D11Device* device = nullptr;
+	original->GetDevice(&device);
+	if (!device)
+		return original;
+	desc.ScissorEnable = TRUE;
+	ID3D11RasterizerState* enabled = nullptr;
+	const HRESULT hr = device->CreateRasterizerState(&desc, &enabled);
+	device->Release();
+	if (FAILED(hr) || !enabled)
+		return original;
+
+	original->AddRef();
+	s_afwRasterizerCache[s_afwRasterizerCacheCount++] = { original, enabled };
+	OOVR_LOGF("AFW EyeSkip: cloned rasterizer %p -> %p with scissor enabled (cache=%u)",
+		original, enabled, s_afwRasterizerCacheCount);
+	return enabled;
+}
+
+static void RememberAFWRasterizer(ID3D11RasterizerState* rasterizer)
+{
+	s_afwLastRequestedRasterizerUsedScissor = false;
+	if (rasterizer) {
+		D3D11_RASTERIZER_DESC desc = {};
+		rasterizer->GetDesc(&desc);
+		s_afwLastRequestedRasterizerUsedScissor = desc.ScissorEnable != FALSE;
+	}
+	if (rasterizer)
+		rasterizer->AddRef();
+	if (s_afwLastRequestedRasterizer)
+		s_afwLastRequestedRasterizer->Release();
+	s_afwLastRequestedRasterizer = rasterizer;
+}
+
+static void RememberAFWScissors(UINT count, const D3D11_RECT* scissors)
+{
+	if (!scissors)
+		count = 0;
+	if (count > D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE)
+		count = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+	s_afwLastRequestedScissorCount = count;
+	for (UINT i = 0; i < count; ++i)
+		s_afwLastRequestedScissors[i] = scissors[i];
+}
+
+static D3D11_RECT GetAFWEyeRect()
+{
+	D3D11_RECT eye = s_afwRasterTargetRect;
+	const LONG middle = eye.left + (eye.right - eye.left) / 2;
+	if (s_pBridge && s_pBridge->afwRenderEye == 0)
+		eye.right = middle;
+	else
+		eye.left = middle;
+	return eye;
+}
+
+static void ApplyAFWScissors(ID3D11DeviceContext* ctx)
+{
+	if (!ctx || !s_origRSSetScissorRects || !s_afwRasterScopeActive)
+		return;
+
+	const D3D11_RECT eye = GetAFWEyeRect();
+	// A rasterizer that originally had scissoring disabled may coexist with any
+	// stale rectangle left by an earlier pass. Skyrim intentionally ignores that
+	// rectangle. Once AFW enables scissoring on the cloned state, using the stale
+	// value produces a camera/world-dependent shrinking window. Such states must
+	// use the full rendered-eye half instead. Preserve game rectangles only for
+	// states that originally opted into scissoring.
+	if (!s_afwLastRequestedRasterizerUsedScissor) {
+		s_origRSSetScissorRects(ctx, 1, &eye);
+		return;
+	}
+	if (s_afwLastRequestedScissorCount == 0) {
+		s_origRSSetScissorRects(ctx, 0, nullptr);
+		return;
+	}
+
+	D3D11_RECT clipped[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+	for (UINT i = 0; i < s_afwLastRequestedScissorCount; ++i) {
+		clipped[i] = s_afwLastRequestedScissors[i];
+		if (eye.left > clipped[i].left) clipped[i].left = eye.left;
+		if (eye.top > clipped[i].top) clipped[i].top = eye.top;
+		if (eye.right < clipped[i].right) clipped[i].right = eye.right;
+		if (eye.bottom < clipped[i].bottom) clipped[i].bottom = eye.bottom;
+		if (clipped[i].right < clipped[i].left) clipped[i].right = clipped[i].left;
+		if (clipped[i].bottom < clipped[i].top) clipped[i].bottom = clipped[i].top;
+	}
+	s_origRSSetScissorRects(ctx, s_afwLastRequestedScissorCount, clipped);
+}
+
+static void RestoreAFWRasterScope()
+{
+	if (!s_afwRasterScopeActive || !s_afwRasterScopeContext)
+		return;
+
+	if (s_origRSSetState)
+		s_origRSSetState(s_afwRasterScopeContext, s_afwLastRequestedRasterizer);
+	if (s_origRSSetScissorRects)
+		s_origRSSetScissorRects(s_afwRasterScopeContext,
+			s_afwLastRequestedScissorCount,
+			s_afwLastRequestedScissorCount ? s_afwLastRequestedScissors : nullptr);
+
+	s_afwRasterScopeActive = false;
+	s_afwRasterScopeContext = nullptr;
+	s_afwLastRequestedScissorCount = 0;
+	s_afwLastRequestedRasterizerUsedScissor = false;
+	if (s_afwLastRequestedRasterizer) {
+		s_afwLastRequestedRasterizer->Release();
+		s_afwLastRequestedRasterizer = nullptr;
+	}
+}
+
+static bool ActivateAFWRasterScope(ID3D11DeviceContext* ctx)
+{
+	if (!ctx || !s_origRSSetState || !s_origRSSetScissorRects
+		|| !AFWRasterSuppressionRequested())
+		return false;
+
+	OCBridgeResourceSnapshot bridgeResources;
+	const auto& activeBridgeResources = ReuseOrAcquireBridgeResourceSnapshot(bridgeResources);
+	if (!activeBridgeResources.Ready() || !activeBridgeResources.depthTexture)
+		return false;
+	D3D11_TEXTURE2D_DESC targetDesc = {};
+	activeBridgeResources.depthTexture->GetDesc(&targetDesc);
+
+	if (s_afwRasterScopeActive && s_afwRasterScopeContext != ctx)
+		RestoreAFWRasterScope();
+
+	s_afwRasterTargetRect = { 0, 0, static_cast<LONG>(targetDesc.Width), static_cast<LONG>(targetDesc.Height) };
+	if (!s_afwRasterScopeActive) {
+		s_afwRasterScopeActive = true;
+		s_afwRasterScopeContext = ctx;
+
+		ID3D11RasterizerState* currentRasterizer = nullptr;
+		ctx->RSGetState(&currentRasterizer);
+		RememberAFWRasterizer(currentRasterizer);
+		if (currentRasterizer)
+			currentRasterizer->Release();
+
+		UINT scissorCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+		D3D11_RECT scissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+		ctx->RSGetScissorRects(&scissorCount, scissors);
+		RememberAFWScissors(scissorCount, scissors);
+	}
+
+	ID3D11RasterizerState* enabled = GetAFWScissorRasterizer(s_afwLastRequestedRasterizer);
+	s_origRSSetState(ctx, enabled);
+	ApplyAFWScissors(ctx);
+	s_afwMainEyeViewportActive = true;
+	s_afwMainEyeViewport = s_pBridge->afwRenderEye;
+
+	static int s_activationLogs = 0;
+	if (s_activationLogs++ < 16) {
+		const D3D11_RECT eye = GetAFWEyeRect();
+		OOVR_LOGF("AFW EyeSkip: active kMAIN raster scope eye=%u target=%ux%u rect=(%ld,%ld)-(%ld,%ld) rs=%p",
+			s_pBridge->afwRenderEye, targetDesc.Width, targetDesc.Height,
+			eye.left, eye.top, eye.right, eye.bottom, enabled);
+	}
+	return true;
+}
+
+static void UpdateAFWRasterScopeForTarget(ID3D11DeviceContext* ctx, bool isMainDepth)
+{
+	if (!ctx || !s_origRSSetState || !s_origRSSetScissorRects)
+		return;
+
+	if (isMainDepth && AFWRasterSuppressionRequested()) {
+		ActivateAFWRasterScope(ctx);
+		return;
+	}
+
+	RestoreAFWRasterScope();
+	s_afwMainEyeViewportActive = false;
+}
+
+static void STDMETHODCALLTYPE Hook_RSSetState(
+	ID3D11DeviceContext* ctx, ID3D11RasterizerState* rasterizer)
+{
+	if (s_afwRasterScopeActive && s_afwRasterScopeContext == ctx
+		&& AFWRasterSuppressionRequested()) {
+		RememberAFWRasterizer(rasterizer);
+		s_origRSSetState(ctx, GetAFWScissorRasterizer(rasterizer));
+		ApplyAFWScissors(ctx);
+		return;
+	}
+	if (s_afwRasterScopeActive && s_afwRasterScopeContext == ctx)
+		RestoreAFWRasterScope();
+	s_origRSSetState(ctx, rasterizer);
+}
+
+static void STDMETHODCALLTYPE Hook_RSSetScissorRects(
+	ID3D11DeviceContext* ctx, UINT count, const D3D11_RECT* scissors)
+{
+	if (s_afwRasterScopeActive && s_afwRasterScopeContext == ctx
+		&& AFWRasterSuppressionRequested()) {
+		RememberAFWScissors(count, scissors);
+		ApplyAFWScissors(ctx);
+		return;
+	}
+	if (s_afwRasterScopeActive && s_afwRasterScopeContext == ctx)
+		RestoreAFWRasterScope();
+	s_origRSSetScissorRects(ctx, count, scissors);
+}
+
+static void InstallAFWRasterHooks(ID3D11Device* device)
+{
+	if (s_afwRasterHooksInstalled || !device)
+		return;
+
+	ID3D11DeviceContext* ctx = nullptr;
+	device->GetImmediateContext(&ctx);
+	if (!ctx)
+		return;
+
+	auto vtable = *reinterpret_cast<void***>(ctx);
+	MH_STATUS st = MH_Initialize();
+	if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) {
+		OOVR_LOGF("AFW EyeSkip: MH_Initialize failed (%d)", (int)st);
+		ctx->Release();
+		return;
+	}
+
+	st = MH_CreateHook(vtable[43], (void*)&Hook_RSSetState, (void**)&s_origRSSetState);
+	if (st == MH_OK)
+		st = MH_EnableHook(vtable[43]);
+	if (st != MH_OK) {
+		OOVR_LOGF("AFW EyeSkip: RSSetState hook failed (%d) at %p", (int)st, vtable[43]);
+	} else {
+		OOVR_LOGF("AFW EyeSkip: RSSetState hooked at %p", vtable[43]);
+	}
+
+	if (st == MH_OK)
+		st = MH_CreateHook(vtable[45], (void*)&Hook_RSSetScissorRects, (void**)&s_origRSSetScissorRects);
+	if (st == MH_OK)
+		st = MH_EnableHook(vtable[45]);
+	if (st != MH_OK) {
+		OOVR_LOGF("AFW EyeSkip: RSSetScissorRects hook failed (%d) at %p", (int)st, vtable[45]);
+	} else {
+		OOVR_LOGF("AFW EyeSkip: RSSetScissorRects hooked at %p", vtable[45]);
+	}
+
+	if (st == MH_OK) {
+		s_afwRasterHooksInstalled = true;
+		OOVR_LOGF("AFW EyeSkip: rasterizer/scissor hooks active");
+	}
+	ctx->Release();
 }
 
 // Get or create a depth SRV (R24_UNORM_X8_TYPELESS) on the FP depth-stencil texture.
@@ -1202,6 +1562,7 @@ static ID3D11ShaderResourceView* GetOrCreateFPDepthSRV(ID3D11Device* device)
 static void InstallFPDepthHook(ID3D11Device* device)
 {
 	if (s_fpHooked) return;
+	InstallAFWRasterHooks(device);
 
 	ID3D11DeviceContext* ctx = nullptr;
 	device->GetImmediateContext(&ctx);
@@ -1214,15 +1575,6 @@ static void InstallFPDepthHook(ID3D11Device* device)
 		OOVR_LOGF("FPDepth: MH_Initialize failed (%d)", (int)st);
 		ctx->Release();
 		return;
-	}
-
-	// Hook RSSetViewports (vtable slot 44) — kept for compatibility
-	st = MH_CreateHook(vtable[44], (void*)&Hook_RSSetViewports, (void**)&s_origRSSetViewports);
-	if (st == MH_OK) st = MH_EnableHook(vtable[44]);
-	if (st != MH_OK) {
-		OOVR_LOGF("FPDepth: RSSetViewports hook failed (%d)", (int)st);
-	} else {
-		OOVR_LOGF("FPDepth: RSSetViewports hooked at %p", vtable[44]);
 	}
 
 	// Hook OMSetRenderTargets (vtable slot 33)
@@ -6648,6 +7000,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	// space-warp paths.  The ordinary compositor must not pin seven bridge COM
 	// resources twice per frame when all of those features are disabled.
 	bool bridgeResourcesNeeded = oovr_global_configuration.ASWEnabled() ||
+	    oovr_global_configuration.AFWEnabled() ||
 	    g_aswProvider != nullptr ||
 	    (g_spaceWarpProvider && g_spaceWarpProvider->IsReady());
 #ifdef OC_HAS_FSR3
@@ -6683,7 +7036,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			g_aswProvider->InvalidateCachedFrame();
 		}
 		OOVR_LOGF(
-		    "RT Bridge v2: generation=%llu status=%u MV=%ux%u depth=%ux%u "
+		    "RT Bridge v3: generation=%llu status=%u MV=%ux%u depth=%ux%u "
 		    "(temporal history reset)",
 		    static_cast<unsigned long long>(bridgeResources.generation),
 		    bridgeResources.status,
@@ -6788,8 +7141,10 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	}
 #endif
 
-	// OCU ASW: lazy-init (needs bridge MV for texture dimensions + eye resolution)
-	if (oovr_global_configuration.ASWEnabled()) {
+	// OCU warp provider: lazy-init for temporal ASW or spatial AFW.
+	// The bridge MV texture currently supplies the render dimensions even though
+	// the first AFW shader only samples color and depth.
+	if (oovr_global_configuration.ASWEnabled() || oovr_global_configuration.AFWEnabled()) {
 		OpenRenderTargetBridge();
 		if (!g_aswProvider && bridgeResourcesReady) {
 			// Get eye resolution — use display-res when upscaler is active so
@@ -6896,7 +7251,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	// (prevents warping stale pre-loading/logo content into a double projection).
 	if (g_aswProvider && s_pBridge) {
 		g_aswProvider->SetPaused(s_pBridge->isLoadingScreen != 0 || s_pBridge->isMainMenu != 0
-		    || (s_aswExternalScaleMismatch && oovr_global_configuration.aswExperimentalMode));
+		    || (s_aswExternalScaleMismatch && oovr_global_configuration.ASWEnabled()
+		        && oovr_global_configuration.aswExperimentalMode));
 	}
 
 	// OCU Meta Space Warp: submit MV + depth to runtime via XR_FB_space_warp.
@@ -6998,7 +7354,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	    && bridgeResourcesReady && bridgeResources.mvTexture
 	    && !s_pBridge->isMainMenu && !s_pBridge->isLoadingScreen
 	    && ValidateBridgeTexture(bridgeResources.mvTexture, "ASW-MV")) {
-		const bool aswExperimental = oovr_global_configuration.aswExperimentalMode;
+		const bool aswExperimental = oovr_global_configuration.ASWEnabled()
+		    && oovr_global_configuration.aswExperimentalMode;
 
 		auto* mvTex = bridgeResources.mvTexture;
 		auto* depthTex = bridgeResources.depthTexture;
@@ -7049,6 +7406,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			mvRegion.bottom = mvDesc.Height;
 			mvRegion.front = 0;
 			mvRegion.back = 1;
+			ID3D11Texture2D* afwCameraMVTex = nullptr;
+			D3D11_BOX afwCameraMVRegion = {};
 
 			// Cache color for ASW. When DLSS is active, the warp upscale callback
 			// handles upscaling render-res warp output to display-res.
@@ -7088,6 +7447,16 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			// Extract bridge depth (R24G8_TYPELESS) to R32F via compute shader.
 			// CopySubresourceRegion silently produces zeros for depth-stencil textures
 			// due to GPU-internal depth compression. SRV read via CS works correctly.
+			// AFW render suppression needs rasterizer hooks independently of the
+			// experimental ASW first-person depth path.
+			if (oovr_global_configuration.AFWEnabled()
+			    && oovr_global_configuration.AFWRenderSkip()) {
+				InstallAFWRasterHooks(device);
+				// Reuse experimental ASW's output-merger target tracking so suppression
+				// is scoped to the live kMAIN depth target and restored on every exit.
+				InstallFPDepthHook(device);
+			}
+
 			// Experimental ASW paths use first-person depth hooks and extra mask data.
 			// Default legacy ASW intentionally avoids these hooks to match Alpha-X-1.0.0.
 			if (aswExperimental) {
@@ -7172,7 +7541,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			// Compute clipToClipNoLoco for this eye from RSS VP matrices.
 			// MUST be done BEFORE CacheFrame — CacheFrame(eye=1) advances m_buildSlot,
 			// so SetClipToClipNoLoco after CacheFrame would write to the wrong slot.
-			if (aswExperimental && s_pBridge->rssBasePtr) {
+			if ((aswExperimental || oovr_global_configuration.AFWEnabled())
+			    && s_pBridge->rssBasePtr) {
 				static float s_aswPrevVP[2][16] = {};
 				static bool s_aswHasPrevVP[2] = { false, false };
 
@@ -7188,6 +7558,35 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 					float c2cNoLoco[16];
 					if (ComputeClipToClip(curVP, s_aswPrevVP[eyeIdx], c2cNoLoco)) {
 						g_aswProvider->SetClipToClipNoLoco(eyeIdx, c2cNoLoco);
+
+						// AFW needs a camera-first field that is independent of Skyrim's
+						// raw geometry MVs. Generate the same RSS/depth current->previous
+						// field used by the DLSS/FSR paths, then copy it into this cache
+						// generation below. During alternating-eye reconstruction the
+						// previous generation predicts the next step of a steady turn.
+						if (oovr_global_configuration.AFWEnabled() && aswDepthSrc
+						    && EnsureCameraMVResources(device, mvEyeW, mvDesc.Height)) {
+							auto* cmvDepthSRV = GetOrCreateCameraMVDepthSRV(device, aswDepthSrc);
+							if (cmvDepthSRV && GenerateCameraMVs(context, cmvDepthSRV,
+							        mvEyeW, mvDesc.Height, c2cNoLoco,
+							        static_cast<int>(depthRegion.left),
+							        static_cast<int>(depthRegion.top),
+							        0.0f, 0.0f, 0.0f, 0.0f,
+							        nullptr, 0, 0, false, false, eyeIdx)) {
+								afwCameraMVTex = s_cameraMVTex;
+								afwCameraMVRegion = {
+									0, 0, 0, mvEyeW, mvDesc.Height, 1
+								};
+								static int s_afwCameraMVLog = 0;
+								if (s_afwCameraMVLog++ < 6) {
+									OOVR_LOGF("AFW: generated camera-first MV eye=%d %ux%u depthOffset=(%u,%u)",
+									    eyeIdx, mvEyeW, mvDesc.Height,
+									    depthRegion.left, depthRegion.top);
+								}
+							}
+						}
+					} else {
+						g_aswProvider->SetClipToClipNoLoco(eyeIdx, nullptr);
 					}
 
 					// Full c2c WITH locomotion: inject actorPos delta into curVP
@@ -7203,6 +7602,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 					if (ComputeClipToClip(curVPWithLoco, s_aswPrevVP[eyeIdx], c2cWithLoco)) {
 						g_aswProvider->SetClipToClipWithLoco(eyeIdx, c2cWithLoco);
 					}
+				} else {
+					g_aswProvider->SetClipToClipNoLoco(eyeIdx, nullptr);
 				}
 				memcpy(s_aswPrevVP[eyeIdx], curVP, sizeof(curVP));
 				s_aswHasPrevVP[eyeIdx] = true;
@@ -7303,6 +7704,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 				    colorSrc, &colorRegion,
 				    colorFlipV,
 				    mvTex, &mvRegion,
+				    afwCameraMVTex,
+				    afwCameraMVTex ? &afwCameraMVRegion : nullptr,
 				    aswDepthSrc, &depthRegion,
 				    layer.pose, layer.fov,
 				    g_fsr3CameraNear, g_fsr3CameraFar);
@@ -7446,7 +7849,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 							s_smoothYaw = 0.0f;
 					}
 
-					g_aswProvider->SetLocomotionYaw(s_smoothYaw);
+					g_aswProvider->SetLocomotionYaw(s_smoothYaw, stickActive);
 					s_prevActorYaw = yaw;
 
 					// Vertical camera Z is now handled at warp time via live cameraPosPtr

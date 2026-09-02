@@ -100,6 +100,60 @@
 ; Default: true
 ;enableHiddenMeshFix=true
 
+; Experimental Alternate Frame Warping validation mode.
+; Alternates one authoritative eye per submitted frame and reconstructs its
+; stereo partner from that eye's previous color/depth/motion-vector history.
+; This first milestone
+; still lets Skyrim render both eyes, so it validates visual quality and
+; submission cadence but does not improve frame time yet.
+; Requires the OpenCompositeInput render-target bridge. Keep aswEnabled=false
+; while testing; AFW takes precedence if both are enabled.
+; Default: false
+;afwEnabled=false
+
+; Experimental Skyrim VR GPU-work reduction. When AFW has two valid native
+; history frames, OpenCompositeInput changes Skyrim's two-instance stereo scene
+; draws into a one-instance draw for the authoritative eye. Menus, loading,
+; startup warm-up, and recovery after an AFW failure render native stereo.
+; Requires the matching OpenCompositeInput.dll bridge version.
+; Default: false
+;afwRenderSkip=false
+
+; Scale cached-to-current head translation used by AFW. 1.0 represents Skyrim's
+; current 72-units-per-metre conversion. Use 0.0 as a diagnostic no-translation
+; baseline; negative values are clamped to 0.
+; Default: 1.0
+;afwTranslationScale=1.0
+
+; Extrapolation scale for Skyrim's native kMOTION_VECTOR history. Captured
+; Scale for the current authoritative eye's native motion-vector guidance.
+; Captured current/target comparisons calibrate 1.0 as the correct interval.
+; Use 0.0 to isolate stale same-eye history while diagnosing motion artifacts.
+; Default: 1.0
+;afwMotionVectorScale=1.0
+
+; Fall back to the previous same-eye motion vector when its disagreement with
+; the FOV-remapped current-eye guide exceeds this UV distance. Captured replay
+; found 0.0075 to be the best boundary around silhouettes and disocclusions.
+; Default: 0.0075
+;afwGuideReject=0.0075
+
+; During sustained thumbstick yaw, use the previous same-eye vector field and
+; dynamically scale it by current-yaw / previous-yaw. This value is an optional
+; bias on that measured ratio; 1.0 leaves the adaptive estimate unchanged.
+; Default: 1.0
+;afwYawMotionVectorScale=1.0
+
+; Capture one moving temporal AFW dispatch for deterministic offline replay.
+; The bundle contains source and native-target color/depth/MVs, warped output,
+; exact shader constants, poses/FOVs, and the embedded HLSL. Capturing performs
+; a synchronous GPU readback and may visibly pause the game once. Capture waits
+; ten seconds after AFW resumes from the last loading screen, then waits for
+; measurable head motion. Files are written beside openvr_api.dll under
+; AFWCaptures. Restart to capture again.
+; Default: false
+;aswCaptureEnabled=false
+
 ; Vertical scale factor for the hidden area mesh.
 ; Adjust if you see black bars at the top/bottom of the view.
 ; Default: 1.0

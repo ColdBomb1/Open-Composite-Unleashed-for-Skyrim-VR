@@ -52,6 +52,7 @@
 #include "SpaceWarpProvider.h"
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+#include "../OpenOVR/Compositor/RenderTargetBridgeControl.h"
 #include <d3d11.h>
 #endif
 
@@ -619,7 +620,8 @@ bool XrBackend::ShouldUseAswSplitPipeline() const
 
 	return g_aswProvider && g_aswProvider->IsReady() && g_aswProvider->HasPreviousCachedFrame()
 	    && !g_aswProvider->IsPaused()
-	    && oovr_global_configuration.ASWEnabled() && sessionActive
+	    && oovr_global_configuration.ASWEnabled()
+	    && !oovr_global_configuration.AFWEnabled() && sessionActive
 	    && oovr_global_configuration.ASWBufferEnabled()
 	    && aswStallCount < 5;
 }
@@ -971,6 +973,8 @@ void XrBackend::WaitForTrackingData()
 	if (!sessionActive) {
 		renderingFrame = false;
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+		OCBridge_SetAFWRenderControl(false, afwSourceEye);
+		afwNativeRecoveryFrames = 2;
 		ResetAswSplitFrameState();
 #endif
 		return;
@@ -1025,6 +1029,24 @@ void XrBackend::WaitForTrackingData()
 wait_done:
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+	// This is the last compositor-side decision before WaitGetPoses returns and
+	// Skyrim begins issuing its render work. Suppression is armed only after two
+	// successful native-stereo AFW frames, and is dropped immediately whenever
+	// reconstruction readiness becomes uncertain.
+	const bool afwReconstructionReady = oovr_global_configuration.AFWEnabled()
+	    && g_aswProvider && g_aswProvider->IsReady()
+	    && g_aswProvider->HasPreviousCachedFrame()
+	    && !g_aswProvider->IsPaused();
+	if (!afwReconstructionReady)
+		afwNativeRecoveryFrames = 2;
+	if (!oovr_global_configuration.AFWEnabled())
+		afwSourceEye = 0;
+	OCBridge_SetAFWRenderControl(
+	    afwReconstructionReady
+	        && oovr_global_configuration.AFWRenderSkip()
+	        && afwNativeRecoveryFrames == 0,
+	    afwSourceEye);
+
 	// GPU timing: read previous frame's results, then start new measurement
 	if (gpuTimingInitialized) {
 		ReadGpuTimingResults();
@@ -1151,6 +1173,52 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 	// Only create the projection layer if we have a 3D environment to submit.
 	XrCompositionLayerProjection mainLayer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
 	if (submittedEyeTextures) {
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+		// AFW alternates the authoritative current eye and reconstructs its partner
+		// from that partner eye's previous-generation color/depth/MV. With render
+		// suppression enabled, Skyrim's unselected stereo instance was omitted;
+		// otherwise that region remains available as diagnostic ground truth.
+		if (oovr_global_configuration.AFWEnabled()
+		    && g_aswProvider && g_aswProvider->IsReady()
+		    && g_aswProvider->HasPreviousCachedFrame() && !g_aswProvider->IsPaused()) {
+			XrPosef targetPoses[2] = { projectionViews[0].pose, projectionViews[1].pose };
+			XrFovf targetFovs[2] = { projectionViews[0].fov, projectionViews[1].fov };
+
+			ID3D11DeviceContext* context = nullptr;
+			if (g_aswProvider->GetDevice())
+				g_aswProvider->GetDevice()->GetImmediateContext(&context);
+
+			bool afwSubmitted = context
+			    && g_aswProvider->PrepareAlternateFrame(
+			        afwSourceEye, context, targetPoses, targetFovs)
+			    && g_aswProvider->SubmitWarpedOutput(context, false);
+			if (context)
+				context->Release();
+
+			if (afwSubmitted) {
+				for (int i = 0; i < 2; ++i) {
+					projectionViews[i].next = nullptr;
+					projectionViews[i].subImage.swapchain = g_aswProvider->GetOutputSwapchain();
+					projectionViews[i].subImage.imageRect = g_aswProvider->GetOutputRect(i);
+					projectionViews[i].subImage.imageArrayIndex = 0;
+				}
+				static int s_afwSuccessLog = 0;
+				if (s_afwSuccessLog++ < 8)
+					OOVR_LOGF("AFW: submitted current eye %d + temporal eye %d",
+					    afwSourceEye, 1 - afwSourceEye);
+				if (afwNativeRecoveryFrames > 0)
+					--afwNativeRecoveryFrames;
+				afwSourceEye = 1 - afwSourceEye;
+			} else {
+				afwNativeRecoveryFrames = 2;
+				OCBridge_SetAFWRenderControl(false, afwSourceEye);
+				static int s_afwFallbackLog = 0;
+				if (s_afwFallbackLog++ < 8)
+					OOVR_LOG("AFW: reconstruction unavailable; submitting native stereo frame");
+			}
+		}
+#endif
+
 		// We have eye textures so setup a projection layer
 		mainLayer.space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
 		mainLayer.views = projectionViews;
@@ -1167,7 +1235,8 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
 		// Chain XR_FB_space_warp info to each projection view when Meta space warp is active.
 		// The SpaceWarpProvider's info structs were filled during SubmitFrame() in dx11compositor.
-		if (g_spaceWarpProvider && g_spaceWarpProvider->IsReady() && app_layer) {
+		if (!oovr_global_configuration.AFWEnabled()
+		    && g_spaceWarpProvider && g_spaceWarpProvider->IsReady() && app_layer) {
 			for (int i = 0; i < 2; i++) {
 				auto* swInfo = g_spaceWarpProvider->GetLayerInfo(i);
 				// Chain space warp after any existing next (e.g. depth info set by compositor)
@@ -1470,11 +1539,13 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 		}
 	}
 	if (g_aswProvider)
-		g_aswProvider->SetInjectionWanted(s_aswEngaged && oovr_global_configuration.ASWEnabled()
-		    && !oovr_global_configuration.ASWBufferEnabled());
+		g_aswProvider->SetInjectionWanted(oovr_global_configuration.AFWEnabled()
+		    || (s_aswEngaged && oovr_global_configuration.ASWEnabled()
+		        && !oovr_global_configuration.ASWBufferEnabled()));
 
 	if (g_aswProvider && g_aswProvider->IsReady() && g_aswProvider->HasCachedFrame()
 	    && oovr_global_configuration.ASWEnabled() && sessionActive
+	    && !oovr_global_configuration.AFWEnabled()
 	    && !g_aswProvider->IsPaused()
 	    && !oovr_global_configuration.ASWBufferEnabled()
 	    && s_aswEngaged

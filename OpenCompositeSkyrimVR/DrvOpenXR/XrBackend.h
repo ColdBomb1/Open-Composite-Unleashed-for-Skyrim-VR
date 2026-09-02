@@ -173,6 +173,11 @@ private:
 	void ReadGpuTimingResults();
 	void CleanupGpuTiming();
 
+	// AFW render cadence. The selected eye is published through the SKSE bridge
+	// before game rendering and advances only after a successful reconstruction.
+	int afwSourceEye = 0;
+	int afwNativeRecoveryFrames = 2;
+
 	// ASW split-frame reorder state:
 	// WaitForTrackingData claims/begins the warp slot, the first eye submit ends it
 	// and immediately waits/begins the real slot before the second eye renders.

@@ -208,7 +208,7 @@ static_assert(sizeof(OCConsoleLaserBridge) == 120);
 #pragma pack(push, 1)
 struct OCRenderTargetBridge {
 	static constexpr uint32_t MAGIC = 0x56544F4D; // 'MOTV'
-	static constexpr uint32_t VERSION = 2;
+	static constexpr uint32_t VERSION = 3;
 
 	uint32_t magic;
 	uint32_t version;
@@ -312,11 +312,19 @@ struct OCRenderTargetBridge {
 	uint8_t  isMenuOpen;               // 1 = a gameplay menu is open, 0 = gameplay
 	uint8_t  isConsoleOpen;            // 1 = the game console menu is open (VR keyboard overlay sync)
 	uint8_t  _padMenu[6];              // alignment
+
+	// AFW render suppression control, written by OpenComposite before the game
+	// begins a frame and consumed by the D3D11 stereo-instancing hook below.
+	uint32_t afwControlSequence;
+	uint32_t afwRenderSkipEnabled;
+	uint32_t afwRenderEye;
+	uint32_t afwStereoDrawsReduced; // Main-scene stereo draw calls reduced by SKSE/OC.
 };
 #pragma pack(pop)
-static_assert(sizeof(OCRenderTargetBridge) == 704);
+static_assert(sizeof(OCRenderTargetBridge) == 720);
 static_assert(offsetof(OCRenderTargetBridge, publishSequence) % alignof(uint32_t) == 0);
 static_assert(offsetof(OCRenderTargetBridge, resourceReaders) % alignof(uint32_t) == 0);
+static_assert(offsetof(OCRenderTargetBridge, afwControlSequence) % alignof(uint32_t) == 0);
 
 namespace
 {
@@ -466,6 +474,11 @@ namespace
 	std::mutex g_bridgeResourceMutex;
 	BridgeResourceRefs g_bridgeResources;
 	uint64_t g_bridgeResourceGeneration = 0;
+	// Identity-only pointer used by the hot AFW draw hook. Unlike the stencil
+	// capture cache, this follows every bridge resource publication/relatch.
+	// The published BridgeResourceRefs owns the COM lifetime; the hook only
+	// compares pointer values and never dereferences this atomic identity.
+	std::atomic<uintptr_t> g_afwMainDepthIdentity{ 0 };
 
 	uint32_t ReadBridgeAtomic(const uint32_t& a_value)
 	{
@@ -520,6 +533,9 @@ namespace
 		g_pBridge->d3dDevice = reinterpret_cast<uint64_t>(g_bridgeResources.d3dDevice);
 		g_pBridge->d3dContext = reinterpret_cast<uint64_t>(g_bridgeResources.d3dContext);
 		EndBridgeResourcePublish();
+		g_afwMainDepthIdentity.store(
+			reinterpret_cast<uintptr_t>(g_bridgeResources.depthTexture),
+			std::memory_order_release);
 
 		// previousResources releases only after the v2 snapshot is stable and all
 		// readers that could have seen the old raw addresses hold their own COM refs.
@@ -661,9 +677,12 @@ namespace
 		g_pBridge->version = OCRenderTargetBridge::VERSION;
 		g_pBridge->byteSize = sizeof(OCRenderTargetBridge);
 		g_pBridge->status = 0; // Not ready yet
+		// Fail closed until menu events confirm that gameplay is active.
+		g_pBridge->isMainMenu = 1;
+		g_pBridge->isLoadingScreen = 1;
 
 		RefreshBridgeRenderTargets();
-		SKSE::log::info("RT Bridge v2: shared memory Local\\OpenCompositeRenderTargets ({} bytes)",
+		SKSE::log::info("RT Bridge v3: shared memory Local\\OpenCompositeRenderTargets ({} bytes)",
 			sizeof(OCRenderTargetBridge));
 	}
 
@@ -681,7 +700,7 @@ namespace
 		if (!CaptureBridgeResources(resources)) {
 			BridgeResourceRefs unavailable;
 			if (PublishBridgeResources(std::move(unavailable), 2)) {
-				SKSE::log::warn("RT Bridge v2: resources unavailable; publication paused and refresh will retry");
+				SKSE::log::warn("RT Bridge v3: resources unavailable; publication paused and refresh will retry");
 			}
 			return;
 		}
@@ -694,7 +713,7 @@ namespace
 		const uint32_t depthHeight = resources.depthHeight;
 		if (PublishBridgeResources(std::move(resources), 1)) {
 			SKSE::log::info(
-			    "RT Bridge v2: generation {} ready — MV={:p} {}x{}, depth={:p} {}x{}",
+			    "RT Bridge v3: generation {} ready — MV={:p} {}x{}, depth={:p} {}x{}",
 			    g_pBridge->resourceGeneration,
 			    static_cast<void*>(mvTexture),
 			    mvWidth,
@@ -7286,12 +7305,70 @@ uint main() : SV_Target { return 255; }
 )";
 
 	// Draw call hooks — re-draw FP geometry to mask RTV
+	using Draw_fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
 	using DrawIndexedInstanced_fn = void(STDMETHODCALLTYPE*)(
 		ID3D11DeviceContext*, UINT, UINT, UINT, INT, UINT);
+	using DrawInstanced_fn = void(STDMETHODCALLTYPE*)(
+		ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
+	using DrawIndexedInstancedIndirect_fn = void(STDMETHODCALLTYPE*)(
+		ID3D11DeviceContext*, ID3D11Buffer*, UINT);
+	using DrawInstancedIndirect_fn = void(STDMETHODCALLTYPE*)(
+		ID3D11DeviceContext*, ID3D11Buffer*, UINT);
 	DrawIndexed_fn g_origDI = nullptr;
+	Draw_fn g_origDraw = nullptr;
 	DrawIndexedInstanced_fn g_origDII = nullptr;
+	DrawInstanced_fn g_origDrawInstanced = nullptr;
+	DrawIndexedInstancedIndirect_fn g_origDIIIndirect = nullptr;
+	DrawInstancedIndirect_fn g_origDrawIndirect = nullptr;
 	static bool g_drawHooksInstalled = false;
 	static int g_fpRedrawCount = 0;  // Diagnostic counter
+
+	// Cheap cumulative draw-topology counters. The current AFW experiment sees
+	// very few direct two-instance indexed draws, so identify which D3D11 entry
+	// points carry the real scene before changing suppression again.
+	static std::atomic<uint64_t> g_topoDI{ 0 };
+	static std::atomic<uint64_t> g_topoDraw{ 0 };
+	static std::atomic<uint64_t> g_topoDII1{ 0 };
+	static std::atomic<uint64_t> g_topoDII2{ 0 };
+	static std::atomic<uint64_t> g_topoDIIOther{ 0 };
+	static std::atomic<uint64_t> g_topoDrawInst1{ 0 };
+	static std::atomic<uint64_t> g_topoDrawInst2{ 0 };
+	static std::atomic<uint64_t> g_topoDrawInstOther{ 0 };
+	static std::atomic<uint64_t> g_topoDIIIndirect{ 0 };
+	static std::atomic<uint64_t> g_topoDrawIndirect{ 0 };
+	static std::atomic<uint64_t> g_topoDISampleTicker{ 0 };
+	static std::atomic<uint64_t> g_topoDISamples{ 0 };
+	static std::atomic<uint64_t> g_topoDIGSSamples{ 0 };
+	static std::atomic<uint64_t> g_topoDIMainSamples{ 0 };
+	static std::atomic<uint64_t> g_topoDIMainGSSamples{ 0 };
+	static std::atomic<uint64_t> g_topoAFWMainDII2{ 0 };
+
+	static bool IsAFWMainDepthTargetBound(ID3D11DeviceContext* ctx);
+
+	static void SampleDrawIndexedTopology(ID3D11DeviceContext* ctx)
+	{
+		// Querying pipeline state on every draw would distort this benchmark.
+		const uint64_t ordinal =
+			g_topoDISampleTicker.fetch_add(1, std::memory_order_relaxed) + 1;
+		if ((ordinal & 2047u) != 0)
+			return;
+
+		g_topoDISamples.fetch_add(1, std::memory_order_relaxed);
+		ID3D11GeometryShader* gs = nullptr;
+		ctx->GSGetShader(&gs, nullptr, nullptr);
+		const bool hasGS = gs != nullptr;
+		if (gs)
+			gs->Release();
+		if (hasGS)
+			g_topoDIGSSamples.fetch_add(1, std::memory_order_relaxed);
+
+		const bool mainTarget = IsAFWMainDepthTargetBound(ctx);
+		if (mainTarget) {
+			g_topoDIMainSamples.fetch_add(1, std::memory_order_relaxed);
+			if (hasGS)
+				g_topoDIMainGSSamples.fetch_add(1, std::memory_order_relaxed);
+		}
+	}
 
 	// Shared state save/restore + re-draw helper.
 	// redrawFn is called between bind and restore to re-issue the draw.
@@ -7345,6 +7422,14 @@ uint main() : SV_Target { return 255; }
 	void STDMETHODCALLTYPE Hook_DrawIndexed_SKSE(
 		ID3D11DeviceContext* ctx, UINT indexCount, UINT startIndex, INT baseVertex)
 	{
+		if (ctx == g_setupGeomCtx) {
+			g_topoDI.fetch_add(1, std::memory_order_relaxed);
+			g_diag_diCalls++;
+			if (g_inFPDraw)
+				g_diag_diFP++;
+			SampleDrawIndexedTopology(ctx);
+		}
+
 		// Call original draw first — never modify the game's draw
 		g_origDI(ctx, indexCount, startIndex, baseVertex);
 
@@ -7423,12 +7508,131 @@ uint main() : SV_Target { return 255; }
 
 	static bool g_diLoggedFirstDII2 = false;
 
+	void STDMETHODCALLTYPE Hook_Draw_SKSE(
+		ID3D11DeviceContext* ctx, UINT vertexCount, UINT startVertex)
+	{
+		if (ctx == g_setupGeomCtx)
+			g_topoDraw.fetch_add(1, std::memory_order_relaxed);
+		g_origDraw(ctx, vertexCount, startVertex);
+	}
+
+	void STDMETHODCALLTYPE Hook_DrawInstanced_SKSE(
+		ID3D11DeviceContext* ctx, UINT vertexCountPerInstance, UINT instanceCount,
+		UINT startVertex, UINT startInstance)
+	{
+		if (ctx == g_setupGeomCtx) {
+			if (instanceCount == 1)
+				g_topoDrawInst1.fetch_add(1, std::memory_order_relaxed);
+			else if (instanceCount == 2)
+				g_topoDrawInst2.fetch_add(1, std::memory_order_relaxed);
+			else
+				g_topoDrawInstOther.fetch_add(1, std::memory_order_relaxed);
+		}
+		g_origDrawInstanced(ctx, vertexCountPerInstance, instanceCount,
+			startVertex, startInstance);
+	}
+
+	void STDMETHODCALLTYPE Hook_DrawIndexedInstancedIndirect_SKSE(
+		ID3D11DeviceContext* ctx, ID3D11Buffer* argumentBuffer, UINT alignedByteOffset)
+	{
+		if (ctx == g_setupGeomCtx)
+			g_topoDIIIndirect.fetch_add(1, std::memory_order_relaxed);
+		g_origDIIIndirect(ctx, argumentBuffer, alignedByteOffset);
+	}
+
+	void STDMETHODCALLTYPE Hook_DrawInstancedIndirect_SKSE(
+		ID3D11DeviceContext* ctx, ID3D11Buffer* argumentBuffer, UINT alignedByteOffset)
+	{
+		if (ctx == g_setupGeomCtx)
+			g_topoDrawIndirect.fetch_add(1, std::memory_order_relaxed);
+		g_origDrawIndirect(ctx, argumentBuffer, alignedByteOffset);
+	}
+
+	// AFW render suppression must be restricted to Skyrim's main scene target.
+	// Other passes also issue two-instance draws, and reducing those caused the
+	// intermittent missing/corrupt geometry seen in the first experiment.
+	static bool IsAFWMainDepthTargetBound(ID3D11DeviceContext* ctx)
+	{
+		const auto mainDepthIdentity =
+			g_afwMainDepthIdentity.load(std::memory_order_acquire);
+		if (!ctx || mainDepthIdentity == 0) return false;
+
+		ID3D11DepthStencilView* dsv = nullptr;
+		ctx->OMGetRenderTargets(0, nullptr, &dsv);
+		if (!dsv) return false;
+
+		ID3D11Resource* resource = nullptr;
+		dsv->GetResource(&resource);
+		const bool isMainDepth =
+			reinterpret_cast<uintptr_t>(resource) == mainDepthIdentity;
+		if (resource) resource->Release();
+		dsv->Release();
+		return isMainDepth;
+	}
+
+	static bool TryGetAFWRenderEye(ID3D11DeviceContext* ctx, uint32_t& renderEye)
+	{
+		if (!g_pBridge || ctx != g_setupGeomCtx ||
+			g_pBridge->magic != OCRenderTargetBridge::MAGIC ||
+			g_pBridge->version != OCRenderTargetBridge::VERSION ||
+			g_pBridge->status != 1 ||
+			g_pBridge->isMainMenu || g_pBridge->isLoadingScreen || g_pBridge->isMenuOpen) {
+			return false;
+		}
+
+		const LONG enabled = InterlockedCompareExchange(
+			reinterpret_cast<volatile LONG*>(&g_pBridge->afwRenderSkipEnabled), 0, 0);
+		const LONG eye = InterlockedCompareExchange(
+			reinterpret_cast<volatile LONG*>(&g_pBridge->afwRenderEye), 0, 0);
+		if (enabled == 0 || eye < 0 || eye > 1 || !IsAFWMainDepthTargetBound(ctx)) {
+			return false;
+		}
+
+		renderEye = static_cast<uint32_t>(eye);
+		return true;
+	}
+
 	void STDMETHODCALLTYPE Hook_DrawIndexedInstanced_SKSE(
 		ID3D11DeviceContext* ctx, UINT indexCountPerInstance, UINT instanceCount,
 		UINT startIndex, INT baseVertex, UINT startInstance)
 	{
-		// Call original first
-		g_origDII(ctx, indexCountPerInstance, instanceCount,
+		if (ctx == g_setupGeomCtx) {
+			g_diag_diiCalls++;
+			if (g_inFPDraw)
+				g_diag_diiFP++;
+			if (instanceCount == 1)
+				g_topoDII1.fetch_add(1, std::memory_order_relaxed);
+			else if (instanceCount == 2)
+				g_topoDII2.fetch_add(1, std::memory_order_relaxed);
+			else
+				g_topoDIIOther.fetch_add(1, std::memory_order_relaxed);
+		}
+
+		UINT issuedInstanceCount = instanceCount;
+		uint32_t afwRenderEye = 0;
+		const bool isStereoPair = instanceCount == 2 && startInstance == 0;
+		const bool isAFWMainDraw = isStereoPair && TryGetAFWRenderEye(ctx, afwRenderEye);
+		if (isAFWMainDraw)
+			g_topoAFWMainDII2.fetch_add(1, std::memory_order_relaxed);
+
+		// Skyrim's stereo shaders select the eye from SV_InstanceID & 1. Instance
+		// zero is therefore a safe left-eye-only draw. D3D11 StartInstanceLocation
+		// does not bias SV_InstanceID, so right-eye AFW frames deliberately retain
+		// both instances for now. Selecting only the right eye needs a shader-side
+		// mechanism; per-draw scissor state changes cost more than they save here.
+		if (isAFWMainDraw && afwRenderEye == 0) {
+			issuedInstanceCount = 1;
+			InterlockedIncrement(
+				reinterpret_cast<volatile LONG*>(&g_pBridge->afwStereoDrawsReduced));
+			static int afwLogCount = 0;
+			if (afwLogCount++ < 20) {
+				SKSE::log::info(
+					"AFW EyeSkip: main stereo draw reduced to left instance (idx={}, controlSeq={})",
+					indexCountPerInstance, g_pBridge->afwControlSequence);
+			}
+		}
+
+		g_origDII(ctx, indexCountPerInstance, issuedInstanceCount,
 			startIndex, baseVertex, startInstance);
 
 		// FP classification: same IB size matching as DrawIndexed hook
@@ -7536,12 +7740,29 @@ uint main() : SV_Target { return 255; }
 			}
 		}
 
-		// Periodic summary every 5000 SetupGeometry calls (~few seconds)
-		if ((g_totalSetupCalls % 5000) == 0) {
+		// Keep diagnostics sparse enough not to perturb CPU-bound frame timing.
+		if ((g_totalSetupCalls % 50000) == 0) {
 			SKSE::log::info("FPMask SUMMARY: setupTotal={} fpDetect={} restoreFP={} redraws={} fpIBs={} fpRoot={:p}",
 				g_totalSetupCalls, g_totalFPSetups, g_totalRestoreFP, g_totalRedraws,
 				g_fpIBCount,
 				g_pBridge ? (void*)(uintptr_t)g_pBridge->playerFirstPersonRootPtr : nullptr);
+			SKSE::log::info(
+				"AFW DRAW TOPOLOGY: DI={} Draw={} DII[1={},2={},other={}] DrawInst[1={},2={},other={}] indirect[DII={},Draw={}] DI-sample[n={},GS={},main={},mainGS={}] afwMainDII2={}",
+				g_topoDI.load(std::memory_order_relaxed),
+				g_topoDraw.load(std::memory_order_relaxed),
+				g_topoDII1.load(std::memory_order_relaxed),
+				g_topoDII2.load(std::memory_order_relaxed),
+				g_topoDIIOther.load(std::memory_order_relaxed),
+				g_topoDrawInst1.load(std::memory_order_relaxed),
+				g_topoDrawInst2.load(std::memory_order_relaxed),
+				g_topoDrawInstOther.load(std::memory_order_relaxed),
+				g_topoDIIIndirect.load(std::memory_order_relaxed),
+				g_topoDrawIndirect.load(std::memory_order_relaxed),
+				g_topoDISamples.load(std::memory_order_relaxed),
+				g_topoDIGSSamples.load(std::memory_order_relaxed),
+				g_topoDIMainSamples.load(std::memory_order_relaxed),
+				g_topoDIMainGSSamples.load(std::memory_order_relaxed),
+				g_topoAFWMainDII2.load(std::memory_order_relaxed));
 		}
 		// (RE-WALK diagnostic removed — confirmed chains are valid)
 
@@ -8065,14 +8286,26 @@ uint main() : SV_Target { return 255; }
 				device->CreateDepthStencilState(&dd, &g_fpNoDepthDSS);
 			}
 
-			// Hook DrawIndexed + DrawIndexedInstanced via MinHook (function body patch)
+			// Hook all D3D11 draw entry points via MinHook. DrawIndexed retains
+			// FP-mask replay behavior; the additional hooks only count topology.
 			if (!g_drawHooksInstalled) {
 				auto* ctxVtable = *reinterpret_cast<uintptr_t**>(g_setupGeomCtx);
 				constexpr size_t kDISlot = 12;
+				constexpr size_t kDrawSlot = 13;
 				constexpr size_t kDIISlot = 20;
+				constexpr size_t kDrawInstancedSlot = 21;
+				constexpr size_t kDIIIndirectSlot = 39;
+				constexpr size_t kDrawIndirectSlot = 40;
 				void* diTarget = reinterpret_cast<void*>(ctxVtable[kDISlot]);
+				void* drawTarget = reinterpret_cast<void*>(ctxVtable[kDrawSlot]);
 				void* diiTarget = reinterpret_cast<void*>(ctxVtable[kDIISlot]);
-				SKSE::log::info("FPMask: DI target={:p} DII target={:p}", diTarget, diiTarget);
+				void* drawInstancedTarget = reinterpret_cast<void*>(ctxVtable[kDrawInstancedSlot]);
+				void* diiIndirectTarget = reinterpret_cast<void*>(ctxVtable[kDIIIndirectSlot]);
+				void* drawIndirectTarget = reinterpret_cast<void*>(ctxVtable[kDrawIndirectSlot]);
+				SKSE::log::info(
+					"FPMask: draw targets DI={:p} Draw={:p} DII={:p} DrawInst={:p} DIIIndirect={:p} DrawIndirect={:p}",
+					diTarget, drawTarget, diiTarget, drawInstancedTarget,
+					diiIndirectTarget, drawIndirectTarget);
 
 				MH_STATUS st = MH_Initialize();
 				if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) {
@@ -8087,6 +8320,13 @@ uint main() : SV_Target { return 255; }
 						SKSE::log::error("FPMask: MinHook DrawIndexed FAILED ({})", (int)st);
 					}
 
+					st = MH_CreateHook(drawTarget, (void*)&Hook_Draw_SKSE, (void**)&g_origDraw);
+					if (st == MH_OK) st = MH_EnableHook(drawTarget);
+					if (st == MH_OK)
+						SKSE::log::info("FPMask: MinHook Draw OK trampoline={:p}", (void*)g_origDraw);
+					else
+						SKSE::log::error("FPMask: MinHook Draw FAILED ({})", (int)st);
+
 					// Hook DrawIndexedInstanced
 					st = MH_CreateHook(diiTarget, (void*)&Hook_DrawIndexedInstanced_SKSE, (void**)&g_origDII);
 					if (st == MH_OK) st = MH_EnableHook(diiTarget);
@@ -8095,6 +8335,27 @@ uint main() : SV_Target { return 255; }
 					} else {
 						SKSE::log::error("FPMask: MinHook DrawIndexedInstanced FAILED ({})", (int)st);
 					}
+
+					st = MH_CreateHook(drawInstancedTarget, (void*)&Hook_DrawInstanced_SKSE, (void**)&g_origDrawInstanced);
+					if (st == MH_OK) st = MH_EnableHook(drawInstancedTarget);
+					if (st == MH_OK)
+						SKSE::log::info("FPMask: MinHook DrawInstanced OK trampoline={:p}", (void*)g_origDrawInstanced);
+					else
+						SKSE::log::error("FPMask: MinHook DrawInstanced FAILED ({})", (int)st);
+
+					st = MH_CreateHook(diiIndirectTarget, (void*)&Hook_DrawIndexedInstancedIndirect_SKSE, (void**)&g_origDIIIndirect);
+					if (st == MH_OK) st = MH_EnableHook(diiIndirectTarget);
+					if (st == MH_OK)
+						SKSE::log::info("FPMask: MinHook DrawIndexedInstancedIndirect OK trampoline={:p}", (void*)g_origDIIIndirect);
+					else
+						SKSE::log::error("FPMask: MinHook DrawIndexedInstancedIndirect FAILED ({})", (int)st);
+
+					st = MH_CreateHook(drawIndirectTarget, (void*)&Hook_DrawInstancedIndirect_SKSE, (void**)&g_origDrawIndirect);
+					if (st == MH_OK) st = MH_EnableHook(drawIndirectTarget);
+					if (st == MH_OK)
+						SKSE::log::info("FPMask: MinHook DrawInstancedIndirect OK trampoline={:p}", (void*)g_origDrawIndirect);
+					else
+						SKSE::log::error("FPMask: MinHook DrawInstancedIndirect FAILED ({})", (int)st);
 
 					g_drawHooksInstalled = true;
 				}

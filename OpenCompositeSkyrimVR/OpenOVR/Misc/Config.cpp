@@ -382,6 +382,12 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(bool, aswBufferEnabled);
 		CFGOPT(bool, aswUpscalerReset);
 		CFGOPT(bool, aswUpscalerReactiveMask);
+		CFGOPT(bool, afwEnabled);
+		CFGOPT(bool, afwRenderSkip);
+		CFGOPT(float, afwTranslationScale);
+		CFGOPT(float, afwMotionVectorScale);
+		CFGOPT(float, afwGuideReject);
+		CFGOPT(float, afwYawMotionVectorScale);
 		CFGOPT(bool, casEnabled);
 		CFGOPT(float, casSharpness);
 		CFGOPT(float, fsrSharpness);
