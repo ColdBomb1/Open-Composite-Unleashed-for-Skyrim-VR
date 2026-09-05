@@ -53,6 +53,10 @@ public:
 	/// partner is retained only for diagnostics and safe fallback.
 	bool PrepareAlternateFrame(int sourceEye, ID3D11DeviceContext* ctx,
 	    const XrPosef targetPoses[2], const XrFovf targetFovs[2]);
+	/// Returns true when the diagnostic recorder needs one genuine native-stereo
+	/// generation. XrBackend calls this immediately before Skyrim renders so AFW
+	/// render suppression can be bypassed for the oracle frame.
+	bool ShouldRenderNativeCaptureFrame(const XrPosef targetPoses[2]);
 	bool WarpFrame(int eye, const XrPosef& newPose, int slotOverride = -1,
 	    XrTime warpDisplayTime = 0)
 	{
@@ -119,6 +123,8 @@ public:
 		m_slotClipToClipMask[1] = 0;
 		m_slotHasCameraMV[0][0] = m_slotHasCameraMV[0][1] = false;
 		m_slotHasCameraMV[1][0] = m_slotHasCameraMV[1][1] = false;
+		m_slotHasFPMask[0][0] = m_slotHasFPMask[0][1] = false;
+		m_slotHasFPMask[1][0] = m_slotHasFPMask[1][1] = false;
 		m_slotTurnStickActive[0] = false;
 		m_slotTurnStickActive[1] = false;
 		m_preparedSourceSlot[0] = m_preparedSourceSlot[1] = -1;
@@ -180,10 +186,12 @@ public:
 	{
 		(void)eye; (void)ctx; (void)tex; (void)region;
 	}
-	void CachePreFPDepth(int eye, ID3D11DeviceContext* ctx, ID3D11Texture2D* tex, const D3D11_BOX* region)
-	{
-		(void)eye; (void)ctx; (void)tex; (void)region;
-	}
+	/// Cache the renderer bridge's explicit first-person geometry mask into the
+	/// same generation as the just-cached eye. This is an R8_UINT per-pixel
+	/// identity signal; AFW falls back to motion-vector residual classification
+	/// only when the bridge does not provide it.
+	void CachePreFPDepth(int eye, ID3D11DeviceContext* ctx,
+	    ID3D11Texture2D* tex, const D3D11_BOX* region);
 	void SetFPDepthTex(ID3D11Texture2D* tex) { (void)tex; }
 	void SetClipToClipNoLoco(int eye, const float* m);
 	void SetClipToClipWithLoco(int eye, const float* m) { (void)eye; (void)m; }
@@ -235,6 +243,15 @@ public:
 		if (paused && !m_afwCaptureComplete) {
 			m_afwCaptureEligibleAtNs = 0;
 			m_afwSustainedMotionEligibleAtNs = 0;
+			m_afwCaptureNativeFrameArmed = false;
+			m_afwSequenceState = 0;
+			m_afwSequencePreWrite = 0;
+			m_afwSequencePreCount = 0;
+			m_afwSequenceOnsetCount = 0;
+			m_afwSequenceTailWrite = 0;
+			m_afwSequenceTailCount = 0;
+			m_afwSequencePostCount = 0;
+			m_afwSequenceInactiveFrames = 0;
 		}
 	}
 	bool IsPaused() const { return m_paused; }
@@ -267,10 +284,25 @@ private:
 	    ID3D11DeviceContext* ctx, const XrPosef& targetPose,
 	    const XrFovf& targetFov, bool temporalAFW,
 	    int nativeTargetSlot = -1);
+	bool ApplyStereoForwardReprojection(int currentSlot, int currentEye,
+	    int historySlot, int historyEye, int outputEye, ID3D11DeviceContext* ctx,
+	    const XrPosef& targetPose, const XrFovf& targetFov,
+	    const WarpConstants& warpConstants);
 	void CaptureAFWDiagnostics(int sourceSlot, int sourceEye, int outputEye,
 	    int nativeTargetSlot, ID3D11DeviceContext* ctx,
 	    const XrPosef& targetPose, const XrFovf& targetFov,
 	    const WarpConstants& constants);
+	bool CreateAFWCaptureResources(ID3D11Device* device);
+	void ReleaseAFWCaptureResources();
+	bool QueueAFWSequenceAtlas(uint32_t slot, uint32_t phase,
+	    int sourceSlot, int sourceEye, int outputEye, int nativeTargetSlot,
+	    ID3D11DeviceContext* ctx, bool motionActive);
+	bool QueueAFWFullSnapshot(uint32_t snapshotIndex, uint32_t phase,
+	    int sourceSlot, int sourceEye, int outputEye, int nativeTargetSlot,
+	    ID3D11DeviceContext* ctx, const XrPosef& targetPose,
+	    const XrFovf& targetFov, const WarpConstants& constants,
+	    bool motionActive);
+	bool DumpAFWSequenceCapture(ID3D11DeviceContext* ctx);
 
 	// Quaternion math helpers
 	static void QuatInverse(const XrQuaternionf& q, XrQuaternionf& out);
@@ -283,6 +315,7 @@ private:
 	bool m_paused = false;
 	bool m_injectionWanted = true;
 	bool m_afwCaptureComplete = false;
+	bool m_afwCaptureNativeFrameArmed = false;
 	uint64_t m_afwCaptureEligibleAtNs = 0;
 	uint64_t m_afwSustainedMotionEligibleAtNs = 0;
 	// Stick locomotion delta for warp correction (view space, new − old, game units)
@@ -303,7 +336,13 @@ private:
 
 	// Compute shader
 	ID3D11ComputeShader* m_warpCS = nullptr;
+	ID3D11ComputeShader* m_stereoScatterDepthCS = nullptr;
+	ID3D11ComputeShader* m_stereoScatterColorCS = nullptr;
+	ID3D11ComputeShader* m_stereoBodyDepthCS = nullptr;
+	ID3D11ComputeShader* m_stereoBodyResolveCS = nullptr;
+	ID3D11ComputeShader* m_afwCaptureAtlasCS = nullptr;
 	ID3D11Buffer* m_constantBuffer = nullptr;
+	ID3D11Buffer* m_afwCaptureAtlasConstants = nullptr;
 	ID3D11SamplerState* m_linearSampler = nullptr;
 
 	// Debug mode 15 samples the generated eye against the retained native target
@@ -328,18 +367,30 @@ private:
 	ID3D11Texture2D* m_cachedMV[kCacheSlotCount][2] = {};
 	ID3D11Texture2D* m_cachedCameraMV[kCacheSlotCount][2] = {};
 	ID3D11Texture2D* m_cachedDepth[kCacheSlotCount][2] = {};
+	ID3D11Texture2D* m_cachedFPMask[kCacheSlotCount][2] = {};
 	ID3D11ShaderResourceView* m_srvColor[kCacheSlotCount][2] = {};
 	ID3D11ShaderResourceView* m_srvMV[kCacheSlotCount][2] = {};
 	ID3D11ShaderResourceView* m_srvCameraMV[kCacheSlotCount][2] = {};
 	ID3D11ShaderResourceView* m_srvDepth[kCacheSlotCount][2] = {};
+	ID3D11ShaderResourceView* m_srvFPMask[kCacheSlotCount][2] = {};
 
 	// Per-eye warped output (compute shader writes here)
 	ID3D11Texture2D* m_warpedOutput[2] = {};
 	ID3D11UnorderedAccessView* m_uavOutput[2] = {};
+	ID3D11ShaderResourceView* m_srvWarpedOutput[2] = {};
 	ID3D11Texture2D* m_warpMotionOutput[2] = {};
 	ID3D11UnorderedAccessView* m_uavWarpMotion[2] = {};
 	ID3D11Texture2D* m_warpDepthOutput[2] = {};
 	ID3D11UnorderedAccessView* m_uavWarpDepth[2] = {};
+	ID3D11ShaderResourceView* m_srvWarpDepth[2] = {};
+	// Forward stereo reprojection uses a depth-only ownership buffer. The
+	// temporal output underneath naturally fills pixels not covered by the
+	// current rendered eye.
+	ID3D11Texture2D* m_stereoScatterDepth = nullptr;
+	ID3D11UnorderedAccessView* m_uavStereoScatterDepth = nullptr;
+	ID3D11Texture2D* m_stereoOwnership = nullptr;
+	ID3D11UnorderedAccessView* m_uavStereoOwnership = nullptr;
+	ID3D11ShaderResourceView* m_srvStereoOwnership = nullptr;
 
 	// Stereo-combined XR swapchain for warped output (both eyes side-by-side)
 	XrSwapchain m_outputSwapchain = {};
@@ -355,6 +406,7 @@ private:
 	bool m_slotSourceFlipV[kCacheSlotCount][2] = {};
 	bool m_slotHasMV[kCacheSlotCount][2] = {};
 	bool m_slotHasCameraMV[kCacheSlotCount][2] = {};
+	bool m_slotHasFPMask[kCacheSlotCount][2] = {};
 	float m_slotNear[kCacheSlotCount] = { 0.1f, 0.1f };
 	float m_slotFar[kCacheSlotCount] = { 10000.0f, 10000.0f };
 	XrTime m_slotDisplayTime[kCacheSlotCount] = {};
@@ -378,7 +430,7 @@ private:
 	// Eyes successfully written for the in-progress generation.
 	uint8_t m_cacheBuildEyeMask = 0;
 
-	// Constant buffer layout (must match HLSL, 16-byte aligned = 336 bytes)
+	// Constant buffer layout (must match HLSL, 16-byte aligned = 496 bytes)
 	struct WarpConstants {
 		float poseDeltaMatrix[16]; // 4x4 row-major
 		float resolution[2];
@@ -404,6 +456,99 @@ private:
 		float cameraMvAvailable;   // >0.5 when source camera-first MV is bound
 		float currentClipToClip[16]; // current target generation -> source generation
 		float sourceClipToClip[16];  // source generation -> preceding generation
+		float targetToOtherMatrix[16]; // current missing-eye view -> current rendered-eye view
+		float otherToTargetMatrix[16]; // current rendered-eye view -> current missing-eye view
+		float otherFovTanLeft, otherFovTanRight, otherFovTanUp, otherFovTanDown;
+		float otherFlip[2];          // current rendered eye's texture orientation
+		float stereoMode;            // >0.5 enables current-other-eye world reconstruction
+		float stereoNearThreshold;   // preserve closer first-person geometry on same-eye history
 	};
-	static_assert(sizeof(WarpConstants) == 336);
+	static_assert(sizeof(WarpConstants) == 496);
+
+	static constexpr uint32_t kAFWSequencePreFrames = 8;
+	static constexpr uint32_t kAFWSequenceOnsetFrames = 8;
+	static constexpr uint32_t kAFWSequenceTailFrames = 8;
+	static constexpr uint32_t kAFWSequencePostFrames = 8;
+	static constexpr uint32_t kAFWSequenceFrameCount =
+	    kAFWSequencePreFrames + kAFWSequenceOnsetFrames
+	    + kAFWSequenceTailFrames + kAFWSequencePostFrames;
+	static constexpr uint32_t kAFWFullSnapshotCount = 2;
+	static constexpr uint32_t kAFWFullTextureCount = 19;
+
+	struct AFWSequenceFrame {
+		ID3D11Texture2D* atlasReadback = nullptr;
+		bool valid = false;
+		uint32_t phase = 0;
+		uint64_t serial = 0;
+		int outputEye = 0;
+		float locomotionMagnitude = 0.0f;
+		float locomotionYaw = 0.0f;
+		bool bodyMotionActive = false;
+	};
+
+	struct AFWFullSnapshot {
+		ID3D11Texture2D* textures[kAFWFullTextureCount] = {};
+		bool valid = false;
+		uint32_t phase = 0;
+		uint64_t serial = 0;
+		int sourceEye = 0;
+		int outputEye = 0;
+		int currentOtherEye = 0;
+		bool sourceFlipV = false;
+		bool nativeTargetFlipV = false;
+		bool currentOtherFlipV = false;
+		bool sourceHasMotionVectors = false;
+		bool sourceHasCameraMotionVectors = false;
+		bool nativeTargetHasMotionVectors = false;
+		bool nativeTargetHasCameraMotionVectors = false;
+		bool currentOtherHasMotionVectors = false;
+		bool currentOtherHasCameraMotionVectors = false;
+		bool sourceHasFirstPersonMask = false;
+		bool nativeTargetHasFirstPersonMask = false;
+		bool currentOtherHasFirstPersonMask = false;
+		bool bodyMotionActive = false;
+		XrTime sourceDisplayTime = 0;
+		XrTime nativeTargetDisplayTime = 0;
+		XrPosef sourcePose = {};
+		XrPosef nativeTargetPose = {};
+		XrPosef currentOtherPose = {};
+		XrPosef warpTargetPose = {};
+		XrFovf sourceFov = {};
+		XrFovf nativeTargetFov = {};
+		XrFovf currentOtherFov = {};
+		XrFovf warpTargetFov = {};
+		float locomotion[3] = {};
+		float locomotionYaw = 0.0f;
+		WarpConstants warpConstants = {};
+		WarpConstants stereoWorldConstants = {};
+		WarpConstants stereoBodyConstants = {};
+	};
+
+	struct AFWCaptureAtlasConstants {
+		uint32_t sourceResolution[2] = {};
+		uint32_t tileResolution[2] = {};
+		uint32_t motionActive = 0;
+		uint32_t outputEye = 0;
+		uint32_t padding[2] = {};
+	};
+	static_assert(sizeof(AFWCaptureAtlasConstants) == 32);
+
+	ID3D11Texture2D* m_afwCaptureAtlas = nullptr;
+	ID3D11UnorderedAccessView* m_uavAFWCaptureAtlas = nullptr;
+	uint32_t m_afwCaptureTileWidth = 0;
+	uint32_t m_afwCaptureTileHeight = 0;
+	AFWSequenceFrame m_afwSequenceFrames[kAFWSequenceFrameCount] = {};
+	AFWFullSnapshot m_afwFullSnapshots[kAFWFullSnapshotCount] = {};
+	WarpConstants m_lastStereoWorldConstants[2] = {};
+	WarpConstants m_lastStereoBodyConstants[2] = {};
+	bool m_lastStereoConstantsValid[2] = {};
+	uint32_t m_afwSequenceState = 0; // 0=warmup, 1=pre-roll, 2=motion, 3=stop candidate
+	uint32_t m_afwSequencePreWrite = 0;
+	uint32_t m_afwSequencePreCount = 0;
+	uint32_t m_afwSequenceOnsetCount = 0;
+	uint32_t m_afwSequenceTailWrite = 0;
+	uint32_t m_afwSequenceTailCount = 0;
+	uint32_t m_afwSequencePostCount = 0;
+	uint32_t m_afwSequenceInactiveFrames = 0;
+	uint64_t m_afwSequenceSerial = 0;
 };

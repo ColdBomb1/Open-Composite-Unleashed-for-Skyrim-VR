@@ -822,6 +822,31 @@ static bool s_inFirstPersonPass = false;
 static ID3D11Texture2D* s_fpDepthStencilTex = nullptr; // FP depth-stencil (game's live texture)
 static ID3D11Texture2D* s_fpDepthCopy = nullptr;        // Our copy (persists after game clears)
 static ID3D11ShaderResourceView* s_fpDepthSRV = nullptr; // SRV on our copy (not the game's live tex)
+static ID3D11ComputeShader* s_fpDepthMaskCS = nullptr;
+static ID3D11Texture2D* s_fpDepthMask = nullptr;         // R8_UINT: rasterized first-person coverage
+static ID3D11UnorderedAccessView* s_fpDepthMaskUAV = nullptr;
+static uint32_t s_fpDepthMaskWidth = 0;
+static uint32_t s_fpDepthMaskHeight = 0;
+
+static const char s_fpDepthMaskHLSL[] = R"(
+Texture2D<float> FirstPersonDepth : register(t0);
+RWTexture2D<uint> FirstPersonMask : register(u0);
+
+[numthreads(8, 8, 1)]
+void CS_FirstPersonDepthMask(uint3 id : SV_DispatchThreadID)
+{
+    uint width, height;
+    FirstPersonDepth.GetDimensions(width, height);
+    if (id.x >= width || id.y >= height)
+        return;
+
+    // SkyrimVR clears this standard-Z target to 1 and only the separate
+    // first-person pass writes smaller values. Keep the test deliberately
+    // binary: this is geometry identity, not a tunable near-depth heuristic.
+    float depth = FirstPersonDepth.Load(int3(id.xy, 0));
+    FirstPersonMask[id.xy] = (depth >= 0.0 && depth < 0.999999) ? 1u : 0u;
+}
+)";
 
 // ── BSShaderAccumulator::FinishAccumulating hook via MinHook ──
 // Detects when first-person rendering completes. The `firstPerson` bool at offset 0x128
@@ -1129,9 +1154,13 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 			}
 		}
 
-		const bool useExperimentalFPDepth =
-			oovr_global_configuration.ASWEnabled()
-			&& oovr_global_configuration.aswExperimentalMode;
+		// AFW needs the same authoritative per-frame first-person coverage that
+		// experimental ASW used. Unlike the SKSE geometry list, this depth target
+		// follows every articulated hand/arm/weapon draw and cannot go stale when
+		// an index-buffer identity changes.
+		const bool useFirstPersonDepth = oovr_global_configuration.AFWEnabled()
+			|| (oovr_global_configuration.ASWEnabled()
+				&& oovr_global_configuration.aswExperimentalMode);
 		bool isFPDS = false;
 		if (dsvTex) {
 			D3D11_TEXTURE2D_DESC td, mainDesc;
@@ -1146,7 +1175,7 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 				    (int)(dsvTex == mainDS));
 			}
 			isMainDS = dsvTex == mainDS;
-			if (useExperimentalFPDepth && !isMainDS) {
+			if (useFirstPersonDepth && !isMainDS) {
 				isFPDS = (td.Width == mainDesc.Width && td.Height == mainDesc.Height
 				    && td.Format == mainDesc.Format);
 			}
@@ -1228,8 +1257,8 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 			}
 		}
 
-		s_fpDSWasBound = useExperimentalFPDepth && isFPDS;
-		s_inFirstPersonPass = useExperimentalFPDepth && isFPDS;
+		s_fpDSWasBound = useFirstPersonDepth && isFPDS;
+		s_inFirstPersonPass = useFirstPersonDepth && isFPDS;
 		if (dsvTex) dsvTex->Release();
 	}
 
@@ -1555,24 +1584,120 @@ static void InstallAFWRasterHooks(ID3D11Device* device)
 // Uses the same depth extraction compute shader as the main depth path.
 static ID3D11ShaderResourceView* GetOrCreateFPDepthSRV(ID3D11Device* device)
 {
-	if (!s_fpDepthStencilTex) return nullptr;
+	if (!s_fpDepthCopy) return nullptr;
 	if (s_fpDepthSRV) return s_fpDepthSRV;
 
 	D3D11_TEXTURE2D_DESC td;
-	s_fpDepthStencilTex->GetDesc(&td);
+	s_fpDepthCopy->GetDesc(&td);
 
 	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
 	srvDesc.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
 	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 	srvDesc.Texture2D.MipLevels = 1;
 
-	HRESULT hr = device->CreateShaderResourceView(s_fpDepthStencilTex, &srvDesc, &s_fpDepthSRV);
+	HRESULT hr = device->CreateShaderResourceView(s_fpDepthCopy, &srvDesc, &s_fpDepthSRV);
 	if (FAILED(hr)) {
 		OOVR_LOGF("FPDepth: CreateSRV failed (hr=0x%08X)", hr);
 		return nullptr;
 	}
 	OOVR_LOGF("FPDepth: SRV created for FP DS %ux%u", td.Width, td.Height);
 	return s_fpDepthSRV;
+}
+
+static bool EnsureFPDepthMaskResources(ID3D11Device* device,
+    uint32_t width, uint32_t height)
+{
+	if (!device || width == 0 || height == 0)
+		return false;
+	if (!s_fpDepthMaskCS) {
+		ID3DBlob* blob = nullptr;
+		if (!CompileOrLoadCached(s_fpDepthMaskHLSL,
+		        sizeof(s_fpDepthMaskHLSL) - 1,
+		        "CS_FirstPersonDepthMask", "cs_5_0", 0, &blob))
+			return false;
+		const HRESULT hr = device->CreateComputeShader(blob->GetBufferPointer(),
+		    blob->GetBufferSize(), nullptr, &s_fpDepthMaskCS);
+		blob->Release();
+		if (FAILED(hr)) {
+			OOVR_LOGF("FPDepth: Create first-person mask shader failed (hr=0x%08X)", hr);
+			return false;
+		}
+	}
+
+	if (s_fpDepthMask && s_fpDepthMaskWidth == width
+	    && s_fpDepthMaskHeight == height)
+		return true;
+	if (s_fpDepthMaskUAV) {
+		s_fpDepthMaskUAV->Release();
+		s_fpDepthMaskUAV = nullptr;
+	}
+	if (s_fpDepthMask) {
+		s_fpDepthMask->Release();
+		s_fpDepthMask = nullptr;
+	}
+
+	D3D11_TEXTURE2D_DESC desc = {};
+	desc.Width = width;
+	desc.Height = height;
+	desc.MipLevels = 1;
+	desc.ArraySize = 1;
+	desc.Format = DXGI_FORMAT_R8_UINT;
+	desc.SampleDesc.Count = 1;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	HRESULT hr = device->CreateTexture2D(&desc, nullptr, &s_fpDepthMask);
+	if (FAILED(hr)) {
+		OOVR_LOGF("FPDepth: Create R8 mask %ux%u failed (hr=0x%08X)",
+		    width, height, hr);
+		return false;
+	}
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+	uavDesc.Format = DXGI_FORMAT_R8_UINT;
+	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+	hr = device->CreateUnorderedAccessView(s_fpDepthMask, &uavDesc,
+	    &s_fpDepthMaskUAV);
+	if (FAILED(hr)) {
+		OOVR_LOGF("FPDepth: Create R8 mask UAV failed (hr=0x%08X)", hr);
+		s_fpDepthMask->Release();
+		s_fpDepthMask = nullptr;
+		return false;
+	}
+	s_fpDepthMaskWidth = width;
+	s_fpDepthMaskHeight = height;
+	OOVR_LOGF("FPDepth: authoritative R8 first-person mask %ux%u created",
+	    width, height);
+	return true;
+}
+
+static bool ExtractFPDepthMask(ID3D11DeviceContext* context,
+    ID3D11ShaderResourceView* depthSRV, uint32_t width, uint32_t height)
+{
+	if (!context || !depthSRV || !s_fpDepthMaskCS || !s_fpDepthMaskUAV)
+		return false;
+
+	ID3D11ComputeShader* oldCS = nullptr;
+	ID3D11ShaderResourceView* oldSRV = nullptr;
+	ID3D11UnorderedAccessView* oldUAV = nullptr;
+	context->CSGetShader(&oldCS, nullptr, nullptr);
+	context->CSGetShaderResources(0, 1, &oldSRV);
+	context->CSGetUnorderedAccessViews(0, 1, &oldUAV);
+
+	context->CSSetShader(s_fpDepthMaskCS, nullptr, 0);
+	context->CSSetShaderResources(0, 1, &depthSRV);
+	context->CSSetUnorderedAccessViews(0, 1, &s_fpDepthMaskUAV, nullptr);
+	context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+
+	ID3D11ShaderResourceView* nullSRV = nullptr;
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	context->CSSetShaderResources(0, 1, &nullSRV);
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	context->CSSetShader(oldCS, nullptr, 0);
+	context->CSSetShaderResources(0, 1, &oldSRV);
+	context->CSSetUnorderedAccessViews(0, 1, &oldUAV, nullptr);
+	if (oldCS) oldCS->Release();
+	if (oldSRV) oldSRV->Release();
+	if (oldUAV) oldUAV->Release();
+	return true;
 }
 
 static void InstallFPDepthHook(ID3D11Device* device)
@@ -7592,6 +7717,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			}
 
 			ID3D11Texture2D* aswDepthSrc = nullptr;
+			ID3D11Texture2D* afwFirstPersonMaskSrc = nullptr;
 			D3D11_BOX depthRegion = {};
 			if (depthTex) {
 				D3D11_TEXTURE2D_DESC depthDesc;
@@ -7626,27 +7752,26 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 									OOVR_LOGF("ASW: zPrepass SRV created: %s (tex=%p)",
 										SUCCEEDED(hr) ? "OK" : "FAILED", zPreTex);
 							}
-							// Extract zPrepass to R32F and cache for warp shader
+							// Extract zPrepass to R32F for the legacy experimental path.
+							// AFW's first-person identity cache below accepts only the
+							// renderer's explicit R8_UINT geometry mask.
 							if (s_zPrepassSRV && ExtractDepthToR32F(context, s_zPrepassSRV,
 							        depthDesc.Width, depthDesc.Height)) {
-								g_aswProvider->CachePreFPDepth(eyeIdx, context,
-								    s_depthR32F, &depthRegion);
 								static int s_log2 = 0;
 								if (s_log2++ < 3)
-									OOVR_LOGF("ASW: zPrepass R32F cached (eye=%d)", eyeIdx);
+									OOVR_LOGF("ASW: zPrepass R32F extracted (eye=%d)", eyeIdx);
 							}
 						}
 
-						// Cache FP mask (R8_UINT) from SKSE re-draw approach
-						if (aswExperimental && s_pBridge->fpStencilInjectionActive && s_pBridge->preFPDepthTexture) {
-							auto* fpMaskTex = reinterpret_cast<ID3D11Texture2D*>(
+						// Hold the exact FP mask until CacheFrame has selected/published
+						// this eye's generation slot. Copying before CacheFrame can put it
+						// in the wrong ring entry or lose it during an adaptive resize.
+						if (aswExperimental
+						    && !oovr_global_configuration.AFWEnabled()
+						    && s_pBridge->fpStencilInjectionActive
+						    && s_pBridge->preFPDepthTexture) {
+							afwFirstPersonMaskSrc = reinterpret_cast<ID3D11Texture2D*>(
 							    static_cast<uintptr_t>(s_pBridge->preFPDepthTexture));
-							g_aswProvider->CachePreFPDepth(eyeIdx, context,
-							    fpMaskTex, &depthRegion);
-							s_pBridge->preFPDepthCaptured = 0; // signal SKSE: consumed, reset for next eye
-							static int s_log = 0;
-							if (s_log++ < 5)
-								OOVR_LOGF("ASW: FP mask R8 cached + consumed signal (eye=%d)", eyeIdx);
 						}
 
 						// Extract main depth (overwrites s_depthR32F)
@@ -7898,6 +8023,41 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			// Store predicted display time for this cache slot (for MV extrapolation timing).
 			// After CacheFrame eye 1, buildSlot has advanced — use publishedSlot instead.
 			if (aswEyeCached) {
+				// Prefer SkyrimVR's separate first-person depth target for AFW. It is
+				// rasterized every frame and therefore tracks animated fingers, sleeves,
+				// weapons, and transitions without relying on persistent draw IDs. The
+				// bridge mask remains available to experimental ASW only; when this target
+				// is absent AFW leaves the cache flag clear and safely uses its MV fallback.
+				if (oovr_global_configuration.AFWEnabled() && s_fpDepthCopy) {
+					D3D11_TEXTURE2D_DESC fpDepthDesc = {};
+					s_fpDepthCopy->GetDesc(&fpDepthDesc);
+					const uint32_t regionWidth = depthRegion.right - depthRegion.left;
+					const uint32_t regionHeight = depthRegion.bottom - depthRegion.top;
+					if (regionWidth > 0 && regionHeight > 0
+					    && depthRegion.right <= fpDepthDesc.Width
+					    && depthRegion.bottom <= fpDepthDesc.Height
+					    && EnsureFPDepthMaskResources(device, fpDepthDesc.Width,
+					        fpDepthDesc.Height)) {
+						auto* fpDepthSRV = GetOrCreateFPDepthSRV(device);
+						if (fpDepthSRV && ExtractFPDepthMask(context, fpDepthSRV,
+						        fpDepthDesc.Width, fpDepthDesc.Height)) {
+							afwFirstPersonMaskSrc = s_fpDepthMask;
+							static int s_fpDepthMaskLog = 0;
+							if (s_fpDepthMaskLog++ < 8)
+								OOVR_LOGF("AFW: first-person depth mask extracted for eye=%d",
+								    eyeIdx);
+						}
+					}
+				}
+				if (afwFirstPersonMaskSrc) {
+					g_aswProvider->CachePreFPDepth(eyeIdx, context,
+					    afwFirstPersonMaskSrc, &depthRegion);
+					if (!oovr_global_configuration.AFWEnabled())
+						s_pBridge->preFPDepthCaptured = 0;
+					static int s_fpMaskLog = 0;
+					if (s_fpMaskLog++ < 8)
+						OOVR_LOGF("AFW: explicit FP mask consumed after eye cache (eye=%d)", eyeIdx);
+				}
 				// For eye 0: buildSlot hasn't advanced yet. For eye 1: just published.
 				int dtSlot = (eyeIdx == 1)
 				    ? g_aswProvider->GetPublishedSlot()

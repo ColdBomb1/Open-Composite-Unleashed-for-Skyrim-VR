@@ -1041,10 +1041,16 @@ wait_done:
 		afwNativeRecoveryFrames = 2;
 	if (!oovr_global_configuration.AFWEnabled())
 		afwSourceEye = 0;
+	const XrPosef captureTargetPoses[2] = {
+		projectionViews[0].pose, projectionViews[1].pose
+	};
+	const bool afwNativeCaptureFrame = afwReconstructionReady
+	    && g_aswProvider->ShouldRenderNativeCaptureFrame(captureTargetPoses);
 	OCBridge_SetAFWRenderControl(
 	    afwReconstructionReady
 	        && oovr_global_configuration.AFWRenderSkip()
-	        && afwNativeRecoveryFrames == 0,
+	        && afwNativeRecoveryFrames == 0
+	        && !afwNativeCaptureFrame,
 	    afwSourceEye);
 
 	// GPU timing: read previous frame's results, then start new measurement

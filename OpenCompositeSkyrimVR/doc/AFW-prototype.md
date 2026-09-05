@@ -90,17 +90,21 @@ compare:
 - `aswDebugMode=14`: show temporal output on the left half and native ground
   truth on the right half of each eye.
 - `aswCaptureEnabled=true`: after AFW resumes from the last loading screen, wait
-  ten seconds and then capture one temporal dispatch with a useful amount of
-  head motion. OCU writes an `AFWCaptures/Capture-*` bundle beside
-  `openvr_api.dll`, then stops capturing until Skyrim is restarted. Expect one
-  visible hitch while the GPU textures are read back.
+  ten seconds and remain still through the allocation hitch. Then strafe for at
+  least a second, release the stick, and remain still through the save hitch.
+  Native stereo stays enabled during this bounded oracle window. OCU writes an
+  `AFWCaptures/Transition-*` bundle beside `openvr_api.dll`, then resumes render
+  skipping and stops capturing until Skyrim is restarted.
 
 The capture bundle is deliberately self-contained for offline experiments. It
-includes the previous same-eye source color/depth/motion vectors, current native
-same-eye ground-truth color/depth/motion vectors, current authoritative
-other-eye color/depth/motion vectors, the produced warp, the exact 336-byte
-compute constants, source/current/target poses and FOVs, texture orientation
-and timing metadata, and the exact HLSL source used by the build.
+contains 32 compact frames spanning stationary pre-roll, motion onset, motion,
+and the return to rest. Each compact 2x2 atlas shows native target, generated
+warp, current other eye, and reconstruction ownership. Full-resolution onset
+and stop snapshots include the previous same-eye source, current native target,
+current authoritative other eye, their depth/game-MV/camera-MV buffers, the
+produced warp, full-resolution ownership, exact warp/stereo constants,
+source/current/target poses and FOVs, orientation/timing metadata, explicit
+first-person masks for all three views, and the exact HLSL used by the build.
 The `.afwtex` files contain a 36-byte `AFWTEX1` header followed by tightly packed
 rows in the recorded DXGI format; the color files also have BMP previews.
 
@@ -125,8 +129,10 @@ the fallback is intentional and should not interrupt rendering.
   other fixed per-frame work still run, so it cannot halve total GPU frame time.
 - The compute shader is a backward depth warp. Disoccluded areas have no source
   samples, so edges can stretch or expose holes.
-- Transparency, particles, water, foliage, and first-person geometry do not yet
-  have AFW-specific depth or masks.
+- OpenCompositeInput supplies an explicit per-eye first-person geometry mask.
+  AFW uses it in preference to the old game-MV-minus-camera-MV classifier; the
+  residual classifier remains only as a compatibility fallback. Transparency,
+  particles, water, and foliage still do not have AFW-specific layer identity.
 - There is no adaptive mesh, forward splat/A-buffer, disocclusion fill,
   confidence mask, or temporal stabilization.
 - Mixed-resolution native motion vectors are not sampled yet; their cache is
@@ -152,3 +158,29 @@ dedicated disocclusion path. Candidate inputs are a depth-tested forward splat
 from previous same-eye history and a stereo-reprojected sample from the current
 authoritative eye. Community Shaders may supply optional higher-quality masks
 without becoming a dependency.
+
+## Inputs for an exact reconstruction
+
+A deterministic opaque-surface reconstruction needs more than color plus one
+depth buffer. For every target-eye pixel it ideally has:
+
+1. Target-time visibility: the nearest surface identifier and depth in the
+   missing eye.
+2. Target-time shading for that surface, or enough material/lighting data to
+   reproduce it.
+3. Per-surface motion from the source sample to the target time. Camera motion,
+   actor-root motion, and skinned vertex motion are separate signals.
+4. Layer identity for camera-relative first-person geometry, alpha-tested
+   foliage, transparency, particles, water, and UI so unrelated layers are not
+   compared or composited as one opaque surface.
+5. Color for newly visible surfaces. No image warp can recover a surface hidden
+   in both the previous same-eye image and the current authoritative eye.
+
+OCU now has exact camera motion, depth, current-other-eye color/depth, and an
+explicit first-person geometry mask. Skyrim's native vectors add object motion,
+but moving skinned characters are not guaranteed to have exact per-vertex
+target-time motion. The fundamental remaining gap is newly visible color. A
+wider authoritative-eye render/guard band can reduce outer-FOV holes, and the
+current other eye can fill many ordinary stereo disocclusions. Pixels absent
+from both sources require a new render, retained multi-frame/background data,
+or an inpainting estimate; they cannot be made exact from the present pair.
