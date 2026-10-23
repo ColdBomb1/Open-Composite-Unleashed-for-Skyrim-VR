@@ -6,6 +6,45 @@
 #include "../Reimpl/BaseInput.h"
 #include "dx11compositor.h"
 #include "RenderTargetBridgeControl.h"
+#include "AFWRuntimeProfile.h"
+#include "AFWDepthExtract.h"
+#include "../../DrvOpenXR/AFWSourceCanvas.h"
+#include "AFWSourceCanvasCapture.h"
+#include "AFWSubmittedColorProbe.h"
+#include "AFWSubmittedStageTrace.h"
+#include "AFWSourceInputsControl.h"
+#include "AFWFinishedEyeLive.h"
+#include "AFWFinishedEyeTiming.h"
+#include "AFWFinishedEyeCompare.h"
+#include "AFWNativeReference.h"
+#include "AFWRenderOnly.h"
+#include "AFWPostAuditContract.h"
+#include "AFWFinishedEyePlayerFrame.h"
+#include "AFWFinishedEyeGeometryContract.h"
+#include "AFWFinishedEyePipelineContract.h"
+#include "AFWFinishedEyePresentation.h"
+#include "AFWRenderBindingReadiness.h"
+#include "AFWFinishedEyePrecompiled.h"
+#include "player_vertex.h"
+#include "player_color.h"
+#include "player_compose.h"
+#include "AFWHandGeometryCaptureContract.h"
+#include "AFWBodyCaptureContract.h"
+#include "AFWPlayerMaskContract.h"
+#include "AFWNativePlayerProbeContract.h"
+#include "AFWNativeSceneDepth.h"
+#include "AFWRenderIsolation.h"
+#include "AFWDepthProvenanceCapture.h"
+#include "AFWDepthProvenanceContract.h"
+#include "AFWMaterialOracleContract.h"
+#include "AFWMenuBoundaryContract.h"
+#include "AFWUILayer.h"
+#include "AFWNativeMaterial.h"
+#include "AFWNativeCoverage.h"
+#include "AFWNativeHands.h"
+#include "AFWNativeShadow.h"
+#include "AFWNativeImageSpace.h"
+#include "AFWNativeRuntimeContract.h"
 #include "VRSGaze.h"
 
 
@@ -351,16 +390,402 @@ static void OpenRenderTargetBridge()
 	OOVR_LOG("RT Bridge: Connected to SKSE shared memory");
 }
 
-void OCBridge_SetAFWRenderControl(bool enabled, uint32_t renderEye)
+static uint32_t s_afwMaskNativeEyeBits = 0;
+static uint32_t s_afwMaskControlSequence = 0;
+static uint32_t s_materialOracleSequence = 0;
+static bool s_materialOracleFrame = false;
+static bool s_nativeMaterialActive = false;
+static bool s_nativeHandsVisible = false;
+static bool s_afwPlayerScopeOnly = false;
+static uint32_t s_nativeMaterialSequence = 0;
+static afw_native_shadow::Reader s_nativeShadowReader;
+static afw_material::SubmitFn s_materialOracleSubmit = nullptr;
+static afw_menu_boundary::ActiveFn s_menuBoundaryActive = nullptr;
+static afw_menu_boundary::SubmitFn s_menuBoundarySubmit = nullptr;
+static afw_menu_boundary::OutputFn s_menuBoundaryOutput = nullptr;
+static bool s_nativeRuntimeActive = false;
+static bool s_nativeRuntimeRequalify = false;
+static bool s_nativeRuntimeDomainTracked = false;
+static uint32_t s_nativeRuntimePreviousSequence = 0;
+static afw_native_runtime::ResourceDomain s_nativeRuntimeDomain;
+static afw_native_runtime::HistoryKey s_nativeHistoryKey;
+static bool s_nativeHistoryFrameRejected = false;
+static afw_depth_provenance::Capture s_depthProvenanceCapture;
+static ID3D11DeviceContext* s_depthProvenanceContext = nullptr;
+static uint32_t s_depthProvenanceSequence = 0;
+static void UpdateAFWDepthProvenanceControl(bool eligible, uint32_t sequence, unsigned worldEye);
+static void UpdateAFWNativeRuntimeControl(bool safeToSkip, uint32_t sequence,
+    uint32_t sourceEye, bool diagnosticControlReady, uint32_t menuRecovery=0);
+
+static afw_ui::Layers s_uiLayers;
+// Native-reference capture has its own layer ownership and no skip permission.
+static afw_ui::Layers s_sourceInputLayers;
+static bool FinishedEyeLiveRequested() {
+	static const bool requested=[] {
+		wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);
+		std::error_code error;
+		return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"FinishedEyeWorld.request",error);
+	}();
+	return requested;
+}
+static bool s_finishedEyeLiveDone=false;
+static bool FinishedEyeCompareRequested(){
+    static const bool requested=[]{wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+        return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"FinishedEyeCompare.request",error)&&!error;}();
+    return FinishedEyeLiveRequested()&&requested;
+}
+static afw_finished_compare::Schedule s_finishedCompare;
+static bool RenderOnlyRequested(){
+    static const bool requested=[]{wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+        return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"FinishedEyeRenderOnly.request",error)&&!error;}();
+    return FinishedEyeLiveRequested()&&requested;
+}
+static afw_render_only::Schedule s_renderOnlySchedule;
+static afw_render_only::Partner s_renderOnlyPartner;
+static bool s_renderOnlyReady=false,s_renderOnlyFailed=false,s_renderOnlyTimingBegan=false,s_renderOnlyPairSelected=false;
+static uint32_t s_renderOnlySequence=0;static uint64_t s_renderOnlyGeneration=0;
+static afw_render_only::Mode s_renderOnlyMode=afw_render_only::Mode::Native;
+static bool RenderOnlyEligible(){return s_renderOnlyReady&&!s_renderOnlyFailed&&s_pBridge&&s_pBridge->status==1&&
+    !s_pBridge->isMainMenu&&!s_pBridge->isLoadingScreen&&!s_pBridge->isMenuOpen;}
+static bool PostAuditRequested(){
+    static const bool requested=[]{wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+        return std::filesystem::exists(std::filesystem::path(exe).parent_path()/afw_post_audit::Request,error)&&!error;}();
+    return RenderOnlyRequested()&&requested;
+}
+static std::array<uint32_t,128> s_postAuditExcluded{};static uint32_t s_postAuditExcludedCount=0;
+static bool PostAuditExcluded(uint32_t sequence){
+    for(uint32_t i=0;i<s_postAuditExcludedCount;++i)if(s_postAuditExcluded[i]==sequence)return true;
+    return false;
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWPostAuditQueryV1(
+    ID3D11DeviceContext* context,afw_post_audit::State* state,bool exclude){
+    using namespace afw_post_audit;
+    if(!PostAuditRequested()||!context||!state||state->size!=sizeof(State)||state->version!=1)return false;
+    *state={};state->complete=s_renderOnlySchedule.Complete();
+    state->phase=s_renderOnlySchedule.Phase();state->mode=uint32_t(s_renderOnlySchedule.Current());
+    state->ordinal=s_renderOnlySchedule.Frames()%512+1;
+    if(state->complete)return true;
+    if(!RenderOnlyEligible()||!s_renderOnlyTimingBegan||!s_pBridge||context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
+    state->sequence=s_pBridge->afwControlSequence;state->eye=state->sequence&1u;
+    if(!state->sequence||!Wants(state->ordinal))return false;
+    if(exclude&&!PostAuditExcluded(state->sequence)){
+        if(s_postAuditExcludedCount==s_postAuditExcluded.size())return false;
+        s_postAuditExcluded[s_postAuditExcludedCount++]=state->sequence;
+        OOVR_LOGF("AFW PostExclude V123 seq=%u phase=%u mode=%u ordinal=%u eye=%u",state->sequence,state->phase,state->mode,state->ordinal,state->eye);
+    }
+    return true;
+}
+static void EndPostAudit(){
+    if(!PostAuditRequested())return;
+    static afw_post_audit::EndFn end=nullptr;
+    if(!end)if(auto m=GetModuleHandleW(L"OpenCompositeInput.dll"))end=reinterpret_cast<afw_post_audit::EndFn>(GetProcAddress(m,afw_post_audit::EndExport));
+    if(end)end();
+}
+static bool FinishedEyeLiveActive(){return FinishedEyeLiveRequested()&&!s_finishedEyeLiveDone&&
+    (!FinishedEyeCompareRequested()||s_finishedCompare.CurrentAFW())&&
+    (!RenderOnlyRequested()||(!s_renderOnlyFailed&&!s_renderOnlySchedule.Complete()&&s_renderOnlySchedule.Current()!=afw_render_only::Mode::Native));}
+static bool FinishedEyeMonoPlayerRequested(){
+	static const bool requested=[] {wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+		return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"FinishedEyeMonoPlayer.request",error);}();
+	return FinishedEyeLiveRequested()&&requested;
+}
+static bool FinishedEyeMonoDepthRequested(){
+	static const bool requested=[] {wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+		return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"FinishedEyeMonoDepth.request",error);}();
+	return FinishedEyeMonoPlayerRequested()&&requested;
+}
+static bool FinishedEyeEngineRequested(){
+    static const bool requested=[] {wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+        return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"FinishedEyeEngine.request",error)&&!error;}();
+    return FinishedEyeMonoDepthRequested()&&requested;
+}
+static bool FinishedEyePresentRequested(){
+    static const bool requested=[] {wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+        return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"FinishedEyePresent.request",error)&&!error;}();
+    return FinishedEyeEngineRequested()&&requested;
+}
+static afw_finished_present::Pair s_finishedPresentation;
+static uint32_t s_finishedPresentedFrames=0,s_finishedPresentedEyes[2]{},s_finishedPresentedResets=0,s_finishedPresentedPostReset=0;
+static std::unique_ptr<afw_source_canvas::Capture> s_sourceCanvasRecorder;
+static bool s_uiHistoryMode=false;
+static uint32_t s_uiDrawsAtControl=0;
+static ID3D11DeviceContext* s_uiProducerContext=nullptr;
+static uint32_t s_uiProducerSequence=0;
+static bool s_uiProducerBound=false;
+static std::atomic<uint32_t> s_uiGrantSequence{UINT32_MAX};
+static bool AFWNativeRuntimeConfiguration();
+static bool AFWJournalOnly()
+{
+	static afw_ui::JournalFn journal=nullptr;
+	if(!journal)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+		journal=reinterpret_cast<afw_ui::JournalFn>(GetProcAddress(module,afw_ui::JournalExport));
+	return journal && journal();
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWUILayerMenuPermissionV1(uint32_t sequence)
+{
+	return sequence!=UINT32_MAX && s_uiGrantSequence.load(std::memory_order_acquire)==sequence && AFWJournalOnly();
+}
+static bool AFWMenuBlocksWorld()
+{
+	return !s_pBridge || (s_pBridge->isMenuOpen && !OCUAFWUILayerMenuPermissionV1(s_pBridge->afwControlSequence));
+}
+static bool NativeReferenceRequested(){
+    static const bool requested=[] {wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+        return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"NativeFrameTiming.request",error)&&!error;}();
+    return requested;
+}
+static afw_native_reference::Schedule s_nativeReferenceSchedule;
+static bool s_nativeReferenceReady=false,s_nativeReferenceFailed=false;
+static bool NativeReferenceEligible(){return s_nativeReferenceReady&&!s_nativeReferenceFailed&&s_pBridge&&s_pBridge->status==1&&
+    !s_pBridge->isMainMenu&&!s_pBridge->isLoadingScreen&&!s_pBridge->isMenuOpen;}
+static bool FinishedFrameTimingRequested(){
+    static const bool requested=[] {wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::error_code error;
+        return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"FinishedEyeTiming.request",error)&&!error;}();
+    return (FinishedEyePresentRequested()||NativeReferenceRequested()||RenderOnlyRequested())&&requested;
+}
+static afw_finished_timing::Timer s_finishedFrameTiming;
+static bool s_finishedNativeTimingObserved=false;
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWFinishedFrameTimingV1(
+    afw_finished_timing::Op operation,ID3D11DeviceContext* context,uint32_t sequence,uint32_t eye){
+    if(!FinishedFrameTimingRequested())return false;
+    using namespace afw_finished_timing;
+    if(operation==Op::Begin){
+        s_finishedFrameTiming.Poll([](const Timer::Result& r){
+            if(RenderOnlyRequested()){
+                OOVR_LOGF("AFW RenderTiming V122 sample seq=%u mode=%s phase=%u ordinal=%u valid=%u disjoint=%u markers=%u reason=%u engineMs=%.6f boundaryCopiesMs=%.6f reconstructionMs=%.6f uploadsMs=%.6f totalMs=%.6f reference=ordinary_native settle=%u postAudit=%u",
+                    r.sequence,afw_render_only::Name(afw_render_only::Schedule::At(r.phase)),r.phase,r.ordinal,unsigned(r.valid),unsigned(r.disjoint),r.bits,r.reason,
+                    r.engine,r.boundaryCopies,r.reconstruction,r.uploads,r.total,unsigned(r.ordinal<=120),unsigned(PostAuditExcluded(r.sequence)));return;
+            }
+            if(NativeReferenceRequested()){
+                OOVR_LOGF("AFW NativeTiming V119 sample seq=%u mode=ordinary_native phase=%u ordinal=%u valid=%u disjoint=%u markers=%u reason=%u engineMs=%.6f boundaryCopiesMs=%.6f reconstructionMs=%.6f uploadsMs=%.6f totalMs=%.6f reference=ordinary_native settle=%u",
+                    r.sequence,r.phase,r.ordinal,unsigned(r.valid),unsigned(r.disjoint),r.bits,r.reason,
+                    r.engine,r.boundaryCopies,r.reconstruction,r.uploads,r.total,unsigned(r.ordinal<=120));
+                return;
+            }
+            OOVR_LOGF("AFW FinishedTiming V118 sample seq=%u mode=%s phase=%u ordinal=%u valid=%u disjoint=%u markers=%u reason=%u engineMs=%.6f boundaryCopiesMs=%.6f reconstructionMs=%.6f uploadsMs=%.6f totalMs=%.6f reference=overscan_canvas settle=%u",
+                r.sequence,r.mode==1?"finished_afw":"canvas_native",r.phase,r.ordinal,unsigned(r.valid),unsigned(r.disjoint),r.bits,r.reason,
+                r.engine,r.boundaryCopies,r.reconstruction,r.uploads,r.total,unsigned(r.ordinal<=120));
+        });
+        if(RenderOnlyRequested()){
+            s_renderOnlyTimingBegan=false;
+            if(!RenderOnlyEligible()||s_renderOnlySchedule.Complete()){s_finishedFrameTiming.Mark(Op::Cancel,context);return false;}
+            s_renderOnlyTimingBegan=s_finishedFrameTiming.Begin(context,s_renderOnlySchedule.Current()!=afw_render_only::Mode::Native?1:0,s_renderOnlySchedule.Phase());
+            return s_renderOnlyTimingBegan;
+        }
+        if(NativeReferenceRequested()){
+            if(!NativeReferenceEligible()||s_nativeReferenceSchedule.Complete()){s_finishedFrameTiming.Mark(Op::Cancel,context);return false;}
+            const bool began=s_finishedFrameTiming.Begin(context,0,s_nativeReferenceSchedule.Phase());
+            if(began)s_finishedNativeTimingObserved=true;
+            return began;
+        }
+        const auto canvas=afw_source_canvas::Snapshot();
+        const bool eligible=s_pBridge&&canvas.ready&&!s_pBridge->isMainMenu&&!s_pBridge->isLoadingScreen&&!s_pBridge->isMenuOpen;
+        if(!eligible||s_finishedEyeLiveDone||(FinishedEyeCompareRequested()&&s_finishedCompare.Complete())){s_finishedFrameTiming.Mark(Op::Cancel,context);return false;}
+        const bool afw=FinishedEyeLiveActive();
+        const bool began=s_finishedFrameTiming.Begin(context,afw?1:0,FinishedEyeCompareRequested()?s_finishedCompare.Phase():0);
+        if(began&&!afw)s_finishedNativeTimingObserved=true;
+        return began;
+    }
+    if(RenderOnlyRequested()&&operation==Op::Cancel)s_renderOnlyTimingBegan=false;
+    const bool marked=s_finishedFrameTiming.Mark(operation,context,sequence,eye);
+    if(RenderOnlyRequested()&&operation==Op::Upload)s_renderOnlySchedule.Upload(sequence,eye);
+    if(NativeReferenceRequested()&&operation==Op::Upload){
+        const auto phase=s_nativeReferenceSchedule.Phase();
+        if(s_nativeReferenceSchedule.Upload(sequence,eye,NativeReferenceEligible()&&s_finishedNativeTimingObserved)&&
+            s_nativeReferenceSchedule.Phase()!=phase)
+            OOVR_LOGF("AFW NativeCompare V119 phase=%u frames=%u mode=ordinary_native block=512 settle=120 reference=ordinary_native completed=%u",
+                s_nativeReferenceSchedule.Phase(),s_nativeReferenceSchedule.Frames(),unsigned(s_nativeReferenceSchedule.Complete()));
+    }
+    return marked;
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWUIStereoProducerV1(ID3D11DeviceContext* context,uint32_t sequence)
+{
+	return s_uiProducerBound && context==s_uiProducerContext && sequence==s_uiProducerSequence &&
+	    s_uiGrantSequence.load(std::memory_order_acquire)==sequence;
+}
+extern "C" __declspec(dllexport) void __cdecl OCUAFWUILayerBoundaryV1(
+    ID3D11DeviceContext* context,uint32_t sequence,uint64_t depth,bool before)
+{
+	if(oovr_global_configuration.AFWSourceInputsTest() && s_pBridge && sequence==s_pBridge->afwControlSequence &&
+	    ((FinishedEyeLiveActive()&&!s_pBridge->isMenuOpen) ||
+	    (s_sourceCanvasRecorder && s_sourceCanvasRecorder->NeedsBoundary(GetTickCount64()) &&
+	    bool(s_pBridge->isMenuOpen)==(s_sourceCanvasRecorder->Bursts()==2)))) {
+		if(before){
+			// Completed presentation consumes only this frame's physical world
+            // eye and the other eye's UI. Ordinary captures retain both planes.
+            const unsigned sourceEye=FinishedEyePresentRequested()&&FinishedEyeLiveActive()?sequence&1u:2u;
+            OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::WorldCopyBegin,context,sequence,0);
+            const bool valid=s_sourceInputLayers.Before(context,sequence,depth,false,false,sourceEye);
+            OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::WorldCopyEnd,context,sequence,0);
+			static std::string last;
+			const std::string state=valid?"ready":s_sourceInputLayers.Failure();
+			if(state!=last){last=state;OOVR_LOGF("AFW Inputs V98 R2: source world/UI boundary seq=%u state=%s",sequence,state.c_str());}
+		}
+		else {
+            OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::UICopyBegin,context,sequence,0);
+            s_sourceInputLayers.After(context,sequence);
+            OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::UICopyEnd,context,sequence,0);
+        }
+	}
+	if(!AFWNativeRuntimeConfiguration() || !s_pBridge || sequence!=s_pBridge->afwControlSequence)return;
+	if(before) {
+		const bool valid=s_uiLayers.Before(context,sequence,depth,s_pBridge->isMenuOpen!=0&&!afw_runtime::Open(),
+		    !afw_runtime::copiedWorldBenchmarkOverride.load());
+		static std::string last;
+		if(!valid && last!=s_uiLayers.Failure()) {
+			last=s_uiLayers.Failure();OOVR_LOGF("AFW UI layer v29: boundary rejected seq=%u reason=%s",sequence,last.c_str());
+		}
+	} else s_uiLayers.After(context,sequence);
+}
+bool OCBridge_CompositeAFWUI(ID3D11DeviceContext* context)
+{
+	afw_runtime::Scope timing(afw_runtime::UI);
+	if(!s_uiHistoryMode)return true;
+	if(!s_pBridge || !g_aswProvider || !s_uiLayers.Submitted(s_pBridge->afwControlSequence))return false;
+	const bool result=g_aswProvider->CompositeCurrentUI(context,s_uiLayers.UI(),s_pBridge->isMenuOpen!=0&&!afw_runtime::Open());
+	if(result)g_aswProvider->ObserveCurrentUIOutput(context,s_pBridge->afwControlSequence,s_menuBoundaryOutput);
+	static uint32_t menuFrames=0;
+	if(s_pBridge->isMenuOpen && (++menuFrames%120u)==1u)
+		OOVR_LOGF("AFW UI layer v29: seq=%u journal=%d composed=%d skip=%u reducedDrawsThisFrame=%u copySamples=%u copyMeanMs=%.4f bytes=%llu",
+		    s_pBridge->afwControlSequence,AFWJournalOnly(),result,s_pBridge->afwRenderSkipEnabled,
+		    s_pBridge->afwStereoDrawsReduced-s_uiDrawsAtControl,s_uiLayers.timingSamples,
+		    s_uiLayers.timingSamples?s_uiLayers.copyMs/s_uiLayers.timingSamples:0.0,
+		    static_cast<unsigned long long>(s_uiLayers.copiedBytes));
+	return result;
+}
+
+bool OCBridge_IsAFWMenuOpen()
 {
 	OpenRenderTargetBridge();
-	if (!s_pBridge)
-		return;
+	return !s_pBridge || (s_pBridge->isMenuOpen && !(AFWJournalOnly() &&
+	    (s_uiLayers.Ready(s_pBridge->afwControlSequence) || OCUAFWUILayerMenuPermissionV1(s_pBridge->afwControlSequence))));
+}
 
-	const bool safeToSkip = enabled && renderEye < 2
+bool OCBridge_ReadAFWRenderControl(uint32_t& sequence,uint32_t& eye)
+{
+    if(!s_pBridge||s_pBridge->status!=1||!s_pBridge->afwRenderSkipEnabled||s_pBridge->afwRenderEye>1||
+        s_pBridge->isMainMenu||s_pBridge->isLoadingScreen)return false;
+    sequence=s_pBridge->afwControlSequence;eye=s_pBridge->afwRenderEye;return true;
+}
+bool OCBridge_ReadBenchmarkFrame(uint32_t& sequence,bool native)
+{
+    if(!s_pBridge||s_pBridge->status!=1||bool(s_pBridge->afwRenderSkipEnabled)==native||
+        s_pBridge->isMainMenu||s_pBridge->isLoadingScreen||s_pBridge->isMenuOpen)return false;
+    sequence=s_pBridge->afwControlSequence;return sequence!=0;
+}
+void OCBridge_SetAFWRenderControl(bool enabled, uint32_t renderEye, uint32_t menuRecovery)
+{
+	OpenRenderTargetBridge();
+	if (!s_pBridge) {
+		s_nativeMaterialActive = s_nativeHandsVisible = false;
+		s_uiGrantSequence.store(UINT32_MAX,std::memory_order_release);
+		UpdateAFWNativeRuntimeControl(false, 0, 0, false);
+		return;
+	}
+
+	s_uiDrawsAtControl=s_pBridge->afwStereoDrawsReduced;
+	const bool uiReady=AFWNativeRuntimeConfiguration() && s_uiLayers.Ready(s_pBridge->afwControlSequence);
+	const bool uiModeChanged=uiReady!=s_uiHistoryMode;
+	if(uiModeChanged) {
+		s_uiHistoryMode=uiReady;
+		if(g_aswProvider)g_aswProvider->InvalidateCachedFrame();
+		OOVR_LOGF("AFW UI layer v29: history domain preUI=%d; rebuilding complete native pair before skipping",uiReady);
+	}
+	s_uiGrantSequence.store(uiReady ? s_pBridge->afwControlSequence+1u : UINT32_MAX,std::memory_order_release);
+	const bool menuBlocks=s_pBridge->isMenuOpen && !(uiReady && AFWJournalOnly());
+	bool safeToSkip = enabled && !uiModeChanged && renderEye < 2
 	    && !s_pBridge->isMainMenu
 	    && !s_pBridge->isLoadingScreen
-	    && !s_pBridge->isMenuOpen;
+	    && !menuBlocks;
+
+	// Optional diagnostics only. At most two isolated native stereo reference
+	// frames per process, never a persistent full-world rendering workaround.
+	static afw_material::ControlFn materialControl = nullptr;
+	static uint32_t materialRetries = 0;
+	static afw_material::OverrideBudget materialBudget;
+	if (!materialControl && (materialRetries++ % 180u) == 0) {
+		if (auto module = GetModuleHandleW(L"OpenCompositeInput.dll")) {
+			materialControl = reinterpret_cast<afw_material::ControlFn>(GetProcAddress(module,afw_material::ControlExport));
+			s_materialOracleSubmit = reinterpret_cast<afw_material::SubmitFn>(GetProcAddress(module,afw_material::SubmitExport));
+			s_menuBoundaryActive = reinterpret_cast<afw_menu_boundary::ActiveFn>(GetProcAddress(module,afw_menu_boundary::ActiveExport));
+			s_menuBoundarySubmit = reinterpret_cast<afw_menu_boundary::SubmitFn>(GetProcAddress(module,afw_menu_boundary::SubmitExport));
+			s_menuBoundaryOutput = reinterpret_cast<afw_menu_boundary::OutputFn>(GetProcAddress(module,afw_menu_boundary::OutputExport));
+		}
+	}
+	s_materialOracleFrame = false;
+	s_nativeMaterialActive = false;
+	s_nativeHandsVisible = false;
+	if (materialControl && s_materialOracleSubmit) {
+		afw_material::ControlV1 request;
+		request.sequence=s_pBridge->afwControlSequence+1u;
+		request.sourceEye=renderEye<2?renderEye:0;
+		request.eligible=safeToSkip && s_pBridge->status==1 && oovr_global_configuration.AFWEnabled()
+		    && oovr_global_configuration.AFWRenderSkip() && oovr_global_configuration.AFWNativeSceneDepth()
+		    && !oovr_global_configuration.ASWCaptureEnabled() && !oovr_global_configuration.DlssEnabled()
+		    && !oovr_global_configuration.DlaaEnabled() && !oovr_global_configuration.FsrEnabled()
+		    && !oovr_global_configuration.FsrNativeAA();
+		const auto reply=materialControl(&request);
+		static afw_material::MaterialLeaseBudget materialLease;
+		if (materialLease.Accept(request,reply,GetTickCount64())) {
+			s_nativeMaterialActive=true; s_nativeMaterialSequence=request.sequence;
+			s_nativeHandsVisible=reply==afw_material::NativeHandsVisible;
+			if (reply==afw_material::NativeMaterialCapture) {
+				s_materialOracleFrame=true; s_materialOracleSequence=request.sequence;
+				OOVR_LOGF("AFW NativeMaterial: candidate capture seq=%u worldEye=%u; world color skipping remains active; NOT native goal",request.sequence,request.sourceEye);
+			}
+		}
+		if (materialBudget.Accept(request,reply)) {
+			safeToSkip=false; s_materialOracleFrame=true; s_materialOracleSequence=request.sequence;
+			OOVR_LOGF("AFW MaterialOracle: native stereo reference %u/2 seq=%u",materialBudget.used,request.sequence);
+		}
+	}
+
+	// Diagnostics initialize their opt-in marker state first and keep priority.
+	// Persistent grants use a distinct reply/ABI and never consume timed budgets.
+	UpdateAFWNativeRuntimeControl(safeToSkip, s_pBridge->afwControlSequence + 1u,
+	    renderEye < 2 ? renderEye : 0, materialControl && s_materialOracleSubmit, menuRecovery);
+	if (!s_nativeMaterialActive) s_nativeShadowReader.Reset();
+
+	// Separate semantic collection from raster suppression. A capture/recovery
+	// frame renders both eyes, but must not disable or relabel their ownership.
+	static afw_player::PlayerFrameControlV1 playerControl = nullptr;
+	static afw_player::PlayerMaskPolicyV1 playerPolicy = nullptr;
+	static uint32_t playerControlRetries = 0;
+	if (!playerControl && (playerControlRetries++ % 180u) == 0) {
+		if (auto module = GetModuleHandleW(L"OpenCompositeInput.dll"))
+			playerControl = reinterpret_cast<afw_player::PlayerFrameControlV1>(
+			    GetProcAddress(module, afw_player::FrameControlExportName));
+		if (playerControl) OOVR_LOG("AFW PlayerCapture v1: connected explicit native-eye collection control");
+	}
+	afw_player::FrameControlV1 control;
+	control.sequence = s_pBridge->afwControlSequence + 1u;
+	const bool sourceInputCapture=oovr_global_configuration.AFWSourceInputsTest() &&
+	    (FinishedEyeLiveRequested()?FinishedEyeLiveActive():
+	    (!s_sourceCanvasRecorder || (!s_sourceCanvasRecorder->Complete()&&!s_sourceCanvasRecorder->Stopped())));
+	const bool renderOnlyCollection=RenderOnlyRequested()&&!s_renderOnlyFailed&&!s_renderOnlySchedule.Complete()&&s_renderOnlySchedule.Current()!=afw_render_only::Mode::Native;
+	const bool collectPlayer = (oovr_global_configuration.AFWEnabled() || sourceInputCapture || renderOnlyCollection) && s_pBridge->status == 1
+	    && !s_pBridge->isMainMenu && !s_pBridge->isLoadingScreen && !menuBlocks;
+	if (!playerPolicy) if (auto module = GetModuleHandleW(L"OpenCompositeInput.dll"))
+		playerPolicy = reinterpret_cast<afw_player::PlayerMaskPolicyV1>(GetProcAddress(module, afw_player::MaskPolicyExportName));
+	afw_player::MaskPolicyV1 policy;
+	policy.sequence = control.sequence;
+	policy.scopeOnly = renderOnlyCollection || (collectPlayer && s_nativeRuntimeActive && s_nativeHandsVisible
+	    && s_nativeMaterialSequence == control.sequence && !s_materialOracleFrame
+	    && !(g_aswProvider && g_aswProvider->NativeCaptureArmed())
+	    && !(s_menuBoundaryActive && s_menuBoundaryActive(control.sequence)));
+	s_afwPlayerScopeOnly = playerPolicy && playerPolicy(&policy) == S_OK && policy.scopeOnly;
+	control.nativeEyeBits = collectPlayer ? (renderOnlyCollection?(1u << (control.sequence&1u)):(safeToSkip ? (1u << renderEye) : 3u)) : 0u;
+	const bool playerControlOK = playerControl && playerControl(&control) == S_OK;
+	s_afwMaskNativeEyeBits = playerControlOK ? control.nativeEyeBits : (safeToSkip ? (1u << renderEye) : 0u);
+	s_afwMaskControlSequence = control.sequence;
+	// Log collection-mode changes, not the alternating native-eye parity.
+	const uint32_t collectionMode = s_afwMaskNativeEyeBits == 3u ? 2u : (s_afwMaskNativeEyeBits ? 1u : 0u);
+	static uint32_t lastCollectionMode = ~0u;
+	if (collectionMode != lastCollectionMode) {
+		OOVR_LOGF("AFW PlayerCapture v1: seq=%u nativeEyeBits=%u explicitControl=%d rasterSkip=%d",
+		    control.sequence, s_afwMaskNativeEyeBits, playerControlOK ? 1 : 0, safeToSkip ? 1 : 0);
+		lastCollectionMode = collectionMode;
+	}
 
 	// Publish the payload first and the sequence last. Both DLLs execute inside
 	// SkyrimVR.exe and these fields are naturally aligned despite the packed ABI.
@@ -372,6 +797,10 @@ void OCBridge_SetAFWRenderControl(bool enabled, uint32_t renderEye)
 	    safeToSkip ? 1 : 0);
 	const LONG sequence = InterlockedIncrement(
 	    reinterpret_cast<volatile LONG*>(&s_pBridge->afwControlSequence));
+
+	// Passive observation only, after normal render policy has been published.
+	UpdateAFWDepthProvenanceControl(safeToSkip && s_nativeRuntimeActive && s_nativeHandsVisible,
+	    static_cast<uint32_t>(sequence), renderEye < 2 ? renderEye : 0);
 
 	static bool s_initialized = false;
 	static bool s_lastEnabled = false;
@@ -561,6 +990,198 @@ static const OCBridgeResourceSnapshot& ReuseOrAcquireBridgeResourceSnapshot(
 	return localSnapshot;
 }
 
+static void UpdateAFWDepthProvenanceControl(bool eligible, uint32_t sequence, unsigned worldEye)
+{
+	if (!s_depthProvenanceCapture.NeedsControl()) return;
+	try {
+		static const auto root = [] {
+			wchar_t path[MAX_PATH]{};
+			const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+			return length && length < MAX_PATH ? std::filesystem::path(path).parent_path() : std::filesystem::path{};
+		}();
+		if (root.empty()) return;
+		OCBridgeResourceSnapshot snapshot;
+		const auto& active = ReuseOrAcquireBridgeResourceSnapshot(snapshot);
+		// Startup discovery may precede the actual render thread. Publish draw
+		// observation identity only after the recorder has claimed its GPU owner.
+		auto* captureContext = active.Ready() ? active.d3dContext : nullptr;
+		s_depthProvenanceCapture.BeginFrame(captureContext, eligible && active.Ready(),
+		    sequence, worldEye, active.Ready() ? active.depthTexture : nullptr, root);
+		if (!s_depthProvenanceCapture.OnOwnerThread()) return;
+		s_depthProvenanceContext = captureContext;
+		s_depthProvenanceSequence = sequence;
+		static bool loggedOwner = false;
+		static unsigned loggedSelected = 0, loggedCompleted = 0;
+		static bool loggedFailure = false;
+		if (!loggedOwner) {
+			OOVR_LOGF("AFW DepthProvenance v24: GPU owner=%lu discovery thread=%lu seq=%u context=%p; passive, render policy unchanged",
+			    s_depthProvenanceCapture.OwnerThreadId(), s_depthProvenanceCapture.DiscoveryThreadId(), sequence, captureContext);
+			loggedOwner = true;
+		}
+		const auto selected = s_depthProvenanceCapture.Selected();
+		const auto completed = s_depthProvenanceCapture.Completed();
+		if (selected != loggedSelected || completed != loggedCompleted) {
+			OOVR_LOGF("AFW DepthProvenance v24: selected=%u completed=%u expected=2 seq=%u worldEye=%u",
+			    selected, completed, sequence, worldEye);
+			loggedSelected = selected; loggedCompleted = completed;
+		}
+		if (!loggedFailure && !s_depthProvenanceCapture.Failure().empty()) {
+			OOVR_LOGF("AFW DepthProvenance v24: capture failed: %s (rendering unchanged)",
+			    s_depthProvenanceCapture.Failure().c_str());
+			loggedFailure = true;
+		}
+	} catch (...) {
+		// An observer cannot change the already-published render control.
+		if (s_depthProvenanceCapture.OnOwnerThread()) s_depthProvenanceContext = nullptr;
+	}
+}
+
+// No GPU queries or filesystem polling in this policy. The live draw/Submit
+// additionally validates its retained bridge resource generation and identities.
+static bool AFWNativeRuntimeConfiguration()
+{
+    return s_pBridge && s_pBridge->status == 1
+        && !s_pBridge->isMainMenu && !s_pBridge->isLoadingScreen
+        && oovr_global_configuration.AFWNativeHands()
+        && oovr_global_configuration.AFWEnabled()
+        && oovr_global_configuration.AFWRenderSkip()
+        && oovr_global_configuration.AFWNativeSceneDepth()
+        && !oovr_global_configuration.ASWCaptureEnabled()
+        && !oovr_global_configuration.DlssEnabled()
+        && !oovr_global_configuration.DlaaEnabled()
+        && !oovr_global_configuration.FsrEnabled()
+        && !oovr_global_configuration.FsrNativeAA();
+}
+static bool AFWNativeRuntimePolicy(bool safeToSkip)
+{
+    return safeToSkip&&AFWNativeRuntimeConfiguration();
+}
+
+static afw_native_runtime::ResourceDomain NativeRuntimeDomain(
+    const OCBridgeResourceSnapshot& snapshot)
+{
+    afw_native_runtime::ResourceDomain d;
+    if (!snapshot.Ready() || !snapshot.depthTexture)
+        return d;
+    d.generation = snapshot.generation;
+    d.context = reinterpret_cast<uint64_t>(snapshot.d3dContext);
+    d.device = reinterpret_cast<uint64_t>(snapshot.d3dDevice);
+    d.depth = reinterpret_cast<uint64_t>(snapshot.depthTexture);
+    d.motion = reinterpret_cast<uint64_t>(snapshot.mvTexture);
+    d.depthWidth = snapshot.depthWidth; d.depthHeight = snapshot.depthHeight;
+    d.motionWidth = snapshot.mvWidth; d.motionHeight = snapshot.mvHeight;
+    return d;
+}
+
+static void InvalidateAFWNativeHistoryFrame(bool requalify = false)
+{
+    s_nativeHistoryFrameRejected = true;
+    // No visible player/mask is an ordinary unavailable frame, not a lifecycle
+    // fault. Only a domain/sequence/policy mismatch restarts runtime qualification.
+    if (requalify && s_nativeRuntimeActive) s_nativeRuntimeRequalify = true;
+    if (g_aswProvider) g_aswProvider->InvalidateNativeHandsHistory();
+}
+
+static void UpdateAFWNativeRuntimeControl(bool safeToSkip, uint32_t sequence,
+    uint32_t sourceEye, bool diagnosticControlReady, uint32_t menuRecovery)
+{
+    static afw_native_runtime::ControlFn runtimeControl = nullptr;
+    static afw_native_runtime::ControlFnV2 runtimeControlV2 = nullptr;
+    static uint64_t domainEpoch=1;
+    static uint32_t retry = 0;
+    if (!runtimeControl && (retry++ % 180u) == 0) {
+        if (auto module = GetModuleHandleW(L"OpenCompositeInput.dll")) {
+            runtimeControl = reinterpret_cast<afw_native_runtime::ControlFn>(
+                GetProcAddress(module, afw_native_runtime::ControlExport));
+            runtimeControlV2 = reinterpret_cast<afw_native_runtime::ControlFnV2>(
+                GetProcAddress(module, afw_native_runtime::ControlExportV2));
+        }
+    }
+    // These are the just-established diagnostic states, not last frame's runtime.
+    const bool diagnosticsThisFrame = s_nativeMaterialActive || s_materialOracleFrame;
+    const bool configurationReady=diagnosticControlReady&&!diagnosticsThisFrame&&AFWNativeRuntimeConfiguration();
+    const bool baseEligible = configurationReady&&AFWNativeRuntimePolicy(safeToSkip);
+    OCBridgeResourceSnapshot snapshot;
+    if (configurationReady || s_nativeHandsVisible) AcquireBridgeResourceSnapshot(snapshot);
+    const auto domain = NativeRuntimeDomain(snapshot);
+    const bool resourceReady = afw_native_runtime::ValidDomain(domain);
+    if (configurationReady && resourceReady) {
+        if (s_nativeRuntimeDomainTracked &&
+            (sequence != s_nativeRuntimePreviousSequence + uint32_t(1) ||
+             !afw_native_runtime::SameDomain(s_nativeRuntimeDomain, domain)))
+            s_nativeRuntimeRequalify = true;
+        s_nativeRuntimeDomain = domain;
+        s_nativeRuntimePreviousSequence = sequence;
+        s_nativeRuntimeDomainTracked = true;
+    } else {
+        if(s_nativeRuntimeDomainTracked)s_nativeRuntimeRequalify=true;
+        s_nativeRuntimeDomainTracked = false;
+    }
+    // Track the FULL domain through menus. Same depth pointer alone cannot
+    // certify a new context, device, MV resource, generation, or viewport grid.
+    if(s_nativeRuntimeRequalify) {if(!++domainEpoch)++domainEpoch;}
+    const uint32_t recovery=configurationReady&&resourceReady&&!s_nativeRuntimeRequalify
+        && menuRecovery>=1&&menuRecovery<=2 ? (baseEligible?menuRecovery:1u):0u;
+    afw_native_runtime::ControlV1 request;
+    request.sequence = sequence; request.sourceEye = sourceEye;
+    request.enabled = oovr_global_configuration.AFWNativeHands() ? 1u : 0u;
+    request.eligible = baseEligible && resourceReady && !s_nativeRuntimeRequalify;
+    // Waiting may preserve initialization but can never grant rendering.
+    if(recovery==1)request.eligible=0;
+    afw_native_runtime::ControlV2 requestV2;
+    requestV2.sequence=request.sequence;requestV2.sourceEye=request.sourceEye;
+    requestV2.enabled=request.enabled;requestV2.eligible=request.eligible;
+    requestV2.domainEpoch=configurationReady&&resourceReady?domainEpoch:0;
+    requestV2.menuRecovery=recovery;
+    // One explicit ineligible frame revokes Input's warmup/priming state. A
+    // stable replacement domain can then qualify from fresh original evidence.
+    s_nativeRuntimeRequalify = false;
+    s_nativeRuntimeActive = false;
+    const HRESULT reply = runtimeControlV2 ? runtimeControlV2(&requestV2) :
+        runtimeControl ? runtimeControl(&request) : E_NOINTERFACE;
+    const uint32_t expected = s_pBridge ? s_pBridge->afwControlSequence + 1u : 0u;
+    if (afw_native_runtime::CanActivate(request, reply, expected,
+            baseEligible && resourceReady && AFWNativeRuntimePolicy(safeToSkip))) {
+        s_nativeRuntimeActive = true;
+        s_nativeMaterialActive = s_nativeHandsVisible = true;
+        s_nativeMaterialSequence = sequence;
+    }
+    afw_native_runtime::HistoryKey current;
+    current.sequence = sequence;
+    current.mode = s_nativeHandsVisible ? (s_nativeRuntimeActive ? 2u : 1u) : 0u;
+    current.domain = domain;
+    if ((s_nativeHistoryKey.mode || current.mode) &&
+        !afw_native_runtime::HistoryContinuous(s_nativeHistoryKey, current)) {
+        if (g_aswProvider) g_aswProvider->InvalidateNativeHandsHistory();
+    }
+    s_nativeHistoryKey = current;
+    s_nativeHistoryFrameRejected = false;
+    static bool logged = false, previousEnabled = false, previousActive = false;
+    if ((!logged && request.enabled) || previousEnabled != bool(request.enabled)
+        || previousActive != s_nativeRuntimeActive) {
+        OOVR_LOGF("AFW NativeRuntime v26: seq=%u enabled=%u eligible=%u reply=%08X active=%d abi=%u recovery=%u domainEpoch=%llu; persistent opaque hands, world skipping unchanged",
+            sequence, request.enabled, request.eligible, static_cast<unsigned>(reply),
+            s_nativeRuntimeActive ? 1 : 0,runtimeControlV2?2u:1u,recovery,
+            static_cast<unsigned long long>(requestV2.domainEpoch));
+        logged = true; previousEnabled = request.enabled != 0; previousActive = s_nativeRuntimeActive;
+    }
+}
+
+static bool ValidateAFWNativeHistoryDomain(ID3D11DeviceContext* context,
+    uint32_t sequence, const OCBridgeResourceSnapshot& snapshot)
+{
+    if (!s_nativeHandsVisible || s_nativeHistoryFrameRejected)
+        return false;
+    const auto domain = NativeRuntimeDomain(snapshot);
+    const bool valid = sequence == s_nativeHistoryKey.sequence && context
+        && reinterpret_cast<uint64_t>(context) == domain.context
+        && afw_native_runtime::SameDomain(s_nativeHistoryKey.domain, domain)
+        && (!s_nativeRuntimeActive || AFWNativeRuntimePolicy(
+            s_pBridge && s_pBridge->afwRenderSkipEnabled != 0));
+    if (!valid) InvalidateAFWNativeHistoryFrame(true);
+    return valid;
+}
+
 #if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
 #ifdef OC_HAS_FSR3
 static Fsr3Upscaler* s_fsr3Upscaler = nullptr;
@@ -599,6 +1220,7 @@ static uint32_t s_reactiveMaskH = 0;
 // CopySubresourceRegion from R24G8 → R32F silently fails (different format families).
 // We use a compute shader to read depth via R24_UNORM_X8_TYPELESS SRV → write R32_FLOAT.
 static ID3D11ComputeShader* s_depthExtractCS = nullptr;
+static ID3D11Buffer* s_depthExtractBounds = nullptr;
 static ID3D11Texture2D* s_depthR32F = nullptr; // Full-size R32F copy of bridge depth
 static ID3D11UnorderedAccessView* s_depthR32FUAV = nullptr;
 static ID3D11ShaderResourceView* s_depthBridgeSRV = nullptr; // SRV on bridge depth (R24_UNORM_X8_TYPELESS)
@@ -817,6 +1439,18 @@ static bool ExtractFPMask(ID3D11DeviceContext* ctx, ID3D11Device* device,
 // The warp shader uses the FP depth buffer to identify player model pixels:
 // any pixel with valid depth in the FP DS = player character (hands, arms, weapons, shields).
 static bool s_fpHooked = false;
+static ID3D11DeviceContext* s_fpBindingsContext=nullptr;
+static bool s_fpBindingsReady=false;
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWRenderBindingsReadyV1(ID3D11DeviceContext* context)
+{
+	const bool requested=afw_binding_readiness::HooksRequested(
+		// A benchmark can temporarily suppress AFW; its later candidate still
+		// installs target hooks. Wait for those planned hooks as before.
+		oovr_global_configuration.AFWConfigured(), oovr_global_configuration.AFWRenderSkipConfigured(),
+		oovr_global_configuration.ASWEnabled(), oovr_global_configuration.aswExperimentalMode);
+	return afw_binding_readiness::Ready(context && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE,
+		requested, s_fpHooked, context && context==s_fpBindingsContext, s_fpBindingsReady);
+}
 static bool s_afwRasterHooksInstalled = false;
 static bool s_inFirstPersonPass = false;
 static ID3D11Texture2D* s_fpDepthStencilTex = nullptr; // FP depth-stencil (game's live texture)
@@ -827,6 +1461,11 @@ static ID3D11Texture2D* s_fpDepthMask = nullptr;         // R8_UINT: rasterized 
 static ID3D11UnorderedAccessView* s_fpDepthMaskUAV = nullptr;
 static uint32_t s_fpDepthMaskWidth = 0;
 static uint32_t s_fpDepthMaskHeight = 0;
+// The first-person depth texture is double-wide and copied once per game frame.
+// Both per-eye cache submissions consume that same copy, so convert it to R8 only
+// once and let the second eye reuse the completed mask.
+static uint64_t s_fpDepthCopySerial = 0;
+static uint64_t s_fpDepthMaskSerial = UINT64_MAX;
 
 static const char s_fpDepthMaskHLSL[] = R"(
 Texture2D<float> FirstPersonDepth : register(t0);
@@ -1125,6 +1764,7 @@ using OMSetRT_fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11Re
 static OMSetRT_fn s_origOMSetRT = nullptr;
 static bool s_fpDSWasBound = false; // true when FP DS was bound last OMSetRT call
 static bool s_fpRTUAVCall = false;  // true when Hook_OMSetRenderTargets is called from RTUAV wrapper
+static bool s_afwNativeProbeQueried = false; // inert in runs without the opt-in probe
 
 // The output-merger hook scopes AFW raster suppression to the live bridge
 // kMAIN depth target. Rasterizer and scissor state are restored on every exit.
@@ -1133,6 +1773,24 @@ static void UpdateAFWRasterScopeForTarget(ID3D11DeviceContext* ctx, bool isMainD
 static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
     ID3D11DeviceContext* ctx, UINT numViews, ID3D11RenderTargetView* const* ppRTVs, ID3D11DepthStencilView* pDSV)
 {
+	// Invalidate the previous target classification on EVERY binding, including
+	// the diagnostic early return. A new frame/target cannot inherit a UI lease.
+	s_uiProducerBound=false;
+	// Do not let original-shader diagnostic scratch depth impersonate Skyrim's
+	// same-sized FP depth buffer or trigger its readbacks/first-person state.
+	if (pDSV && s_afwNativeProbeQueried) {
+		ID3D11Resource* resource = nullptr;
+		pDSV->GetResource(&resource);
+		uint32_t tag = 0; UINT size = sizeof(tag);
+		const bool diagnostic = resource && SUCCEEDED(resource->GetPrivateData(
+		    afw_native_probe::PrivateDepthGuid, &size, &tag)) && size == sizeof(tag) && tag == 1;
+		if (resource) resource->Release();
+		if (diagnostic) {
+			if (!s_fpRTUAVCall) s_origOMSetRT(ctx,numViews,ppRTVs,pDSV);
+			UpdateAFWRasterScopeForTarget(ctx,false);
+			return;
+		}
+	}
 	// Check if the DSV being bound is the FP DS or the main DS
 	bool isMainDS = false;
 	OCBridgeResourceSnapshot bridgeResources;
@@ -1154,13 +1812,12 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 			}
 		}
 
-		// AFW needs the same authoritative per-frame first-person coverage that
-		// experimental ASW used. Unlike the SKSE geometry list, this depth target
-		// follows every articulated hand/arm/weapon draw and cannot go stale when
-		// an index-buffer identity changes.
-		const bool useFirstPersonDepth = oovr_global_configuration.AFWEnabled()
-			|| (oovr_global_configuration.ASWEnabled()
-				&& oovr_global_configuration.aswExperimentalMode);
+		// Only experimental ASW consumes this legacy private-depth copy.
+		// AFW uses explicit renderer coverage; matching any same-sized non-main
+		// DS here misidentifies retained depth/shadow targets and reallocates a
+		// full-SBS copy repeatedly. Keep main-target/raster-scope tracking below.
+		const bool useFirstPersonDepth = oovr_global_configuration.ASWEnabled()
+			&& oovr_global_configuration.aswExperimentalMode;
 		bool isFPDS = false;
 		if (dsvTex) {
 			D3D11_TEXTURE2D_DESC td, mainDesc;
@@ -1187,6 +1844,7 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 				dsvTex->AddRef(); // we keep a ref via s_fpDepthStencilTex
 				if (s_fpDepthCopy) { s_fpDepthCopy->Release(); s_fpDepthCopy = nullptr; }
 				if (s_fpDepthSRV) { s_fpDepthSRV->Release(); s_fpDepthSRV = nullptr; }
+				s_fpDepthMaskSerial = UINT64_MAX;
 				OOVR_LOGF("FPDepth: Captured FP DS %p %ux%u (mainDS=%p)",
 				    dsvTex, td.Width, td.Height, mainDS);
 			}
@@ -1194,7 +1852,7 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 
 		// When FP DS was bound and is now being UNBOUND: copy depth data.
 		// This is the exact moment after FP draws complete.
-		if (s_fpDSWasBound && !isFPDS && s_fpDepthStencilTex) {
+		if (useFirstPersonDepth && s_fpDSWasBound && !isFPDS && s_fpDepthStencilTex) {
 			// Create copy texture once
 			if (!s_fpDepthCopy) {
 				D3D11_TEXTURE2D_DESC fpDesc;
@@ -1213,6 +1871,7 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 			}
 			if (s_fpDepthCopy) {
 				ctx->CopyResource(s_fpDepthCopy, s_fpDepthStencilTex);
+				++s_fpDepthCopySerial;
 
 				// One-shot readback to verify
 				static int s_readback = 0;
@@ -1267,7 +1926,18 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 	if (!s_fpRTUAVCall)
 		s_origOMSetRT(ctx, numViews, ppRTVs, pDSV);
 
-	UpdateAFWRasterScopeForTarget(ctx, isMainDS);
+	const bool stereoUI=s_pBridge && isMainDS && s_uiHistoryMode &&
+	    s_uiGrantSequence.load(std::memory_order_acquire)==s_pBridge->afwControlSequence &&
+	    s_uiLayers.ProducerTarget(ctx,s_pBridge->afwControlSequence,
+	        reinterpret_cast<uint64_t>(activeBridgeResources.depthTexture),numViews,ppRTVs);
+	s_uiProducerContext=ctx;s_uiProducerSequence=s_pBridge?s_pBridge->afwControlSequence:0;
+	s_uiProducerBound=stereoUI;
+	if(stereoUI) {
+		static unsigned receipts=0;
+		if(receipts++<6)OOVR_LOGF("AFW UI producer v30: seq=%u sharedMainDepth=1 exactUIOutput=1 stereoRaster=1 worldSkip=%u",
+		    s_pBridge->afwControlSequence,s_pBridge->afwRenderSkipEnabled);
+	}
+	UpdateAFWRasterScopeForTarget(ctx, isMainDS && !stereoUI);
 }
 
 // ── Rasterizer/scissor hooks ──
@@ -1297,7 +1967,7 @@ static bool AFWRasterSuppressionRequested()
 		&& s_pBridge->afwRenderEye < 2
 		&& !s_pBridge->isMainMenu
 		&& !s_pBridge->isLoadingScreen
-		&& !s_pBridge->isMenuOpen;
+		&& !AFWMenuBlocksWorld();
 }
 
 // The game still submits both eye textures when AFW suppresses one eye's main
@@ -1307,7 +1977,12 @@ static bool AFWSingleEyeRenderActive()
 {
 	return oovr_global_configuration.AFWEnabled()
 		&& oovr_global_configuration.AFWRenderSkip()
-		&& AFWRasterSuppressionRequested();
+		&& s_pBridge && s_pBridge->afwRenderEye < 2
+		&& !s_pBridge->isMainMenu && !s_pBridge->isLoadingScreen && !AFWMenuBlocksWorld()
+		// Native reference rendering is diagnostic only. Do not turn AFW's
+		// continuous native/warp DLSS history into two independent histories.
+		&& (AFWRasterSuppressionRequested()
+		    || (g_aswProvider && g_aswProvider->NativeCaptureArmed()));
 }
 
 static bool AFWOmittedSubmitEye(int eye)
@@ -1386,6 +2061,222 @@ static D3D11_RECT GetAFWEyeRect()
 	else
 		eye.left = middle;
 	return eye;
+}
+
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWNativeSceneDepthEnabledV1()
+{
+	return oovr_global_configuration.AFWEnabled() && oovr_global_configuration.AFWRenderSkip()
+	    && oovr_global_configuration.AFWNativeSceneDepth();
+}
+
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWDepthProvenanceActiveV1(
+    ID3D11DeviceContext* ctx, uint32_t sequence)
+{
+	return s_depthProvenanceCapture.Active() && ctx == s_depthProvenanceContext
+	    && sequence == s_depthProvenanceSequence;
+}
+
+extern "C" __declspec(dllexport) void __cdecl OCUAFWDepthProvenanceObserveV1(
+    ID3D11DeviceContext* ctx, uint32_t sequence, uint32_t kind)
+{
+	if (!OCUAFWDepthProvenanceActiveV1(ctx, sequence) || kind > 5) return;
+	static constexpr const char* kinds[]{"world-DrawIndexed", "world-Draw", "world-DrawIndexedInstanced",
+	    "world-DrawInstanced", "world-DrawIndexedInstancedIndirect", "world-DrawInstancedIndirect"};
+	s_depthProvenanceCapture.ObserveDraw(ctx, false, kinds[kind], s_afwLastRequestedRasterizer);
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeSceneDepthDrawV1(
+    ID3D11DeviceContext* ctx, const afw_scene_depth::RequestV1* request)
+{
+	if (!request || !afw_scene_depth::Valid(*request) || !ctx) return E_INVALIDARG;
+	static thread_local bool issuing = false;
+	if (issuing || !OCUAFWNativeSceneDepthEnabledV1() || !s_afwRasterScopeActive ||
+	    s_afwRasterScopeContext != ctx || !AFWRasterSuppressionRequested() ||
+	    s_pBridge->status != 1 || s_pBridge->fpStencilInjectNow ||
+	    request->sequence != s_pBridge->afwControlSequence ||
+	    !s_origRSSetState || !s_origRSSetScissorRects) return S_FALSE;
+	OCBridgeResourceSnapshot bridgeResources;
+	const auto& active = ReuseOrAcquireBridgeResourceSnapshot(bridgeResources);
+	if (s_nativeRuntimeActive && !ValidateAFWNativeHistoryDomain(ctx,request->sequence,active))
+		return S_FALSE;
+	if (!active.Ready() || reinterpret_cast<uint64_t>(active.depthTexture) != request->mainDepthIdentity)
+		return S_FALSE;
+	const auto reject = afw_scene_depth::Classify(ctx,request->mainDepthIdentity);
+	static uint64_t accepted=0;
+	static uint64_t rejected[static_cast<size_t>(afw_scene_depth::Reject::Count)]{};
+	if (reject != afw_scene_depth::Reject::None) {
+		const auto i=static_cast<size_t>(reject);
+		if (++rejected[i] <= 3)
+			OOVR_LOGF("AFW NativeSceneDepth: rejected reason=%u seq=%u (ordinary AFW draw retained)",
+			    static_cast<unsigned>(reject),request->sequence);
+		return S_FALSE;
+	}
+	struct Guard { bool& value; Guard(bool& v):value(v){value=true;} ~Guard(){value=false;} } guard(issuing);
+	// Observe inside Issue, after the original raster is installed. The original
+	// callback still runs exactly once; no diagnostic rendering exception is granted.
+	struct ObservedCall { ID3D11DeviceContext* context; const afw_scene_depth::RequestV1* original; };
+	ObservedCall observedCall{ctx, request};
+	afw_scene_depth::RequestV1 observed = *request;
+	if (OCUAFWDepthProvenanceActiveV1(ctx, request->sequence)) {
+		observed.user = &observedCall;
+		observed.draw = [](void* user) {
+			const auto& call = *static_cast<ObservedCall*>(user);
+			s_depthProvenanceCapture.ObserveDraw(call.context, true, "retained-Utility",
+			    s_afwLastRequestedRasterizer);
+			call.original->draw(call.original->user);
+		};
+	}
+	const auto result=afw_scene_depth::Issue(ctx,observed,s_afwLastRequestedRasterizer,
+	    s_afwLastRequestedScissorCount,s_afwLastRequestedScissors,s_origRSSetState,s_origRSSetScissorRects);
+	if (result == S_OK && (++accepted <= 6 || accepted % 100000 == 0))
+		OOVR_LOGF("AFW NativeSceneDepth: retained original stereo depth draw seq=%u worldEye=%u total=%llu; color still skipped, visibility not certified",
+		    request->sequence,s_pBridge->afwRenderEye,static_cast<unsigned long long>(accepted));
+	return result;
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeShadowDrawV1(
+    ID3D11DeviceContext* ctx, const afw_native_shadow::RequestV1* request)
+{
+	if (!request || !afw_native_shadow::Valid(*request) || !ctx) return E_INVALIDARG;
+	static thread_local bool issuing=false;
+	if (issuing || !s_nativeMaterialActive || request->sequence!=s_nativeMaterialSequence ||
+	    !OCUAFWNativeSceneDepthEnabledV1() || !s_afwRasterScopeActive || s_afwRasterScopeContext!=ctx ||
+	    !AFWRasterSuppressionRequested() || s_pBridge->status!=1 || s_pBridge->fpStencilInjectNow ||
+	    request->sequence!=s_pBridge->afwControlSequence || !s_origRSSetState || !s_origRSSetScissorRects)return S_FALSE;
+	OCBridgeResourceSnapshot snapshot;
+	const auto& active=ReuseOrAcquireBridgeResourceSnapshot(snapshot);
+	if (!active.Ready() || reinterpret_cast<uint64_t>(active.depthTexture)!=request->mainDepthIdentity)return S_FALSE;
+	// Runtime grants additionally stay inside their original resource domain.
+	if (s_nativeRuntimeActive && !ValidateAFWNativeHistoryDomain(ctx,request->sequence,active))return S_FALSE;
+	// Independently learned at the original player reader, not an arbitrary
+	// target supplied by the caller. SKSE additionally requires current original
+	// depth/shadow clears, retained depth and the Utility producer scope.
+	const auto reason=s_nativeShadowReader.Classify(ctx,*request);
+	if (reason!=afw_native_shadow::Reject::None)return S_FALSE;
+	struct Guard {bool& b;Guard(bool& v):b(v){b=true;}~Guard(){b=false;}} guard(issuing);
+	const auto hr=afw_scene_depth::Issue(ctx,request->Original(),s_afwLastRequestedRasterizer,
+	    s_afwLastRequestedScissorCount,s_afwLastRequestedScissors,s_origRSSetState,s_origRSSetScissorRects);
+	static uint64_t issued=0;
+	if (hr==S_OK && (++issued<=6 || issued%1000==0))
+		OOVR_LOGF("AFW NativeShadow: retained original shadow-mask draw seq=%u worldEye=%u total=%llu; exact reader resource, world color still skipped",
+		    request->sequence,s_pBridge->afwRenderEye,static_cast<unsigned long long>(issued));
+	return hr;
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeMaterialDrawV1(
+    ID3D11DeviceContext* ctx, const afw_native_material::RequestV1* request)
+{
+	if (!request || !afw_scene_depth::Valid(*request) || !ctx) return E_INVALIDARG;
+	static thread_local bool issuing=false;
+	if (issuing || !s_nativeMaterialActive || request->sequence!=s_nativeMaterialSequence ||
+	    !OCUAFWNativeSceneDepthEnabledV1() || !s_afwRasterScopeActive || s_afwRasterScopeContext!=ctx ||
+	    !AFWRasterSuppressionRequested() || s_pBridge->status!=1 || s_pBridge->fpStencilInjectNow ||
+	    request->sequence!=s_pBridge->afwControlSequence || !s_origRSSetState || !s_origRSSetScissorRects)return S_FALSE;
+	OCBridgeResourceSnapshot snapshot;
+	const auto& active=ReuseOrAcquireBridgeResourceSnapshot(snapshot);
+	if (!active.Ready() || reinterpret_cast<uint64_t>(active.depthTexture)!=request->mainDepthIdentity)return S_FALSE;
+	afw_native_material::Targets targets;
+	if (s_nativeRuntimeActive && !ValidateAFWNativeHistoryDomain(ctx,request->sequence,active))return S_FALSE;
+	const auto reason=afw_native_material::Classify(ctx,request->mainDepthIdentity,targets);
+	static uint64_t rejected[static_cast<unsigned>(afw_native_material::Reject::Count)]{};
+	if (reason!=afw_native_material::Reject::None) {
+		if (++rejected[static_cast<unsigned>(reason)]<=3)
+			OOVR_LOGF("AFW NativeMaterial: rejected reason=%u seq=%u",static_cast<unsigned>(reason),request->sequence);
+		return S_FALSE;
+	}
+	static afw_native_material::Epoch epoch;
+	const auto prepared=epoch.Prepare(ctx,*request,s_pBridge->afwRenderEye,targets);
+	if (prepared!=S_OK) return prepared;
+	s_nativeShadowReader.Observe(ctx,request->sequence,request->mainDepthIdentity,targets.width,targets.height);
+	struct Guard { bool& b;Guard(bool& v):b(v){b=true;}~Guard(){b=false;} } guard(issuing);
+	const auto hr=afw_scene_depth::Issue(ctx,*request,s_afwLastRequestedRasterizer,
+	    s_afwLastRequestedScissorCount,s_afwLastRequestedScissors,s_origRSSetState,s_origRSSetScissorRects);
+	static uint64_t issued=0;
+	if (hr==S_OK && (++issued<=6 || issued%5000==0))
+		OOVR_LOGF("AFW NativeMaterial: original player draw seq=%u worldEye=%u total=%llu epochs=%llu; game-owned clears, original downstream shading, no native-layer consumer",
+		    request->sequence,s_pBridge->afwRenderEye,static_cast<unsigned long long>(issued),static_cast<unsigned long long>(epoch.epochs));
+	return hr;
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeImageSpaceDrawV1(
+    ID3D11DeviceContext* ctx,const afw_native_image_space::RequestV1* request)
+{
+	if (!request || !afw_native_image_space::Valid(*request) || !ctx) return E_INVALIDARG;
+	static thread_local bool issuing=false;
+	if (issuing || !s_nativeMaterialActive || !s_nativeHandsVisible || request->sequence!=s_nativeMaterialSequence ||
+	    !OCUAFWNativeSceneDepthEnabledV1() || !s_afwRasterScopeActive || s_afwRasterScopeContext!=ctx ||
+	    !AFWRasterSuppressionRequested() || s_pBridge->status!=1 || s_pBridge->fpStencilInjectNow ||
+	    request->sequence!=s_pBridge->afwControlSequence || !s_origRSSetState || !s_origRSSetScissorRects)return S_FALSE;
+	OCBridgeResourceSnapshot snapshot;
+	const auto& active=ReuseOrAcquireBridgeResourceSnapshot(snapshot);
+	if (!active.Ready() || reinterpret_cast<uint64_t>(active.depthTexture)!=request->mainDepthIdentity)return S_FALSE;
+	if (s_nativeRuntimeActive && !ValidateAFWNativeHistoryDomain(ctx,request->sequence,active))return S_FALSE;
+	struct Guard {bool& value;explicit Guard(bool& v):value(v){value=true;}~Guard(){value=false;}} guard(issuing);
+	afw_native_image_space::Reject reason=afw_native_image_space::Reject::None;
+	const auto result=afw_native_image_space::Issue(ctx,*request,s_afwLastRequestedRasterizer,
+	    s_afwLastRequestedScissorCount,s_afwLastRequestedScissors,s_origRSSetState,s_origRSSetScissorRects,&reason);
+	// Separate counters keep the first HDR receipts from hiding the newly
+	// scoped fog pass. Valid() has already excluded None/unknown enum values.
+	static uint64_t accepted[4]{};
+	static uint64_t rejected[4][static_cast<unsigned>(afw_native_image_space::Reject::Count)]{};
+	const auto pass=static_cast<unsigned>(request->pass);
+	if (result==S_OK) {
+		if (++accepted[pass]<=6)
+			OOVR_LOGF("AFW NativeImageSpace: retained original %s transfer seq=%u worldEye=%u pass=%u total=%llu; original raster/stencil, world color still skipped",
+			    request->pass==afw_native_image_space::Pass::SAOCompositeFog?"Fog":"HDR",
+			    request->sequence,s_pBridge->afwRenderEye,pass,static_cast<unsigned long long>(accepted[pass]));
+	} else if (reason!=afw_native_image_space::Reject::None && ++rejected[pass][static_cast<unsigned>(reason)]<=3) {
+		OOVR_LOGF("AFW NativeImageSpace: rejected reason=%u seq=%u pass=%u (ordinary AFW draw retained)",
+		    static_cast<unsigned>(reason),request->sequence,static_cast<unsigned>(request->pass));
+	}
+	return result;
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeCoverageDrawV1(
+    ID3D11DeviceContext* ctx,const afw_native_coverage::RequestV1* request)
+{
+	if (!request || !afw_native_coverage::Valid(*request) || !ctx) return E_INVALIDARG;
+	const auto& r=request->original;
+	static thread_local bool issuing=false;
+	if (issuing || !s_nativeMaterialActive || r.sequence!=s_nativeMaterialSequence ||
+	    !OCUAFWNativeSceneDepthEnabledV1() || !s_afwRasterScopeActive || s_afwRasterScopeContext!=ctx ||
+	    !AFWRasterSuppressionRequested() || s_pBridge->status!=1 || s_pBridge->fpStencilInjectNow ||
+	    r.sequence!=s_pBridge->afwControlSequence || !s_origRSSetState || !s_origRSSetScissorRects || !s_origOMSetRT)return S_FALSE;
+	OCBridgeResourceSnapshot snapshot;
+	const auto& active=ReuseOrAcquireBridgeResourceSnapshot(snapshot);
+	if (!active.Ready() || reinterpret_cast<uint64_t>(active.depthTexture)!=r.mainDepthIdentity)return S_FALSE;
+	if (s_nativeRuntimeActive && !ValidateAFWNativeHistoryDomain(ctx,r.sequence,active))return S_FALSE;
+	afw_native_material::Targets targets;
+	if (!afw_native_coverage::Classify(ctx,*request,targets))return S_FALSE;
+	static afw_native_material::Epoch epoch;
+	const auto prepared=epoch.Prepare(ctx,r,s_pBridge->afwRenderEye,targets);
+	if (prepared!=S_OK)return prepared;
+	struct Guard{bool& b;Guard(bool& v):b(v){b=true;}~Guard(){b=false;}}guard(issuing);
+	return afw_native_coverage::Issue(ctx,*request,s_afwLastRequestedRasterizer,
+	    s_afwLastRequestedScissorCount,s_afwLastRequestedScissors,s_origRSSetState,s_origRSSetScissorRects,s_origOMSetRT);
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWQueryGameRasterV1(
+    ID3D11DeviceContext* ctx, afw_native_probe::RasterV1* state)
+{
+	if (!state || !afw_native_probe::Valid(*state) || !ctx) return E_INVALIDARG;
+	if (!s_afwRasterScopeActive || s_afwRasterScopeContext != ctx ||
+	    !AFWRasterSuppressionRequested() || state->sequence != s_pBridge->afwControlSequence ||
+	    ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return S_FALSE;
+	ID3D11DepthStencilView* dsv = nullptr;
+	ctx->OMGetRenderTargets(0, nullptr, &dsv);
+	ID3D11Resource* resource = nullptr;
+	if (dsv) { dsv->GetResource(&resource); dsv->Release(); }
+	const bool matches = resource && reinterpret_cast<uint64_t>(resource) == state->mainDepthIdentity;
+	if (resource) resource->Release();
+	if (!matches) return S_FALSE;
+	s_afwNativeProbeQueried = true;
+	state->rasterizer = s_afwLastRequestedRasterizer;
+	if (state->rasterizer) state->rasterizer->AddRef();
+	state->worldEye = s_pBridge->afwRenderEye;
+	state->scissorCount = s_afwLastRequestedScissorCount;
+	for (UINT i = 0; i < state->scissorCount; ++i) state->scissors[i] = s_afwLastRequestedScissors[i];
+	return S_OK;
 }
 
 static void ApplyAFWScissors(ID3D11DeviceContext* ctx)
@@ -1664,6 +2555,7 @@ static bool EnsureFPDepthMaskResources(ID3D11Device* device,
 	}
 	s_fpDepthMaskWidth = width;
 	s_fpDepthMaskHeight = height;
+	s_fpDepthMaskSerial = UINT64_MAX;
 	OOVR_LOGF("FPDepth: authoritative R8 first-person mask %ux%u created",
 	    width, height);
 	return true;
@@ -1721,6 +2613,7 @@ static void InstallFPDepthHook(ID3D11Device* device)
 	// Hook OMSetRenderTargets (vtable slot 33)
 	st = MH_CreateHook(vtable[33], (void*)&Hook_OMSetRenderTargets, (void**)&s_origOMSetRT);
 	if (st == MH_OK) st = MH_EnableHook(vtable[33]);
+	const bool rtReady=st==MH_OK;
 	if (st != MH_OK) {
 		OOVR_LOGF("FPDepth: OMSetRenderTargets hook failed (%d)", (int)st);
 	} else {
@@ -1738,6 +2631,16 @@ static void InstallFPDepthHook(ID3D11Device* device)
 		    ID3D11RenderTargetView* const* ppRTVs, ID3D11DepthStencilView* pDSV,
 		    UINT uavStart, UINT numUAVs, ID3D11UnorderedAccessView* const* ppUAVs, const UINT* pInitial)
 		{
+			if(numRTVs==D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
+				// The sentinel does not unbind color/depth. Classify the actual
+				// retained targets so a UAV-only update cannot lose the UI lease.
+				s_origOMSetRTUAV(ctx,numRTVs,ppRTVs,pDSV,uavStart,numUAVs,ppUAVs,pInitial);
+				ID3D11RenderTargetView* retained[8]{};ID3D11DepthStencilView* depth=nullptr;
+				ctx->OMGetRenderTargets(8,retained,&depth);
+				s_fpRTUAVCall=true;Hook_OMSetRenderTargets(ctx,8,retained,depth);s_fpRTUAVCall=false;
+				for(auto* view:retained)if(view)view->Release();if(depth)depth->Release();
+				return;
+			}
 			s_fpRTUAVCall = true;
 			Hook_OMSetRenderTargets(ctx, numRTVs, ppRTVs, pDSV);
 			s_fpRTUAVCall = false;
@@ -1746,6 +2649,7 @@ static void InstallFPDepthHook(ID3D11Device* device)
 	};
 	st = MH_CreateHook(vtable[34], (void*)&RTUAVHook::Hook, (void**)&s_origOMSetRTUAV);
 	if (st == MH_OK) st = MH_EnableHook(vtable[34]);
+	s_fpBindingsContext=ctx;s_fpBindingsReady=rtReady&&st==MH_OK;
 	if (st != MH_OK) {
 		OOVR_LOGF("FPDepth: OMSetRTAndUAV hook failed (%d)", (int)st);
 	} else {
@@ -1768,19 +2672,7 @@ static ID3D11Texture2D* s_stencilBridgeSRVTex = nullptr;       // Cached: which 
 static uint32_t s_stencilR8Width = 0;
 static uint32_t s_stencilR8Height = 0;
 
-static constexpr char s_depthExtractHLSL[] = R"HLSL(
-Texture2D<float>   DepthIn  : register(t0);  // R24_UNORM_X8_TYPELESS view of depth-stencil
-RWTexture2D<float> DepthOut : register(u0);  // R32_FLOAT output
-
-[numthreads(8, 8, 1)]
-void CS_DepthExtract(uint3 id : SV_DispatchThreadID)
-{
-    uint w, h;
-    DepthOut.GetDimensions(w, h);
-    if (id.x >= w || id.y >= h) return;
-    DepthOut[id.xy] = DepthIn.Load(int3(id.xy, 0));
-}
-)HLSL";
+static constexpr auto& s_depthExtractHLSL = afw_depth_extract::Shader;
 
 // Stencil extraction shader: reads stencil channel via X24_TYPELESS_G8_UINT SRV → R8_UINT output.
 // The SRV reads the 8-bit stencil from the G8 channel of R24G8_TYPELESS depth-stencil textures.
@@ -2190,6 +3082,12 @@ static uint32_t s_mvDilateW = 0, s_mvDilateH = 0;
 // Returns true if depth extraction is available.
 static bool EnsureDepthExtractResources(ID3D11Device* device, uint32_t depthW, uint32_t depthH)
 {
+    if (!s_depthExtractBounds) {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(afw_depth_extract::Bounds);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &s_depthExtractBounds))) return false;
+    }
 	// Compile CS once
 	if (!s_depthExtractCS) {
 		ID3DBlob* blob = nullptr;
@@ -2309,38 +3207,674 @@ static ID3D11ShaderResourceView* GetOrCreateDepthSRV(ID3D11Device* device, ID3D1
 
 // Run depth extraction CS: bridge depth → R32F output texture
 static bool ExtractDepthToR32F(ID3D11DeviceContext* context, ID3D11ShaderResourceView* depthSRV,
-    uint32_t width, uint32_t height)
+    uint32_t width, uint32_t height, const D3D11_BOX* region = nullptr)
 {
-	// Save current CS state
-	ID3D11ComputeShader* oldCS = nullptr;
-	ID3D11ShaderResourceView* oldSRV = nullptr;
-	ID3D11UnorderedAccessView* oldUAV = nullptr;
-	context->CSGetShader(&oldCS, nullptr, nullptr);
-	context->CSGetShaderResources(0, 1, &oldSRV);
-	context->CSGetUnorderedAccessViews(0, 1, &oldUAV);
+    afw_depth_extract::Bounds bounds{};
+    return afw_depth_extract::Select(width, height, region, bounds)
+        && afw_depth_extract::Run(context, s_depthExtractCS, depthSRV,
+            s_depthR32FUAV, s_depthExtractBounds, bounds);
+}
 
-	// Set shader + resources
-	context->CSSetShader(s_depthExtractCS, nullptr, 0);
-	context->CSSetShaderResources(0, 1, &depthSRV);
-	context->CSSetUnorderedAccessViews(0, 1, &s_depthR32FUAV, nullptr);
+static bool SafeGetTextureDesc(ID3D11Texture2D* tex,D3D11_TEXTURE2D_DESC* desc);
+static std::array<std::unique_ptr<afw_submitted_color::StageTrace>,2> s_submittedStages;
+static std::array<bool,2> s_submittedStagesReported{};
+static std::filesystem::path s_submittedStagesRoot;
+static void ArmSubmittedStages(unsigned phase,uint32_t sequence){
+    if(phase>1||s_submittedStages[phase])return;
+    if(s_submittedStagesRoot.empty()){
+        wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);
+        s_submittedStagesRoot=std::filesystem::path(exe).parent_path()/"AFWCaptures"/
+            ("SubmittedStagesV114-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+    }
+    s_submittedStages[phase]=std::make_unique<afw_submitted_color::StageTrace>(s_submittedStagesRoot/(phase?"after-menu":"before-menu"));
+    s_submittedStages[phase]->Arm(sequence);
+    OOVR_LOGF("AFW SubmittedStages V114 ARMED phase=%u firstSeq=%u root=%s stages=before-ui/game-final/xr-copy pairs=2 noGPUWait=1 performanceRepresentative=0",
+        phase,s_submittedStages[phase]->First(),s_submittedStagesRoot.string().c_str());
+}
+static void PollSubmittedStages(ID3D11DeviceContext* context){
+    for(unsigned phase=0;phase<2;++phase)if(auto* trace=s_submittedStages[phase].get()){
+        trace->Poll(context);
+        if(!s_submittedStagesReported[phase]&&(trace->Complete()||trace->FailureReady(s_pBridge?s_pBridge->afwControlSequence:0))){
+            s_submittedStagesReported[phase]=true;
+            OOVR_LOGF("AFW SubmittedStages V114 %s phase=%u firstSeq=%u root=%s sourceUnchanged=1 performanceRepresentative=0",
+                trace->Complete()?"COMPLETE":"STOPPED",phase,trace->First(),s_submittedStagesRoot.string().c_str());
+            for(auto stage:{afw_submitted_color::Stage::BeforeUI,afw_submitted_color::Stage::GameFinal,afw_submitted_color::Stage::XR}){
+                const auto& p=trace->Get(stage);
+                OOVR_LOGF("AFW SubmittedStages V114 stage=%u phase=%u complete=%u error=%s whiteEyes=%u whiteSources=%u whitePartners=%u",
+                    unsigned(stage),phase,unsigned(p.Complete()),p.Error().c_str(),p.WhiteEyes(),p.WhiteSources(),p.WhitePartners());
+            }
+        }
+    }
+}
+static void TraceSubmittedStage(afw_submitted_color::Stage stage,ID3D11Device* device,ID3D11DeviceContext* context,
+    unsigned eye,ID3D11Texture2D* texture,const D3D11_BOX& box,const OCBridgeResourceSnapshot& resources,DXGI_FORMAT declaredFormat=DXGI_FORMAT_UNKNOWN){
+    if(!FinishedEyeEngineRequested()||!s_pBridge||!resources.Ready()||s_pBridge->isMenuOpen||s_pBridge->isLoadingScreen||s_pBridge->isMainMenu)return;
+    const auto sequence=s_pBridge->afwControlSequence;
+    static afw_finished_pipeline::ReadFn read=nullptr;
+    if(!read)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))read=reinterpret_cast<afw_finished_pipeline::ReadFn>(GetProcAddress(module,afw_finished_pipeline::ExportName));
+    for(auto& trace:s_submittedStages)if(trace&&trace->Wants(sequence)&&read){
+        afw_finished_geometry::RequestV1 request;request.context=context;request.mainDepth=resources.depthTexture;
+        request.sequence=sequence;request.sourceEye=sequence&1u;request.operation=afw_finished_geometry::Operation::Get;
+        afw_finished_pipeline::ReceiptV1 receipt;
+        if(read(&request,&receipt)==S_OK){
+            if(stage==afw_submitted_color::Stage::XR&&eye==0&&sequence==trace->First()){
+                D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+                OOVR_LOGF("AFW SubmittedStages V114 XR descriptor resourceFormat=%u declaredFormat=%u width=%u height=%u mips=%u arrays=%u samples=%u box=%u/%u",
+                    unsigned(d.Format),unsigned(declaredFormat),d.Width,d.Height,d.MipLevels,d.ArraySize,d.SampleDesc.Count,box.right,box.bottom);
+            }
+            trace->Add(stage,device,context,texture,box,receipt,eye,declaredFormat);
+        }
+    }
+}
+static void RunFinishedEyeLive(ID3D11Device* device,ID3D11DeviceContext* context,unsigned eye,
+    const vr::Texture_t* texture,const vr::VRTextureBounds_t* bounds,const OCBridgeResourceSnapshot& resources,bool ready)
+{
+    const unsigned physicalSubmitEye=eye;
+    const uint32_t timingSequence=s_pBridge?s_pBridge->afwControlSequence:0;
+    const bool timingFirst=physicalSubmitEye==0&&OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::BeforeWarp,context,timingSequence,0);
+    struct TimingLeave {ID3D11DeviceContext* context;uint32_t sequence;uint64_t generation;bool active;
+        ~TimingLeave(){if(active)OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::AfterWarp,context,sequence,
+            s_pBridge&&s_finishedPresentation.Current(context,sequence,generation)?1:0);}} timingLeave{context,timingSequence,resources.generation,timingFirst};
 
-	// Dispatch
-	uint32_t groupsX = (width + 7) / 8;
-	uint32_t groupsY = (height + 7) / 8;
-	context->Dispatch(groupsX, groupsY, 1);
+    using namespace afw_finished_world;
+    static Live live;
+    static afw_finished_player::Player player;
+    static afw_finished_geometry::ControlFn geometry=nullptr;
+    if(!geometry)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))geometry=reinterpret_cast<afw_finished_geometry::ControlFn>(GetProcAddress(module,afw_finished_geometry::ExportName));
+    static afw_scene_depth::TrialGpuTimer timer;
+    static Microsoft::WRL::ComPtr<ID3D11Texture2D> privateDepth;
+    static uint64_t sceneEpoch=1;
+    static bool inScene=false,announced=false;
+    static unsigned frames=0,eyes[2]{},histories=0,resets=0,waiting=0,timingCount=0;
+    static unsigned playerFrames=0,playerHistory=0,projectionDraws=0;
+    static unsigned selectedPlayerDraws=0,postResetFrames=0;
+    static unsigned selectedDepthDraws=0,selectedDepthFrames[2]{};
+    static uint64_t selectedDepthVertices=0;
+    static uint64_t retainedVertices=0;
+    static uint32_t priorGeometrySequence=0;
+    static bool priorGeometry=false;
+    static std::array<float,2> priorDepthRange{0,1};
+    static std::array<float,4096> timings{};
+    const bool mono=FinishedEyeMonoPlayerRequested();
+    const bool monoDepth=FinishedEyeMonoDepthRequested();
+    const bool engine=FinishedEyeEngineRequested();
+    const bool present=FinishedEyePresentRequested();
+    static afw_finished_pipeline::ReadFn readPipeline=nullptr;
+    if(engine&&!readPipeline)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+        readPipeline=reinterpret_cast<afw_finished_pipeline::ReadFn>(GetProcAddress(module,afw_finished_pipeline::ExportName));
+    static uint64_t worldConfirmed=0,worldDepthConfirmed=0,deferredReduced=0,nativeGroups=0,issuedGroups=0;
+    static unsigned pipelineEyes[2]{},pipelinePending=0;
+    if(engine&&!present)PollSubmittedStages(context);
+    if(present&&eye==0)s_finishedPresentation.Reset();
+    auto cancelGeometry=[&]{if(!geometry)return;afw_finished_geometry::RequestV1 cancel;
+        cancel.context=context;cancel.operation=afw_finished_geometry::Operation::Cancel;afw_finished_geometry::ResultV1 result;
+        const auto hr=geometry(&cancel,&result);if(FAILED(hr))OOVR_LOGF("AFW FinishedEye V115 cancel failed hr=%08X",unsigned(hr));};
+    auto stop=[&](const char* why){s_finishedEyeLiveDone=true;live.Invalidate();player.Invalidate();s_finishedPresentation.Reset();
+        cancelGeometry();
+        OOVR_LOGF("AFW FinishedEye V115 STOPPED frames=%u reason=%s presentation=%u",frames,why,unsigned(present));};
+    if(!announced){announced=true;if(FinishedEyeCompareRequested())OOVR_LOG("AFW FinishedCompare V118 phase=0 frames=0 mode=canvas_native block=512 settle=120 reference=overscan_canvas completed=0");OOVR_LOGF("AFW FinishedEye V115: source-only world/player/UI output presentation=%u enginePolicy=%u selectedPlayerLighting=%u selectedPlayerDepth=%u noFrameTimeComparison=1",unsigned(present),unsigned(engine),unsigned(mono),unsigned(monoDepth));}
+    if(s_finishedEyeLiveDone)return;
+    if(oovr_global_configuration.AFWEnabled()||!oovr_global_configuration.AFWSourceInputsTest()){stop("requires_native_source_inputs_configuration");return;}
+    const bool sceneEligible=ready&&s_pBridge&&s_pBridge->status==1&&!s_pBridge->isMainMenu&&!s_pBridge->isLoadingScreen&&!s_pBridge->isMenuOpen&&
+        s_pBridge->rssBasePtr&&s_pBridge->cameraPosPtr;
+    if(!sceneEligible)OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Cancel,context,0,0);
+    const bool eligible=sceneEligible&&FinishedEyeLiveActive();
+    const bool nextEligible=sceneEligible&&(!FinishedEyeCompareRequested()||s_finishedCompare.UpcomingAFW());
+    struct CompareLeave {uint32_t sequence;bool eligible;
+        ~CompareLeave(){if(!FinishedEyeCompareRequested()||s_finishedEyeLiveDone)return;
+            const auto phase=s_finishedCompare.Phase();if(!s_finishedCompare.Advance(sequence,eligible))return;
+            if(s_finishedCompare.Phase()!=phase){
+                OOVR_LOGF("AFW FinishedCompare V118 phase=%u frames=%u mode=%s block=%u settle=120 reference=overscan_canvas completed=%u",
+                    s_finishedCompare.Phase(),s_finishedCompare.Frames(),s_finishedCompare.CurrentAFW()?"finished_afw":"canvas_native",
+                    afw_finished_compare::Schedule::Block,unsigned(s_finishedCompare.Complete()));
+                if(s_finishedCompare.Complete())s_finishedEyeLiveDone=true;
+            }
+        }} compareLeave{timingSequence,sceneEligible&&physicalSubmitEye==1&&s_finishedNativeTimingObserved};
+    if(!geometry){if(eligible)stop("geometry_export_missing");return;}
+    if(engine&&!readPipeline){if(eligible)stop("pipeline_export_missing");return;}
+    // Advance collection only after both original eye submissions. The current
+    // borrowed stream is consumed before this scope ends; no CPU/GPU wait.
+    struct NextGeometry {afw_finished_geometry::ControlFn fn;afw_finished_geometry::RequestV1 request;unsigned eye;
+        ~NextGeometry(){if(eye!=1)return;afw_finished_geometry::ResultV1 result;
+            if(s_finishedEyeLiveDone)request.operation=afw_finished_geometry::Operation::Cancel;
+            const auto hr=fn(&request,&result);if(FAILED(hr)&&!s_finishedEyeLiveDone){s_finishedEyeLiveDone=true;
+                OOVR_LOGF("AFW FinishedEye V115 STOPPED reason=geometry_next_frame hr=%08X detail=%s nativeXRPath=1 offscreenOutput=1",unsigned(hr),result.failure);}}};
+    afw_finished_geometry::RequestV1 next;next.context=context;next.mainDepth=resources.depthTexture;
+    next.sequence=s_pBridge?s_pBridge->afwControlSequence+1u:0;next.sourceEye=next.sequence&1u;
+    next.operation=nextEligible?(monoDepth?afw_finished_geometry::Operation::BeginSelectedEyeDepth:
+        mono?afw_finished_geometry::Operation::BeginSelectedEye:afw_finished_geometry::Operation::Begin):afw_finished_geometry::Operation::Cancel;
+    NextGeometry advance{geometry,next,eye};
+    if(!eligible){if(inScene){live.Invalidate();player.Invalidate();priorGeometry=false;postResetFrames=0;++sceneEpoch;++resets;inScene=false;
+        if(present){++s_finishedPresentedResets;s_finishedPresentedPostReset=0;}}return;}
+    inScene=true;
+    const auto sequence=s_pBridge->afwControlSequence;
+    if(engine&&!present)for(const auto& trace:s_submittedStages)if(trace&&trace->FailureReady(sequence)){
+        stop(trace->Stopped()?"color_stage_trace_failed":"color_stage_trace_missed_frame");return;
+    }
+    if(!s_sourceInputLayers.Current(sequence)){
+        if(eye==0&&++waiting%300==1)OOVR_LOGF("AFW FinishedEye V115 waiting seq=%u reason=%s",sequence,s_sourceInputLayers.Failure());
+        live.Invalidate();return;
+    }
+    D3D11_TEXTURE2D_DESC colorDesc{},depthDesc{},mvDesc{};D3D11_BOX colorBox{};
+    auto* color=static_cast<ID3D11Texture2D*>(texture->handle);
+    const auto canvas=afw_source_canvas::Snapshot();
+    if(!canvas.ready||!SafeGetTextureDesc(color,&colorDesc)||!ResolveSubmittedTextureRegion(colorDesc,bounds,colorBox)||
+        !SafeGetTextureDesc(resources.depthTexture,&depthDesc)||!SafeGetTextureDesc(resources.mvTexture,&mvDesc)){
+        stop("source_resource_or_canvas");return;
+    }
+    if(!s_sourceInputLayers.Submit(context,sequence,eye,reinterpret_cast<uint64_t>(resources.depthTexture),color,colorBox,bounds&&bounds->vMin>bounds->vMax)){
+        stop("world_UI_submit_identity");return;
+    }
+    // Preserve matching original color at the final UI boundary and game
+    // submit. The XR copy is sampled separately before swapchain release.
+    if(engine&&!present){
+        TraceSubmittedStage(afw_submitted_color::Stage::BeforeUI,device,context,eye,s_sourceInputLayers.World(),colorBox,resources);
+        TraceSubmittedStage(afw_submitted_color::Stage::GameFinal,device,context,eye,color,colorBox,resources);
+    }
+    if(present){
+        // Skyrim's final source and both UI planes already exist in the packed
+        // texture at the first Submit. Build before XR can release eye zero,
+        // including frames whose authoritative eye is submitted second.
+        if(eye!=0)return;
+        eye=sequence&1u;
+        if(!s_sourceInputLayers.OwnsSource(sequence,eye)){stop("source_UI_ownership");return;}
+        if(!s_finishedPresentation.Begin(context,sequence,resources.generation,eye)){stop("presentation_begin");return;}
+    }else if(eye!=(sequence&1u))return;
+    afw_finished_geometry::RequestV1 get;get.context=context;get.mainDepth=resources.depthTexture;
+    get.sequence=sequence;get.sourceEye=eye;get.operation=afw_finished_geometry::Operation::Get;
+    afw_finished_geometry::ResultV1 geometryResult;const auto geometryStatus=geometry(&get,&geometryResult);
+    if(geometryStatus!=S_OK){live.Invalidate();player.Invalidate();priorGeometry=false;
+        if(FAILED(geometryStatus)){OOVR_LOGF("AFW FinishedEye V115 geometry failed hr=%08X detail=%s",unsigned(geometryStatus),geometryResult.failure);stop("geometry_producer");}
+        else if(++waiting%300==1)OOVR_LOGF("AFW FinishedEye V115 waiting seq=%u geometry_pending=1",sequence);
+        return;}
+    if(geometryResult.byteSize!=sizeof(geometryResult)||geometryResult.version!=1||geometryResult.sequence!=sequence||geometryResult.sourceEye!=eye||geometryResult.count>48||(geometryResult.count&&!geometryResult.draws)){stop("geometry_packet");return;}
+    uint64_t selectedVertices=0;for(unsigned i=0;i<geometryResult.count;++i)selectedVertices+=geometryResult.draws[i].count;
+    if(selectedVertices*(mono?1u:2u)!=geometryResult.vertices){stop("geometry_instance_accounting");return;}
+    afw_finished_geometry::ResultV1 depthResult;
+    if(monoDepth){get.operation=afw_finished_geometry::Operation::GetDepth;
+        if(geometry(&get,&depthResult)!=S_OK||depthResult.byteSize!=sizeof(depthResult)||depthResult.version!=1||
+            depthResult.sequence!=sequence||depthResult.sourceEye!=eye||depthResult.draws||depthResult.count>48){stop("player_depth_packet");return;}}
+    afw_finished_pipeline::ReceiptV1 pipeline;
+    if(engine){
+        get.operation=afw_finished_geometry::Operation::Get;
+        const HRESULT status=readPipeline(&get,&pipeline);
+        if(FAILED(status)){stop("pipeline_producer");return;}
+        if(status!=S_OK){
+            if(++pipelinePending%128==1)OOVR_LOGF("AFW FinishedPipeline V115 waiting seq=%u completedPlayerFrame=0 pending=%u receiptSeq=%u receiptEye=%u depths=%u worlds=%u restored=%u failures=%llu",
+                sequence,pipelinePending,pipeline.sequence,pipeline.eye,pipeline.depthCalls,pipeline.worldCalls,pipeline.restored,static_cast<unsigned long long>(pipeline.failures));
+            if(pipelinePending>=600)stop("pipeline_frame_not_observed");return;
+        }
+        if(pipeline.byteSize!=sizeof(pipeline)||pipeline.version!=1||pipeline.sequence!=sequence||pipeline.eye!=eye||
+            !pipeline.complete||!pipeline.restored||pipeline.failures||pipeline.depthCalls!=1||pipeline.worldCalls!=1){stop("pipeline_packet");return;}
+        if(!pipeline.worldConfirmed||!pipeline.depthConfirmed||!pipeline.deferredReduced||pipeline.issuedGroups>=pipeline.nativeGroups){
+            OOVR_LOGF("AFW FinishedPipeline V115 missing_work seq=%u eye=%u world=%llu depth=%llu deferred=%llu nativeGroups=%llu issuedGroups=%llu",
+                sequence,eye,static_cast<unsigned long long>(pipeline.worldConfirmed),static_cast<unsigned long long>(pipeline.depthConfirmed),
+                static_cast<unsigned long long>(pipeline.deferredReduced),static_cast<unsigned long long>(pipeline.nativeGroups),static_cast<unsigned long long>(pipeline.issuedGroups));
+            stop("pipeline_reduction_missing");return;
+        }
+        pipelinePending=0;
+    }
+    std::array<Camera,2> cameras;
+    for(unsigned physical=0;physical<2;++physical){
+        afw_finished_eye::Canvas p;afw_finished_eye::Fov display;
+        if(!afw_source_canvas::ResolveSubmittedEye(canvas,physical,colorBox.right-colorBox.left,colorBox.bottom-colorBox.top,p,display)||
+            depthDesc.Width!=p.width*2||depthDesc.Height!=p.height||mvDesc.Width!=depthDesc.Width||mvDesc.Height!=depthDesc.Height){stop("source_grid");return;}
+        auto& c=cameras[physical];c.eye=physical;c.sequence=sequence;c.generation=resources.generation;c.sceneEpoch=sceneEpoch;c.displayTime=xr_gbl->nextPredictedFrameTime;
+        c.sourceWidth=p.width;c.sourceHeight=p.height;c.crop={p.realLeft,p.realTop,p.realWidth,p.realHeight};
+        c.renderFov={float(p.render.left),float(p.render.right),float(p.render.up),float(p.render.down)};
+        c.displayFov={float(display.left),float(display.right),float(display.up),float(display.down)};
+        const auto* rss=reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(s_pBridge->rssBasePtr));
+        const auto* camera=rss+0x3E0+physical*0x250;
+        memcpy(c.view.data(),camera+0x30,64);memcpy(c.vp.data(),camera+0x130,64);memcpy(c.previousVP.data(),camera+0x170,64);
+        memcpy(c.origin.data(),rss+0x3A4+physical*12,12);memcpy(c.previousOrigin.data(),rss+0x3BC+physical*12,12);
+    }
+    const auto& real=cameras[eye];const auto& target=cameras[eye^1];
+    const bool setup=!live.Matches(device,real.sourceWidth,real.sourceHeight,target.crop[2],target.crop[3]);
+    if(setup){
+        using namespace afw_finished_precompiled;
+        const Programs programs{{scatter,sizeof(scatter)},{gather,sizeof(gather)},{resolve,sizeof(resolve)}};
+        if(!live.Prepare(device,programs,{camera,sizeof(camera)},real.sourceWidth,real.sourceHeight,target.crop[2],target.crop[3])){stop(live.Failure());return;}
+        const afw_finished_player::Programs playerPrograms{{player_vertex,sizeof(player_vertex)},{player_color,sizeof(player_color)},{player_compose,sizeof(player_compose)}};
+        if(!player.Prepare(device,playerPrograms,real.sourceWidth,real.sourceHeight,target.crop[2],target.crop[3])){stop(player.Failure());return;}
+        priorGeometry=false;
+        timer.Init(device);
+        OOVR_LOGF("AFW FinishedEye V115 prepared source=%ux%u output=%ux%u textureBytes=%llu shadersPrecompiled=7",real.sourceWidth,real.sourceHeight,target.crop[2],target.crop[3],static_cast<unsigned long long>(live.TextureBytes()+player.TextureBytes()));
+    }
+    D3D11_TEXTURE2D_DESC old{};if(privateDepth)privateDepth->GetDesc(&old);
+    if(!privateDepth||old.Width!=depthDesc.Width||old.Height!=depthDesc.Height||old.Format!=depthDesc.Format){
+        privateDepth.Reset();auto d=depthDesc;
+        if(d.MipLevels!=1||d.ArraySize!=1||d.SampleDesc.Count!=1){stop("depth_layout");return;}
+        d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;d.Usage=D3D11_USAGE_DEFAULT;d.CPUAccessFlags=d.MiscFlags=0;
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&privateDepth))){stop("depth_allocation");return;}
+    }
+    context->CopyResource(privateDepth.Get(),resources.depthTexture);
+    const D3D11_BOX dataBox{eye*real.sourceWidth,0,0,(eye+1)*real.sourceWidth,real.sourceHeight,1};
+    auto* srv=GetOrCreateDepthSRV(device,privateDepth.Get(),depthDesc.Format,depthDesc.Width,depthDesc.Height);
+    if(!srv||!EnsureDepthExtractResources(device,depthDesc.Width,depthDesc.Height)||
+        !ExtractDepthToR32F(context,srv,depthDesc.Width,depthDesc.Height,&dataBox)){stop("source_depth_extraction");return;}
+    static afw_player::ResolvePlayerMaskV1 resolveMask=nullptr;
+    if(!resolveMask)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+        resolveMask=reinterpret_cast<afw_player::ResolvePlayerMaskV1>(GetProcAddress(module,afw_player::ExportName));
+    afw_player::RequestV1 request;request.sequence=sequence;request.eye=eye;request.mainDepthIdentity=reinterpret_cast<uint64_t>(resources.depthTexture);
+    request.finalDepth=s_depthR32F;request.rect=dataBox;afw_player::ResultV1 result;
+    const HRESULT hr=resolveMask?resolveMask(context,&request,&result):E_NOINTERFACE;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> mask;mask.Attach(result.mask);
+    if(hr!=S_OK||!afw_player::Usable(request,result)){
+        live.Invalidate();if(++waiting%300==1)OOVR_LOGF("AFW FinishedEye V115 waiting seq=%u playerMask=%u hr=%08X",sequence,unsigned(result.status),unsigned(hr));return;
+    }
+    // Component timing includes selected source copies, camera motion, world,
+    // player geometry projection and target-eye UI composition. It excludes
+    // upstream native rendering/geometry retention, UI boundary copies, depth
+    // extraction/mask resolve and
+    // XR submission. This is extra diagnostic work, NOT AFW frame-time savings.
+    const auto sample=timer.BeginFrame(GetTickCount64(),!setup&&!FinishedFrameTimingRequested());
+    if(sample.beginTick&&timingCount<timings.size())timings[timingCount++]=sample.ms;
+    const bool ok=live.Execute(real,target,s_sourceInputLayers.World(),s_depthR32F,resources.mvTexture,mask.Get(),100000000);
+    if(!ok){
+        timer.EndFrame();
+        // Descriptor-only diagnostics: no image readback and no per-frame log.
+        // Keep the failing producer plane identifiable if its layout changes.
+        auto describe=[](const char* name,ID3D11Texture2D* t){D3D11_TEXTURE2D_DESC d{};if(t)t->GetDesc(&d);
+            OOVR_LOGF("AFW FinishedEye V115 input=%s grid=%ux%u format=%u mip=%u array=%u samples=%u",name,d.Width,d.Height,unsigned(d.Format),d.MipLevels,d.ArraySize,d.SampleDesc.Count);};
+        describe("world",s_sourceInputLayers.World());describe("depth",s_depthR32F);
+        describe("motion",resources.mvTexture);describe("player_mask",mask.Get());
+        stop(live.Failure());return;
+    }
+    std::array<afw_finished_player::Draw,48> playerDraws;
+    std::array<float,4> depthRange{0,1,priorDepthRange[0],priorDepthRange[1]};
+    for(unsigned i=0;i<geometryResult.count;++i){const auto& draw=geometryResult.draws[i];
+        if(i&&(draw.minDepth!=depthRange[0]||draw.maxDepth!=depthRange[1])){timer.EndFrame();stop("player_mixed_depth_ranges");return;}
+        depthRange[0]=draw.minDepth;depthRange[1]=draw.maxDepth;playerDraws[i]={draw.vertices,draw.raster,draw.offset,draw.count,draw.minDepth,draw.maxDepth};}
+    auto current=live.CurrentSource(),history=live.HistorySource();const auto* oldCamera=priorGeometry&&priorGeometrySequence+1u==sequence?live.HistoryCamera():nullptr;
+    afw_finished_player::Projection projection;afw_finished_player::ColorParameters playerParams;afw_finished_player::Crop crop;
+    const bool playerOK=afw_finished_player::Build(real,target,oldCamera,depthRange,projection,playerParams,crop)&&
+        player.Execute(projection,playerParams,crop,playerDraws.data(),geometryResult.count,current,oldCamera?&history:nullptr,live.Color()->srv.Get(),live.Depth()->srv.Get(),s_sourceInputLayers.UI());
+    timer.EndFrame();
+    if(!playerOK){OOVR_LOGF("AFW FinishedEye V115 player failure=%s",player.Failure());stop("player_consumer");return;}
+    if(present){
+        const afw_finished_present::Crop displayCrop{target.crop[0],target.crop[1],target.crop[2],target.crop[3],target.sourceWidth,target.sourceHeight};
+        if(!player.Color()||!s_finishedPresentation.Publish(player.Color()->texture.Get(),displayCrop)){stop("presentation_publish");return;}
+    }
+    priorGeometry=true;priorGeometrySequence=sequence;priorDepthRange={depthRange[0],depthRange[1]};
+    playerFrames+=geometryResult.count>0;playerHistory+=playerParams.history;projectionDraws+=geometryResult.count;
+    retainedVertices+=geometryResult.vertices;if(mono)selectedPlayerDraws+=geometryResult.count;if(resets)++postResetFrames;
+    if(monoDepth){selectedDepthDraws+=depthResult.count;selectedDepthVertices+=depthResult.vertices;selectedDepthFrames[eye]+=depthResult.count>0;}
+    if(engine){++pipelineEyes[eye];worldConfirmed+=pipeline.worldConfirmed;worldDepthConfirmed+=pipeline.depthConfirmed;
+        deferredReduced+=pipeline.deferredReduced;nativeGroups+=pipeline.nativeGroups;issuedGroups+=pipeline.issuedGroups;}
+    ++frames;++eyes[eye];histories+=!strcmp(live.HistoryReason(),"ready");
+    // Sampling schedule only; renderer readiness remains receipt-driven.
+    if(engine&&!present&&!resets&&frames==256)ArmSubmittedStages(0,sequence);
+    if(engine&&!present&&resets&&postResetFrames==64){
+        if(!s_submittedStages[0]){stop("menu_before_first_color_batch");return;}
+        ArmSubmittedStages(1,sequence);
+    }
+    if(frames<=2||frames%256==0){
+        if(engine)OOVR_LOGF("AFW FinishedPipeline V115 progress frames=%u eyes=%u/%u worldConfirmed=%llu depthConfirmed=%llu deferredReduced=%llu nativeGroups=%llu issuedGroups=%llu restored=1 failures=0 postProcessing=retained XR=%s offscreen=%u",
+            frames,pipelineEyes[0],pipelineEyes[1],static_cast<unsigned long long>(worldConfirmed),static_cast<unsigned long long>(worldDepthConfirmed),
+            static_cast<unsigned long long>(deferredReduced),static_cast<unsigned long long>(nativeGroups),static_cast<unsigned long long>(issuedGroups),present?"finished-partner":"native",unsigned(!present));
+        auto ordered=timings;std::sort(ordered.begin(),ordered.begin()+timingCount);
+        const float median=timingCount?ordered[timingCount/2]:0;
+        OOVR_LOGF("AFW FinishedEye V115 progress frames=%u eyes=%u/%u history=%u lastHistory=%s resets=%u componentSamples=%u componentMedianMs=%.4f enginePolicy=%u nativePlayerStereo=%u selectedPlayerDraws=%u retainedVertices=%llu targetNativeInputs=0 displayedNewWarp=%u",
+            frames,eyes[0],eyes[1],histories,live.HistoryReason(),resets,timingCount,median,unsigned(engine),unsigned(!mono),selectedPlayerDraws,static_cast<unsigned long long>(retainedVertices),unsigned(present));
+        if(monoDepth)OOVR_LOGF("AFW FinishedEye V115 depth progress frames=%u eyes=%u/%u selectedDepthDraws=%u selectedDepthVertices=%llu selectedPlayerDepthStereo=0 otherUtilityNative=1 worldDepthPolicy=audited_if_engine",
+            frames,selectedDepthFrames[0],selectedDepthFrames[1],selectedDepthDraws,static_cast<unsigned long long>(selectedDepthVertices));
+    }
+    // Allow a menu opened later in the run to reset/re-prime the new selected
+    // draw mode. Stop at a bounded cap even if no menu is opened.
+    const bool stageTraceComplete=engine&&s_submittedStages[0]&&s_submittedStages[1]&&
+        s_submittedStages[0]->Complete()&&s_submittedStages[1]->Complete();
+    // V112 already exercised 1536 frames. Finish this color diagnostic as soon
+    // as both capture batches are saved, with a cap for incomplete captures.
+    if(!present&&((engine&&frames>=512&&postResetFrames>=64&&stageTraceComplete)||
+        (!engine&&frames>=1536&&(!mono||postResetFrames>=64))||frames==4096)){s_finishedEyeLiveDone=true;
+        if(engine&&!stageTraceComplete){stop("color_stage_trace_incomplete");return;}
+        if(monoDepth&&(!selectedDepthFrames[0]||!selectedDepthFrames[1])){stop("selected_player_depth_missing");return;}
+        if(engine&&(!pipelineEyes[0]||!pipelineEyes[1])){stop("pipeline_eye_missing");return;}
+        cancelGeometry(); // Also cancels when the selected submit is eye zero.
+        if(engine)OOVR_LOGF("AFW FinishedPipeline V115 COMPLETE frames=%u eyes=%u/%u worldConfirmed=%llu depthConfirmed=%llu deferredReduced=%llu nativeGroups=%llu issuedGroups=%llu restored=1 failures=0 postProcessing=retained XR=%s offscreen=%u",
+            frames,pipelineEyes[0],pipelineEyes[1],static_cast<unsigned long long>(worldConfirmed),static_cast<unsigned long long>(worldDepthConfirmed),
+            static_cast<unsigned long long>(deferredReduced),static_cast<unsigned long long>(nativeGroups),static_cast<unsigned long long>(issuedGroups),present?"finished-partner":"native",unsigned(!present));
+        if(monoDepth)OOVR_LOGF("AFW FinishedEye V115 depth COMPLETE frames=%u eyes=%u/%u selectedDepthDraws=%u selectedDepthVertices=%llu selectedPlayerDepthStereo=0 otherUtilityNative=1 worldDepthPolicy=audited_if_engine",
+            frames,selectedDepthFrames[0],selectedDepthFrames[1],selectedDepthDraws,static_cast<unsigned long long>(selectedDepthVertices));
+        OOVR_LOGF("AFW FinishedEye V115 COMPLETE frames=%u eyes=%u/%u history=%u resets=%u playerFrames=%u playerHistory=%u projectionDraws=%u uiFrames=%u componentSamples=%u nativePlayerStereo=%u selectedPlayerDraws=%u retainedVertices=%llu postResetFrames=%u nativeXRPath=1 offscreenOutput=1 noPerformanceComparison=1",frames,eyes[0],eyes[1],histories,resets,playerFrames,playerHistory,projectionDraws,frames,timingCount,unsigned(!mono),selectedPlayerDraws,static_cast<unsigned long long>(retainedVertices),postResetFrames);
+        live.Invalidate();}
+}
 
-	// Restore CS state
-	context->CSSetShader(oldCS, nullptr, 0);
-	context->CSSetShaderResources(0, 1, &oldSRV);
-	context->CSSetUnorderedAccessViews(0, 1, &oldUAV, nullptr);
-	if (oldCS)
-		oldCS->Release();
-	if (oldSRV)
-		oldSRV->Release();
-	if (oldUAV)
-		oldUAV->Release();
+static void RecordFinishedEyePresentation(ID3D11DeviceContext* context,unsigned eye,const OCBridgeResourceSnapshot& resources){
+    if(!FinishedEyePresentRequested()||!s_pBridge||!s_finishedPresentation.Current(context,s_pBridge->afwControlSequence,resources.generation))return;
+    const auto sequence=s_pBridge->afwControlSequence;
+    if(!s_finishedPresentation.Submitted(context,sequence,resources.generation,eye))
+        OOVR_ABORTF("AFW FinishedPresent V115: duplicate or unordered XR submission seq=%u eye=%u",sequence,eye);
+    ++s_finishedPresentedEyes[eye];
+    if(!s_finishedPresentation.Complete())return;
+    ++s_finishedPresentedFrames;if(s_finishedPresentedResets)++s_finishedPresentedPostReset;
+    if(s_finishedPresentedFrames<=2||s_finishedPresentedFrames%256==0)
+        OOVR_LOGF("AFW FinishedPresent V115 progress frames=%u eyes=%u/%u seq=%u sourceEye=%u resets=%u postResetFrames=%u partnerPostProcessing=0 readback=0 performanceRepresentative=0",
+            s_finishedPresentedFrames,s_finishedPresentedEyes[0],s_finishedPresentedEyes[1],sequence,s_finishedPresentation.SourceEye(),s_finishedPresentedResets,s_finishedPresentedPostReset);
+    if(!FinishedEyeCompareRequested()&&((s_finishedPresentedFrames>=1536&&s_finishedPresentedPostReset>=64)||s_finishedPresentedFrames>=4096)){
+        using namespace afw_finished_geometry;
+        auto module=GetModuleHandleW(L"OpenCompositeInput.dll");
+        auto cancel=module?reinterpret_cast<ControlFn>(GetProcAddress(module,ExportName)):nullptr;
+        RequestV1 request;request.context=context;request.operation=Operation::Cancel;ResultV1 result;
+        if(!cancel||FAILED(cancel(&request,&result)))OOVR_ABORTF("AFW FinishedPresent V115: failed to withdraw diagnostic after complete eye pair");
+        s_finishedEyeLiveDone=true;s_finishedPresentation.Reset();
+        OOVR_LOGF("AFW FinishedPresent V115 COMPLETE frames=%u eyes=%u/%u resets=%u postResetFrames=%u sourceOriginal=1 partnerCompleted=1 partnerPostProcessing=0 noReadback=1 performanceRepresentative=0",
+            s_finishedPresentedFrames,s_finishedPresentedEyes[0],s_finishedPresentedEyes[1],s_finishedPresentedResets,s_finishedPresentedPostReset);
+    }
+}
 
-	return true;
+static void ObserveNativeReference(ID3D11DeviceContext* context,unsigned eye,const vr::Texture_t* texture,
+    const vr::VRTextureBounds_t* bounds,const XrCompositionLayerProjectionView& layer,bool resourcesReady,bool after=false)
+{
+    if(!NativeReferenceRequested()||s_nativeReferenceSchedule.Complete()||s_nativeReferenceFailed)return;
+    static unsigned observed=0;static UINT widths[2]{},heights[2]{};
+    static bool announced=false;
+    const auto fail=[&](const char* reason){s_nativeReferenceFailed=true;s_nativeReferenceReady=false;
+        OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Cancel,context,0,0);
+        OOVR_LOGF("AFW NativeCompare V119 STOPPED reason=%s renderingUnchanged=1",reason);};
+    if(!announced){announced=true;
+        if(oovr_global_configuration.AFWEnabled()||oovr_global_configuration.AFWSourceCanvasTest()||
+            oovr_global_configuration.AFWSourceInputsTest()||oovr_global_configuration.ASWEnabled()||
+            oovr_global_configuration.DlssEnabled()||oovr_global_configuration.DlaaEnabled()||
+            oovr_global_configuration.FsrEnabled()||oovr_global_configuration.FsrNativeAA()||
+            oovr_global_configuration.CasEnabled()||oovr_global_configuration.InvertUsingShaders()||
+            FinishedEyeLiveRequested()||FinishedEyePresentRequested()||FinishedEyeCompareRequested()){
+            fail("conflicting_configuration");return;
+        }
+        OOVR_LOG("AFW NativeCompare V119 phase=0 frames=0 mode=ordinary_native block=512 settle=120 reference=ordinary_native completed=0");
+    }
+    const bool gameplay=resourcesReady&&s_pBridge&&s_pBridge->status==1&&!s_pBridge->isMainMenu&&
+        !s_pBridge->isLoadingScreen&&!s_pBridge->isMenuOpen;
+    if(!gameplay){s_nativeReferenceSchedule.Source(0,0,false);OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Cancel,context,0,0);return;}
+    if(s_pBridge->afwRenderSkipEnabled||s_pBridge->afwStereoDrawsReduced){fail("native_eye_reduction_observed");return;}
+    D3D11_TEXTURE2D_DESC d{};D3D11_BOX box{};
+    const auto& output=layer.subImage.imageRect;
+    if(eye>1||!texture||!SafeGetTextureDesc(static_cast<ID3D11Texture2D*>(texture->handle),&d)||
+        !ResolveSubmittedTextureRegion(d,bounds,box)||d.Width%2||box.left!=eye*(d.Width/2)||box.top||
+        box.right-box.left!=d.Width/2||box.bottom!=d.Height){
+        fail("source_or_display_not_native_grid");return;
+    }
+    if(!after){
+        const auto sequence=s_pBridge->afwControlSequence;
+        s_nativeReferenceSchedule.Source(sequence,eye,NativeReferenceEligible()&&s_finishedNativeTimingObserved);
+        if(eye==0&&OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::BeforeWarp,context,sequence,0))
+            OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::AfterWarp,context,sequence,0);
+        return;
+    }
+    // Layer rectangles are assigned AFTER the ordinary copy. Certify the
+    // actual submitted rectangle here, never infer it from the source size.
+    if(output.offset.x||output.offset.y||output.extent.width!=LONG(d.Width/2)||output.extent.height!=LONG(d.Height)){
+        fail("source_or_display_not_native_grid");return;
+    }
+    const auto bit=1u<<eye;
+    if((observed&bit)&&(widths[eye]!=d.Width/2||heights[eye]!=d.Height)){fail("native_grid_changed");return;}
+    if(!(observed&bit)){
+        widths[eye]=d.Width/2;heights[eye]=d.Height;observed|=bit;
+        OOVR_LOGF("AFW NativeOutput V119 eye=%u source=%ux%u output=%ux%u crop=0,0,%u,%u fov=%.9f,%.9f,%.9f,%.9f originalStereo=1 canvas=0 skip=0 reducedDraws=0 postprocess=original",
+            eye,widths[eye],heights[eye],unsigned(output.extent.width),unsigned(output.extent.height),widths[eye],heights[eye],
+            double(tanf(layer.fov.angleLeft)),double(tanf(layer.fov.angleRight)),double(tanf(layer.fov.angleUp)),double(tanf(layer.fov.angleDown)));
+        if(observed==3){if(widths[0]!=widths[1]||heights[0]!=heights[1]){fail("unequal_native_grids");return;}s_nativeReferenceReady=true;}
+    }
+}
+
+static void ObserveRenderOnly(ID3D11DeviceContext* context,unsigned eye,const vr::Texture_t* texture,
+    const vr::VRTextureBounds_t* bounds,XrCompositionLayerProjectionView& layer,const OCBridgeResourceSnapshot& resources,bool ready,bool after=false)
+{
+    if(!RenderOnlyRequested())return;
+    using namespace afw_render_only;using namespace afw_finished_geometry;
+    static ControlFn geometry=nullptr;static afw_finished_pipeline::ReadDepthFn pipeline=nullptr;
+    static unsigned observed=0;static UINT widths[2]{},heights[2]{};
+    static std::array<XrFovf,2> fovs{};static bool announced=false;
+    static uint32_t receiptEyes[6][2]{},lastLogPhase=~0u;
+    if(!geometry||!pipeline)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll")){
+        geometry=reinterpret_cast<ControlFn>(GetProcAddress(module,ExportName));
+        pipeline=reinterpret_cast<afw_finished_pipeline::ReadDepthFn>(GetProcAddress(module,afw_finished_pipeline::DepthExportName));}
+    const auto cancel=[&]{if(geometry){RequestV1 q;q.context=context;ResultV1 r;
+        if(FAILED(geometry(&q,&r)))OOVR_ABORTF("AFW RenderOnly V122 could not restore selected renderer");}};
+    const auto fail=[&](const char* reason){s_renderOnlyFailed=true;s_renderOnlyPairSelected=false;cancel();
+        OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Cancel,context,0,0);
+        OOVR_LOGF("AFW RenderOnly V122 STOPPED frames=%u reason=%s",s_renderOnlySchedule.Frames(),reason);};
+    if(!announced){announced=true;
+        if(oovr_global_configuration.AFWEnabled()||oovr_global_configuration.AFWSourceCanvasTest()||
+            oovr_global_configuration.AFWSourceInputsTest()||oovr_global_configuration.ASWEnabled()||
+            oovr_global_configuration.DlssEnabled()||oovr_global_configuration.DlaaEnabled()||
+            oovr_global_configuration.FsrEnabled()||oovr_global_configuration.FsrNativeAA()||
+            oovr_global_configuration.CasEnabled()||oovr_global_configuration.InvertUsingShaders()||
+            FinishedEyePresentRequested()||FinishedEyeCompareRequested()||NativeReferenceRequested()||!FinishedEyeEngineRequested()){
+            fail("conflicting_configuration");return;}
+        OOVR_LOG("AFW RenderCompare V122 phase=0 frames=0 mode=ordinary_native block=512 settle=120 completed=0");}
+    if(s_renderOnlyFailed||s_renderOnlySchedule.Complete())return;
+    const bool gameplay=ready&&resources.depthTexture&&s_pBridge&&s_pBridge->status==1&&
+        !s_pBridge->isMainMenu&&!s_pBridge->isLoadingScreen&&!s_pBridge->isMenuOpen;
+    if(!gameplay){s_renderOnlySchedule.Source(0,0,false);s_renderOnlyPairSelected=false;cancel();
+        OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Cancel,context,0,0);return;}
+    if(!geometry||!pipeline){fail("producer_exports_missing");return;}
+    const auto sequence=s_pBridge->afwControlSequence;const auto mode=s_renderOnlySchedule.Current();
+    D3D11_TEXTURE2D_DESC d{};D3D11_BOX box{};
+    if(eye>1||!texture||!SafeGetTextureDesc(static_cast<ID3D11Texture2D*>(texture->handle),&d)||
+        !ResolveSubmittedTextureRegion(d,bounds,box)||d.Width%2||box.left!=eye*(d.Width/2)||box.top||
+        box.right-box.left!=d.Width/2||box.bottom!=d.Height){fail("source_not_native_grid");return;}
+    D3D11_TEXTURE2D_DESC depth{};resources.depthTexture->GetDesc(&depth);
+    if(depth.Width!=d.Width||depth.Height!=d.Height){fail("depth_color_grid_mismatch");return;}
+    if(!after){
+        if(eye==0){EndPostAudit();s_renderOnlyPairSelected=false;s_renderOnlySequence=sequence;s_renderOnlyGeneration=resources.generation;
+            s_renderOnlyMode=mode;
+            if(mode==Mode::Native){RequestV1 q;q.context=context;q.mainDepth=resources.depthTexture;q.sequence=sequence;q.sourceEye=sequence&1u;q.operation=Operation::Get;ResultV1 g;
+                if(geometry(&q,&g)!=S_FALSE||s_pBridge->afwRenderSkipEnabled||s_pBridge->afwStereoDrawsReduced){fail("native_reduction_observed");return;}}
+            if(mode!=Mode::Native){
+                RequestV1 q;q.context=context;q.mainDepth=resources.depthTexture;q.sequence=sequence;q.sourceEye=sequence&1u;q.operation=Operation::Get;
+                ResultV1 g;const auto gh=geometry(&q,&g);
+                if(FAILED(gh)){fail("geometry_producer_failed");return;}
+                if(gh==S_OK){afw_finished_pipeline::ReceiptV2 r;const auto hr=pipeline(&q,&r);const auto& f=r.frame;
+                    if(hr!=S_OK||f.sequence!=sequence||f.eye!=(sequence&1u)||!afw_finished_pipeline::DepthCertified(r)||
+                        !f.worldConfirmed||!f.deferredReduced||f.issuedGroups>=f.nativeGroups||g.vertices||g.draws){
+                        OOVR_LOGF("AFW RenderOnly V122 invalid_receipt seq=%u eye=%u status=%08X closed=%u observer=%u qualified=%llu mono=%llu retained=%llu rejected=%llu failures=%llu depth=%llu world=%llu deferred=%llu",
+                            sequence,sequence&1u,unsigned(hr),r.depthClosed,r.depthObserverReady,r.depthQualified,r.depthMono,r.depthRetained,r.depthRejected,r.depthFailures,f.depthConfirmed,f.worldConfirmed,f.deferredReduced);
+                        fail("selected_pipeline_not_certified");return;}
+                    s_renderOnlyPairSelected=true;
+                    if(++receiptEyes[s_renderOnlySchedule.Phase()][f.eye]<=2||sequence%128<=1)OOVR_LOGF("AFW RenderReceipt V122 seq=%u eye=%u phase=%u depthClosed=%u depthObserver=%u depthQualified=%llu depthMono=%llu depthRetained=%llu depthRejected=%llu depthFailures=%llu world=%llu deferred=%llu nativeGroups=%llu issuedGroups=%llu playerColor=%u playerRetainedVertices=%u restored=%u",
+                        sequence,f.eye,s_renderOnlySchedule.Phase(),r.depthClosed,r.depthObserverReady,r.depthQualified,r.depthMono,r.depthRetained,r.depthRejected,r.depthFailures,f.worldConfirmed,f.deferredReduced,f.nativeGroups,f.issuedGroups,g.count,g.vertices,f.restored);
+                }
+            }
+            if(mode!=Mode::Native&&!s_renderOnlyPairSelected)OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Cancel,context,0,0);
+            if(OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::BeforeWarp,context,sequence,0))
+                OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::AfterWarp,context,sequence,unsigned(s_renderOnlyPairSelected));
+        }
+        s_renderOnlySchedule.Source(sequence,eye,RenderOnlyEligible()&&s_renderOnlyTimingBegan&&
+            (mode==Mode::Native||s_renderOnlyPairSelected));
+        return;
+    }
+    auto& output=layer.subImage.imageRect;
+    if(s_renderOnlyPairSelected&&eye!=unsigned(sequence&1u)&&mode==Mode::Blank)output={{0,0},{1,1}};
+    const bool blank=s_renderOnlyPairSelected&&eye!=unsigned(sequence&1u)&&mode==Mode::Blank;
+    if(output.offset.x||output.offset.y||output.extent.width!=LONG(blank?1:d.Width/2)||output.extent.height!=LONG(blank?1:d.Height)){
+        fail("submitted_rectangle_mismatch");return;}
+    const auto bit=1u<<eye;
+    if(observed&bit){const auto& f=fovs[eye];
+        if(widths[eye]!=d.Width/2||heights[eye]!=d.Height||f.angleLeft!=layer.fov.angleLeft||f.angleRight!=layer.fov.angleRight||
+            f.angleUp!=layer.fov.angleUp||f.angleDown!=layer.fov.angleDown){fail("native_grid_or_projection_changed");return;}}
+    else{widths[eye]=d.Width/2;heights[eye]=d.Height;fovs[eye]=layer.fov;observed|=bit;}
+    if(observed==3){if(widths[0]!=widths[1]||heights[0]!=heights[1]){fail("unequal_source_grids");return;}s_renderOnlyReady=true;}
+    const auto phase=s_renderOnlySchedule.Phase();
+    if(eye==1&&observed==3&&phase!=lastLogPhase){lastLogPhase=phase;
+        for(unsigned e=0;e<2;++e)if(observed&(1u<<e))OOVR_LOGF("AFW RenderOutput V122 phase=%u eye=%u source=%ux%u realOutput=%ux%u fov=%.9f,%.9f,%.9f,%.9f canvas=0 history=0 reconstruction=0 playerSO=0 partner=%s",
+            phase,e,widths[e],heights[e],widths[e],heights[e],double(tanf(fovs[e].angleLeft)),double(tanf(fovs[e].angleRight)),double(tanf(fovs[e].angleUp)),double(tanf(fovs[e].angleDown)),mode==Mode::Blank?"black_1x1":mode==Mode::Solid?"gray_native_grid":"original");}
+    if(s_renderOnlySchedule.Output(sequence,eye,RenderOnlyEligible())&&phase!=s_renderOnlySchedule.Phase())
+        OOVR_LOGF("AFW RenderCompare V122 phase=%u frames=%u mode=%s block=512 settle=120 completed=%u partnerAllocations=%u",
+            s_renderOnlySchedule.Phase(),s_renderOnlySchedule.Frames(),Name(s_renderOnlySchedule.Current()),unsigned(s_renderOnlySchedule.Complete()),s_renderOnlyPartner.Allocations());
+    if(eye==1){RequestV1 q;q.context=context;q.mainDepth=resources.depthTexture;
+        q.sequence=sequence+1u;q.sourceEye=q.sequence&1u;
+        q.operation=RenderOnlyEligible()&&!s_renderOnlySchedule.Complete()&&s_renderOnlySchedule.Current()!=Mode::Native?
+            Operation::BeginSelectedEyeRenderOnly:Operation::Cancel;
+        ResultV1 r;if(FAILED(geometry(&q,&r))){fail("next_frame_arming_failed");return;}}
+}
+
+static void CaptureSourceCanvas(ID3D11Device* device,ID3D11DeviceContext* context,unsigned eye,
+    const vr::Texture_t* texture,const vr::VRTextureBounds_t* bounds,const XrCompositionLayerProjectionView& layer,
+    const OCBridgeResourceSnapshot& resources,bool ready)
+{
+    if(!oovr_global_configuration.AFWSourceCanvasTest())return;
+    auto& recorder=s_sourceCanvasRecorder;
+    const bool inputs=oovr_global_configuration.AFWSourceInputsTest();
+    static const bool geometryRequested=[] {
+        wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);
+        return std::filesystem::exists(std::filesystem::path(exe).parent_path()/"HandGeometryCapture.request");
+    }();
+    static afw_hand_geometry::ControlFn geometryControl=nullptr;
+    static unsigned reported=0;static bool terminalReported=false;
+    try {
+        if(inputs){
+            static afw_source_inputs::SubmitFn witness=nullptr;
+            if(!witness)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+                witness=reinterpret_cast<afw_source_inputs::SubmitFn>(GetProcAddress(module,afw_source_inputs::ExportName));
+            afw_source_inputs::SubmitV1 submit;submit.context=context;submit.mainDepth=resources.depthTexture;
+            submit.sequence=s_pBridge?s_pBridge->afwControlSequence:0;
+            submit.worldReady=ready&&s_pBridge&&!s_pBridge->isMainMenu&&!s_pBridge->isLoadingScreen;
+            const HRESULT hr=witness?witness(&submit):E_NOINTERFACE;
+            static HRESULT previous=E_PENDING;
+            if(hr!=previous){previous=hr;OOVR_LOGF("AFW Inputs V98 R2: capture startup witness hr=%08X seq=%u world=%u",unsigned(hr),submit.sequence,submit.worldReady);}
+        }
+        if(FinishedEyeLiveRequested()){
+            RunFinishedEyeLive(device,context,eye,texture,bounds,resources,ready);return;
+        }
+        if(!recorder){
+            wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);
+            const auto parent=std::filesystem::path(exe).parent_path()/"AFWCaptures";
+            std::filesystem::create_directories(parent);
+            const auto root=parent/(std::string(inputs?"SourceInputsV98-":"SourceCanvasV96-")+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+            recorder=std::make_unique<afw_source_canvas::Capture>(root,std::array<uint64_t,3>{8000,22000,36000},geometryRequested?2u:3u);
+            OOVR_LOGF("AFW Canvas V96: recorder=%s bursts=%u framesPerBurst=4 nativeReference=1 performanceRepresentative=0",root.string().c_str(),recorder->BurstLimit());
+        }
+        recorder->Poll(context);
+        const auto geometry=[&](afw_hand_geometry::Operation operation,uint32_t sequence){
+            if(!geometryControl)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+                geometryControl=reinterpret_cast<afw_hand_geometry::ControlFn>(GetProcAddress(module,afw_hand_geometry::ExportName));
+            afw_hand_geometry::ControlV1 v;v.context=context;v.mainDepth=resources.depthTexture;v.sequence=sequence;v.operation=operation;
+            return geometryControl?geometryControl(&v):E_NOINTERFACE;
+        };
+        if(geometryRequested && (!inputs||FAILED(geometry(afw_hand_geometry::Operation::Poll,0)))){
+            recorder->Abort("hand geometry observer unavailable or failed; see its failure.txt");
+            if(!terminalReported){terminalReported=true;OOVR_LOGF("AFW Canvas V96: capture STOPPED reason=%s",recorder->Error().c_str());}return;
+        }
+        if(recorder->Bursts()!=reported){reported=recorder->Bursts();OOVR_LOGF("AFW Canvas V96: burst %u/%u queued for disk",reported,recorder->BurstLimit());}
+        if(!terminalReported&&(recorder->Complete()||recorder->Stopped())){
+            terminalReported=true;OOVR_LOGF("AFW Canvas V96: capture %s reason=%s",recorder->Complete()?"COMPLETE":"STOPPED",recorder->Error().c_str());
+        }
+        const auto canvas=afw_source_canvas::Snapshot();
+        const bool eligible=ready&&canvas.ready&&s_pBridge&&!s_pBridge->isMainMenu&&!s_pBridge->isLoadingScreen&&
+            s_pBridge->rssBasePtr&&s_pBridge->cameraPosPtr&&s_pBridge->actorPosPtr&&
+            (!inputs||bool(s_pBridge->isMenuOpen)==(recorder->Bursts()==2));
+        const bool boundaryReady=!inputs||(s_pBridge&&s_sourceInputLayers.Current(s_pBridge->afwControlSequence));
+        const auto now=GetTickCount64();
+        const bool needsGeometry=geometryRequested&&recorder->Bursts()<2;
+        const auto armNextGeometry=[&]{
+            if(needsGeometry&&eye==1&&eligible&&boundaryReady&&recorder->NeedsBoundary(now))
+                if(geometry(afw_hand_geometry::Operation::Arm,s_pBridge->afwControlSequence+1)!=S_OK)
+                    recorder->Abort("hand geometry next-frame selection failed");
+        };
+        static uint64_t lastWaiting=0;
+        if(inputs&&eye==0&&eligible&&!boundaryReady&&recorder->NeedsBoundary(now)&&now-lastWaiting>=10000){
+            lastWaiting=now;OOVR_LOGF("AFW Inputs V98 R2: waiting for current world/UI boundary seq=%u reason=%s",s_pBridge->afwControlSequence,s_sourceInputLayers.Failure());
+        }
+        bool geometryReady=true;
+        if(needsGeometry&&eye==0&&eligible&&boundaryReady&&recorder->NeedsBoundary(now)){
+            const auto hr=geometry(afw_hand_geometry::Operation::Ready,s_pBridge?s_pBridge->afwControlSequence:0);
+            if(FAILED(hr)){recorder->Abort("hand geometry source-frame readiness failed");return;}
+            geometryReady=hr==S_OK;
+        }else if(needsGeometry&&eye==0)geometryReady=false;
+        if(!recorder->Wants(eye,eligible,resources.generation,now,boundaryReady&&geometryReady)){armNextGeometry();return;}
+        D3D11_TEXTURE2D_DESC colorDesc{},depthDesc{},mvDesc{};D3D11_BOX colorBox{};
+        afw_finished_eye::Canvas p;afw_finished_eye::Fov displayFov;
+        auto* color=static_cast<ID3D11Texture2D*>(texture->handle);
+        if(!SafeGetTextureDesc(color,&colorDesc)||!ResolveSubmittedTextureRegion(colorDesc,bounds,colorBox)||
+            !SafeGetTextureDesc(resources.depthTexture,&depthDesc)||!SafeGetTextureDesc(resources.mvTexture,&mvDesc)||
+            !afw_source_canvas::ResolveSubmittedEye(canvas,eye,colorBox.right-colorBox.left,colorBox.bottom-colorBox.top,p,displayFov)||
+            colorBox.top!=0||depthDesc.Width!=p.width*2||depthDesc.Height!=p.height||
+            mvDesc.Width!=depthDesc.Width||mvDesc.Height!=depthDesc.Height){
+            OOVR_LOGF("AFW Canvas V96: capture grid mismatch eye=%u colorBox=%u,%u,%u,%u depth=%ux%u motion=%ux%u recommended=%ux%u",
+                eye,colorBox.left,colorBox.top,colorBox.right,colorBox.bottom,depthDesc.Width,depthDesc.Height,
+                mvDesc.Width,mvDesc.Height,canvas.width,canvas.height);
+            recorder->Abort("producer grid mismatch");return;
+        }
+        const auto* camera=reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(s_pBridge->rssBasePtr))+0x3E0+eye*0x250;
+        const auto* view=reinterpret_cast<const float*>(camera+0x30);
+        const auto* vp=reinterpret_cast<const float*>(camera+0x130);
+        const auto* origin=reinterpret_cast<const float*>(static_cast<uintptr_t>(s_pBridge->cameraPosPtr));
+        const auto* actor=reinterpret_cast<const float*>(static_cast<uintptr_t>(s_pBridge->actorPosPtr));
+        for(unsigned i=0;i<16;++i)if(!std::isfinite(view[i])||!std::isfinite(vp[i])){recorder->Abort("nonfinite renderer camera");return;}
+        for(unsigned i=0;i<3;++i)if(!std::isfinite(origin[i])||!std::isfinite(actor[i])){recorder->Abort("nonfinite camera origin");return;}
+        auto* privateDepth=recorder->CopyDepth(device,context,resources.depthTexture);
+        const D3D11_BOX dataBox{eye*p.width,0,0,(eye+1)*p.width,p.height,1};
+        auto* srv=privateDepth?GetOrCreateDepthSRV(device,privateDepth,depthDesc.Format,depthDesc.Width,depthDesc.Height):nullptr;
+        if(!srv||!EnsureDepthExtractResources(device,depthDesc.Width,depthDesc.Height)||
+            !ExtractDepthToR32F(context,srv,depthDesc.Width,depthDesc.Height,&dataBox)){recorder->Abort("source depth extraction failed");return;}
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> uiTexture,playerMask;
+        afw_player::ResultV1 maskResult;
+        bool maskUsable=false;
+        if(inputs){
+            if(!s_sourceInputLayers.Submit(context,s_pBridge->afwControlSequence,eye,
+                reinterpret_cast<uint64_t>(resources.depthTexture),color,colorBox,bounds&&bounds->vMin>bounds->vMax)){
+                recorder->Abort("pre-UI world/submit identity mismatch");return;
+            }
+            Microsoft::WRL::ComPtr<ID3D11Resource> uiResource;
+            s_sourceInputLayers.UI()->GetResource(&uiResource);
+            if(FAILED(uiResource.As(&uiTexture))){recorder->Abort("UI layer texture missing");return;}
+            static afw_player::ResolvePlayerMaskV1 resolve=nullptr;
+            if(!resolve)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+                resolve=reinterpret_cast<afw_player::ResolvePlayerMaskV1>(GetProcAddress(module,afw_player::ExportName));
+            afw_player::RequestV1 request;request.sequence=s_pBridge->afwControlSequence;request.eye=eye;
+            request.mainDepthIdentity=reinterpret_cast<uint64_t>(resources.depthTexture);request.finalDepth=s_depthR32F;request.rect=dataBox;
+            const auto hr=resolve?resolve(context,&request,&maskResult):E_NOINTERFACE;
+            playerMask.Attach(maskResult.mask);
+            maskUsable=hr==S_OK&&afw_player::Usable(request,maskResult);
+            if(!maskUsable&&!s_pBridge->isMenuOpen){
+                OOVR_LOGF("AFW Inputs V98: player mask unavailable seq=%u eye=%u hr=%08X status=%u draws=%u+%u unsupported=%u failures=%u",
+                    request.sequence,eye,unsigned(hr),unsigned(maskResult.status),maskResult.strictDraws,maskResult.prepassedDraws,
+                    maskResult.unsupportedDraws,maskResult.failureFlags);
+                recorder->Abort("gameplay player ownership unavailable");return;
+            }
+        }
+        const auto& f=layer.fov;
+        std::ostringstream meta;meta.imbue(std::locale::classic());meta.precision(10);
+        meta<<"{\"schema\":"<<(inputs?98:96)<<",\"eye\":"<<eye<<",\"frame\":"<<recorder->Serial()<<",\"resourceGeneration\":"<<resources.generation
+            <<",\"displayTime\":"<<xr_gbl->nextPredictedFrameTime<<",\"menuOpen\":"<<unsigned(s_pBridge->isMenuOpen)
+            <<",\"sourceWidth\":"<<p.width<<",\"sourceHeight\":"<<p.height<<",\"crop\":["<<p.realLeft<<','<<p.realTop<<','<<p.realWidth<<','<<p.realHeight<<']'
+            <<",\"sourceCanvasCompact\":"<<(canvas.compact?"true":"false")
+            <<",\"renderFov\":["<<p.render.left<<','<<p.render.right<<','<<p.render.up<<','<<p.render.down<<']'
+            <<",\"displayFov\":["<<displayFov.left<<','<<displayFov.right<<','<<displayFov.up<<','<<displayFov.down<<']'
+            <<",\"nativeFov\":["<<tanf(f.angleLeft)<<','<<tanf(f.angleRight)<<','<<tanf(f.angleUp)<<','<<tanf(f.angleDown)<<']'
+            <<",\"recommendedSourceSize\":["<<canvas.width<<','<<canvas.height<<']'
+            <<",\"flipV\":"<<(bounds&&bounds->vMin>bounds->vMax?"true":"false")
+            <<",\"controlSequence\":"<<s_pBridge->afwControlSequence
+            <<",\"finishedColorIncludesUI\":true,\"separateWorldUIAvailable\":"<<(inputs?"true":"false")
+            <<",\"semanticHandMaskAvailable\":"<<(maskUsable?"true":"false")
+            <<",\"playerMaskCoverageScope\":\"observed-player-lighting\",\"playerMaskStatus\":"<<unsigned(maskResult.status)
+            <<",\"playerMaskDraws\":["<<maskResult.strictDraws<<','<<maskResult.prepassedDraws<<','<<maskResult.unsupportedDraws<<','<<maskResult.failureFlags<<']'
+            // Packed storage does not scale vectors: MotionBlur.hlsli writes
+            // (currentNDC - previousNDC) * (-.5,.5), in per-eye UV units.
+            <<",\"motionTextureLayout\":\"packed-stereo\",\"motionUVSpace\":\"per-eye\"";
+        auto array=[&](const char* name,const float* values,unsigned count){meta<<",\""<<name<<"\":[";for(unsigned i=0;i<count;++i)meta<<(i?",":"")<<values[i];meta<<']';};
+        array("rendererView",view,16);array("rendererVP",vp,16);array("cameraPosition",origin,3);array("actorPosition",actor,3);
+        if(inputs){
+            array("rendererPreviousVP",reinterpret_cast<const float*>(camera+0x170),16);
+            const auto* rss=reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(s_pBridge->rssBasePtr));
+            array("rendererPosAdjust",reinterpret_cast<const float*>(rss+0x3A4+eye*12),3);
+            array("rendererPreviousPosAdjust",reinterpret_cast<const float*>(rss+0x3BC+eye*12),3);
+        }
+        const float pose[]={layer.pose.orientation.x,layer.pose.orientation.y,layer.pose.orientation.z,layer.pose.orientation.w,
+            layer.pose.position.x,layer.pose.position.y,layer.pose.position.z};array("pose",pose,7);meta<<"}\n";
+        const bool added=recorder->Add(device,context,eye,color,colorBox,s_depthR32F,resources.mvTexture,dataBox,meta.str(),
+            inputs?s_sourceInputLayers.World():nullptr,uiTexture.Get(),maskUsable?playerMask.Get():nullptr);
+        if(needsGeometry&&eye==1&&added&&geometry(afw_hand_geometry::Operation::Commit,s_pBridge->afwControlSequence)!=S_OK){
+            recorder->Abort("hand geometry source-pair commit failed");return;
+        }
+        armNextGeometry();
+    }catch(...){
+        if(FinishedEyeLiveRequested()){
+            if(!s_finishedEyeLiveDone)OOVR_LOG("AFW FinishedEye V109 STOPPED reason=exception nativeXRPath=1 offscreenOutput=1");
+            s_finishedEyeLiveDone=true;
+        }else if(recorder)recorder->Abort("exception recording producer");else OOVR_LOG("AFW Canvas V96: recorder initialization failed");
+    }
 }
 
 // ── Stencil extraction ──
@@ -3793,13 +5327,17 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 	*outResult = nullptr;
 
 	const bool continuousAFWHistory = AFWSingleEyeRenderActive();
+	auto missingEvaluation = [&]() {
+		s_dlssUpscaler->InvalidateHistory(continuousAFWHistory ? p.eye : p.eye + 2);
+		return false;
+	};
 
 	// PrepareAlternateFrame sends the newly rendered eye through an identity
 	// warp only to normalize OpenVR bounds. Its normal DLSS output already has
 	// the correct color, eye, dimensions and temporal history, so reuse it.
 	if (continuousAFWHistory && !p.temporalAFW) {
 		if (!s_dlssMainOutputFresh[p.eye])
-			return false;
+			return missingEvaluation();
 		*outResult = s_dlssUpscaler->GetOutputDX11(p.eye);
 		static bool s_loggedAuthoritativeReuse = false;
 		if (!s_loggedAuthoritativeReuse && *outResult) {
@@ -3809,12 +5347,12 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 		return *outResult != nullptr;
 	}
 
-	if (!p.warpedColor)
-		return false;
+	if (!p.warpedColor || !p.ctx)
+		return missingEvaluation();
 
 	ID3D11Device* dev = nullptr;
 	p.ctx->GetDevice(&dev);
-	if (!dev) return false;
+	if (!dev) return missingEvaluation();
 
 	// 1. Build clipToClip for warp-to-warp temporal alignment.
 	//    Warp DLSS has its own temporal history from previous warp frames.
@@ -3918,13 +5456,13 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 	if (!aswProvidedMVs) {
 		if (!EnsureCameraMVResources(dev, p.renderW, p.renderH)) {
 			dev->Release();
-			return false;
+			return missingEvaluation();
 		}
 
 		ID3D11ShaderResourceView* depthSRV = GetOrCreateCameraMVDepthSRV(dev, p.cachedDepth);
 		if (!depthSRV) {
 			dev->Release();
-			return false;
+			return missingEvaluation();
 		}
 
 		// No jitter in warp output → zero jitter delta and zero current jitter
@@ -4005,6 +5543,7 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 
 	// AFW alternates native and reconstructed inputs through one continuous
 	// per-eye history. Legacy injected ASW retains its separate warp handles.
+	params.captureTemporalAFW = p.temporalAFW;
 	const bool dispatched = continuousAFWHistory
 	    ? s_dlssUpscaler->Dispatch(p.eye, p.ctx, params)
 	    : s_dlssUpscaler->DispatchWarp(p.eye, p.ctx, params);
@@ -5369,6 +6908,30 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 	sourceRegion.front = 0;
 	sourceRegion.back = 1;
 
+    if(!isOverlay&&RenderOnlyRequested()&&s_renderOnlyPairSelected&&s_pBridge&&
+        s_renderOnlySequence==s_pBridge->afwControlSequence&&s_currentEyeIdx!=(s_renderOnlySequence&1u)){
+        if(!s_renderOnlyPartner.Write(context,imagesHandles[currentIndex].texture,static_cast<DXGI_FORMAT>(createInfo.format),
+            s_renderOnlyGeneration,s_renderOnlyMode))OOVR_ABORTF("AFW RenderOnly V122 partner allocation/format mismatch");
+        OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Upload,context,s_renderOnlySequence,s_currentEyeIdx);
+        XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        OOVR_FAILED_XR_ABORT(xrReleaseSwapchainImage(chain,&release));return;
+    }
+    if(!isOverlay&&FinishedEyePresentRequested()&&s_pBridge){
+        OCBridgeResourceSnapshot local;
+        const auto& resources=ReuseOrAcquireBridgeResourceSnapshot(local,true);
+        if(s_finishedPresentation.Wants(context,s_pBridge->afwControlSequence,resources.generation,s_currentEyeIdx)){
+            if(!s_finishedPresentation.CopyPartner(context,s_pBridge->afwControlSequence,resources.generation,s_currentEyeIdx,
+                imagesHandles[currentIndex].texture,static_cast<DXGI_FORMAT>(createInfo.format)))
+                OOVR_ABORTF("AFW FinishedPresent V115: completed partner does not match XR allocation");
+            // The finished partner bypasses the normal upload tail; mark the
+            // same ordered timestamp boundary before releasing this XR image.
+            OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Upload,context,s_pBridge->afwControlSequence,s_currentEyeIdx);
+            XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            OOVR_FAILED_XR_ABORT(xrReleaseSwapchainImage(chain,&release));
+            return; // Completed color never enters upscaling, AA, CAS or sharpening.
+        }
+    }
+
 #ifdef OC_HAS_FSR3
 	// FSR3 debug modes are only visible when the temporal FSR3 submit path is
 	// allowed to run. Log the gates so a config fallback is obvious in the SKSE log.
@@ -6657,9 +8220,12 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			} else {
 				dlssParams.motionVectors = dlssMVTex;
 				dlssParams.mvSourceRegion = dlssMVStereo ? &dlssMVRegion : nullptr;
+				// Bridge MVs are also per-eye UV displacements (the camera-MV
+				// shader compares them directly with UV camera flow). The config
+				// value is a multiplier, not UV-to-pixel conversion by itself.
 				float s = oovr_global_configuration.MotionVectorScale();
-				dlssParams.mvScaleX = s;
-				dlssParams.mvScaleY = s;
+				dlssParams.mvScaleX = dlss_contract::UVToPixelScale(dlssRenderW, s);
+				dlssParams.mvScaleY = dlss_contract::UVToPixelScale(dlssRenderH, s);
 			}
 			dlssParams.depth = dlssDepthTex;
 			dlssParams.depthSourceRegion = dlssDepthRegionPtr;
@@ -7120,8 +8686,23 @@ void CS(uint3 id : SV_DispatchThreadID) {
 		}
 	}
 
+	// Preserve ordinary copy/submission work in both comparison arms. Clearing
+	// the partner is presentation only, explicitly outside the render interval.
+	if(!isOverlay && oovr_global_configuration.AFWRenderIsolation() && afw_isolation::state.Blank(s_currentEyeIdx)) {
+		const float black[4]={0,0,0,1};
+		context->ClearRenderTargetView(swapchain_rtvs[currentIndex],black);
+	}
+    if(!isOverlay&&FinishedEyeEngineRequested()){
+        OCBridgeResourceSnapshot traceResources;
+        const auto& resources=ReuseOrAcquireBridgeResourceSnapshot(traceResources,true);
+        const D3D11_BOX submittedBox{0,0,0,sourceRegion.right-sourceRegion.left,sourceRegion.bottom-sourceRegion.top,1};
+        TraceSubmittedStage(afw_submitted_color::Stage::XR,device,context,s_currentEyeIdx,
+            imagesHandles[currentIndex].texture,submittedBox,resources,static_cast<DXGI_FORMAT>(createInfo.format));
+    }
 	// Release the swapchain - OpenXR will use the last-released image in a swapchain
 	// No manual Flush() needed — xrReleaseSwapchainImage handles GPU synchronization internally.
+    if(!isOverlay)OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Upload,context,
+        s_pBridge?s_pBridge->afwControlSequence:0,s_currentEyeIdx);
 	XrSwapchainImageReleaseInfo releaseInfo{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
 	OOVR_FAILED_XR_ABORT(xrReleaseSwapchainImage(chain, &releaseInfo));
 }
@@ -7215,7 +8796,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	// space-warp paths.  The ordinary compositor must not pin seven bridge COM
 	// resources twice per frame when all of those features are disabled.
 	bool bridgeResourcesNeeded = oovr_global_configuration.ASWEnabled() ||
-	    oovr_global_configuration.AFWEnabled() ||
+	    oovr_global_configuration.AFWEnabled() || oovr_global_configuration.AFWSourceCanvasTest() || NativeReferenceRequested() || RenderOnlyRequested() ||
 	    g_aswProvider != nullptr ||
 	    (g_spaceWarpProvider && g_spaceWarpProvider->IsReady());
 #ifdef OC_HAS_FSR3
@@ -7469,9 +9050,22 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	}
 
 	// Copy the texture across
+    if(!isOverlay)ObserveRenderOnly(context,static_cast<unsigned>(eye),texture,ptrBounds,layer,bridgeResources,bridgeResourcesReady);
+    if(!isOverlay)ObserveNativeReference(context,static_cast<unsigned>(eye),texture,ptrBounds,layer,bridgeResourcesReady);
+    if(FinishedEyePresentRequested())
+        CaptureSourceCanvas(device,context,static_cast<unsigned>(eye),texture,ptrBounds,layer,bridgeResources,bridgeResourcesReady);
 	Invoke(texture, ptrBounds);
+    if(FinishedEyePresentRequested())RecordFinishedEyePresentation(context,static_cast<unsigned>(eye),bridgeResources);
+    else CaptureSourceCanvas(device,context,static_cast<unsigned>(eye),texture,ptrBounds,layer,bridgeResources,bridgeResourcesReady);
 
 #ifdef OC_HAS_DLSS
+	// A displayed fallback has no matching NGX history update. Reset that eye
+	// when temporal inputs resume, but NOT an AFW omission: its generated input
+	// is evaluated later through this same handle and must retain the history.
+	if (!isOverlay && s_dlssUpscaler && !s_dlssMainOutputFresh[s_currentEyeIdx]
+	    && !AFWOmittedSubmitEye(s_currentEyeIdx)) {
+		s_dlssUpscaler->InvalidateHistory(s_currentEyeIdx);
+	}
 	// The next authoritative render must produce motion relative to the previous
 	// displayed AFW target, not relative to the last time this eye was rasterized.
 	// Advance the normal DLSS camera transform on the omitted submission even
@@ -7602,9 +9196,11 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	// and warping menu content causes visual glitches on save load.
 	if (g_aswProvider && g_aswProvider->IsReady()
 	    && g_aswProvider->IsInjectionWanted() // auto-native: no injection → skip cache copies
+	    && !afw_runtime::nativeBenchmarkOverride.load(std::memory_order_relaxed)
 	    && bridgeResourcesReady && bridgeResources.mvTexture
 	    && !s_pBridge->isMainMenu && !s_pBridge->isLoadingScreen
 	    && ValidateBridgeTexture(bridgeResources.mvTexture, "ASW-MV")) {
+		afw_runtime::Scope timing(afw_runtime::Cache);
 		const bool aswExperimental = oovr_global_configuration.ASWEnabled()
 		    && oovr_global_configuration.aswExperimentalMode;
 
@@ -7717,6 +9313,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			}
 
 			ID3D11Texture2D* aswDepthSrc = nullptr;
+			// Owned until both outputs have been copied into this eye's cache slot.
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> afwFusedDepth, afwFusedHandsMask;
 			ID3D11Texture2D* afwFirstPersonMaskSrc = nullptr;
 			D3D11_BOX depthRegion = {};
 			if (depthTex) {
@@ -7774,12 +9372,46 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 							    static_cast<uintptr_t>(s_pBridge->preFPDepthTexture));
 						}
 
-						// Extract main depth (overwrites s_depthR32F)
-						auto* depthSRV = GetOrCreateDepthSRV(device, depthTex,
+						// Normal AFW consumers (camera field, player visibility, cache)
+						// read only this eye's rectangle. Full-frame diagnostics and
+						// experimental ASW keep the original complete extraction.
+						const bool regionalDepth = oovr_global_configuration.AFWEnabled()
+						    && !(depthDesc.Width & 1u) && mvDescOk
+						    && mvEyeW == depthEyeW && mvDesc.Height == depthDesc.Height
+						    && !aswExperimental && !oovr_global_configuration.ASWCaptureEnabled()
+						    && !g_aswProvider->NativeCaptureArmed() && !s_materialOracleFrame
+						    && !(s_menuBoundaryActive && s_menuBoundaryActive(s_pBridge->afwControlSequence))
+						    && !OCUAFWDepthProvenanceActiveV1(context, s_pBridge->afwControlSequence);
+						afw_runtime::Scope extraction(afw_runtime::DepthExtract);
+						if (regionalDepth && s_nativeHandsVisible
+						    && s_nativeMaterialSequence==s_pBridge->afwControlSequence
+						    && ValidateAFWNativeHistoryDomain(context,s_pBridge->afwControlSequence,bridgeResources)) {
+							static afw_native_hands::ExtractFn extractHandsDepth=nullptr;
+							if(!extractHandsDepth)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+								extractHandsDepth=reinterpret_cast<afw_native_hands::ExtractFn>(GetProcAddress(module,afw_native_hands::ExtractExportName));
+							afw_native_hands::ExtractRequestV1 request;
+							request.sequence=s_pBridge->afwControlSequence;request.eye=eyeIdx;
+							request.mainDepthIdentity=reinterpret_cast<uint64_t>(depthTex);
+							request.mainDepth=depthTex;request.rect=depthRegion;
+							afw_native_hands::ExtractResultV1 result;
+							const auto hr=extractHandsDepth?extractHandsDepth(context,&request,&result):S_FALSE;
+							// Consume/release producer references even on a rejected result.
+							afwFusedDepth.Attach(result.depth);afwFusedHandsMask.Attach(result.mask);
+							if(hr==S_OK && afw_native_hands::Usable(request,result))aswDepthSrc=afwFusedDepth.Get();
+							else {afwFusedDepth.Reset();afwFusedHandsMask.Reset();}
+							static uint32_t fusedLogs[2]{};
+							if(++fusedLogs[eyeIdx]<=2 || fusedLogs[eyeIdx]%600==0)
+								OOVR_LOGF("AFW DepthHands V78 seq=%u eye=%d fused=%d hr=%08X precompiled=1",request.sequence,eyeIdx,aswDepthSrc?1:0,static_cast<unsigned>(hr));
+						}
+						auto* depthSRV = aswDepthSrc ? nullptr : GetOrCreateDepthSRV(device, depthTex,
 						    depthDesc.Format, depthDesc.Width, depthDesc.Height);
-						if (depthSRV && ExtractDepthToR32F(context, depthSRV,
-						        depthDesc.Width, depthDesc.Height)) {
+						if (!aswDepthSrc && depthSRV && ExtractDepthToR32F(context, depthSRV,
+						        depthDesc.Width, depthDesc.Height, regionalDepth ? &depthRegion : nullptr)) {
 							aswDepthSrc = s_depthR32F;
+							static uint32_t depthLogs[2]{};
+							if (++depthLogs[eyeIdx] <= 2 || depthLogs[eyeIdx] % 600 == 0)
+								OOVR_LOGF("AFW DepthExtract V71 eye=%d regional=%d pixels=%llu", eyeIdx, regionalDepth ? 1 : 0,
+								    static_cast<unsigned long long>(regionalDepth ? depthEyeW : depthDesc.Width) * depthDesc.Height);
 						}
 					}
 				}
@@ -7790,6 +9422,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 				g_aswProvider->SetFPDepthTex(s_fpDepthCopy);
 
 			// Compute clipToClipNoLoco for this eye from RSS VP matrices.
+			g_aswProvider->SetCaptureCamera(eyeIdx, nullptr, nullptr, nullptr);
 			// MUST be done BEFORE CacheFrame — CacheFrame(eye=1) advances m_buildSlot,
 			// so SetClipToClipNoLoco after CacheFrame would write to the wrong slot.
 			if ((aswExperimental || oovr_global_configuration.AFWEnabled())
@@ -7803,6 +9436,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 				    + 0x3E0 + eyeIdx * 0x250 + 0x130);
 				float curVP[16];
 				memcpy(curVP, rssVPRM, sizeof(curVP));
+				g_aswProvider->SetCaptureCamera(eyeIdx, curVP,
+				    s_aswHasPrevVP[eyeIdx] ? s_aswPrevVP[eyeIdx] : nullptr, nullptr);
 
 				// RSS is camera-relative, so its VP delta contains stick/head rotation
 				// but not actor translation. Measure the current generation's world-space
@@ -7843,6 +9478,13 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 				}
 
 				if (s_aswHasPrevVP[eyeIdx]) {
+					const float captureOriginDelta[3] = { s_afwLocoDx, s_afwLocoDy, s_afwLocoDz };
+					g_aswProvider->SetCaptureGeometry(eyeIdx,
+					    reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(
+					        static_cast<uintptr_t>(s_pBridge->rssBasePtr)) + 0x3E0 + eyeIdx * 0x250 + 0x30),
+					    reinterpret_cast<const float*>(static_cast<uintptr_t>(s_pBridge->actorPosPtr)),
+					    reinterpret_cast<const float*>(static_cast<uintptr_t>(s_pBridge->cameraPosPtr)),
+					    captureOriginDelta);
 					// No-loco c2c: head rotation + head translation only
 					float c2cNoLoco[16];
 					if (ComputeClipToClip(curVP, s_aswPrevVP[eyeIdx], c2cNoLoco)) {
@@ -7864,19 +9506,32 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 						}
 
 						// AFW needs a camera-first field that is independent of Skyrim's
+						g_aswProvider->SetCaptureCamera(eyeIdx, nullptr, nullptr, afwCameraC2C);
 						// raw geometry MVs. Generate the same RSS/depth current->previous
 						// field used by the DLSS/FSR paths, then copy it into this cache
 						// generation below. During alternating-eye reconstruction the
 						// previous generation predicts the next step of a steady turn.
+						// The omitted eye contributes current native hands/depth, but its
+						// camera-MV texture is never temporal history: next frame uses
+						// this frame's authoritative eye. Keep both camera matrices above.
+						// Explicit native-oracle captures retain the complete input set.
+						const bool omitCameraField = AFWOmittedSubmitEye(eyeIdx)
+						    && !g_aswProvider->NativeCaptureArmed();
 						if (oovr_global_configuration.AFWEnabled() && aswDepthSrc
+						    && !omitCameraField
 						    && EnsureCameraMVResources(device, mvEyeW, mvDesc.Height)) {
 							auto* cmvDepthSRV = GetOrCreateCameraMVDepthSRV(device, aswDepthSrc);
-							if (cmvDepthSRV && GenerateCameraMVs(context, cmvDepthSRV,
+							bool cameraGenerated=false;
+							if(cmvDepthSRV) {
+								afw_runtime::Scope cameraTiming(afw_runtime::CameraMotion);
+								cameraGenerated=GenerateCameraMVs(context, cmvDepthSRV,
 							        mvEyeW, mvDesc.Height, afwCameraC2C,
 							        static_cast<int>(depthRegion.left),
 							        static_cast<int>(depthRegion.top),
 							        0.0f, 0.0f, 0.0f, 0.0f,
-							        nullptr, 0, 0, false, false, eyeIdx)) {
+							        nullptr, 0, 0, false, false, eyeIdx);
+							}
+							if(cameraGenerated) {
 								afwCameraMVTex = s_cameraMVTex;
 								afwCameraMVRegion = {
 									0, 0, 0, mvEyeW, mvDesc.Height, 1
@@ -7998,8 +9653,109 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			g_aswProvider->SetSlotJitter(eyeIdx,
 			    s_fsr3RenderJitterX, s_fsr3RenderJitterY);
 
+			// Capture-only diagnostic: original submitted color + this exact extracted
+			// main depth, paired with SKSE's player draw mask before any warp cache.
+			// No reconstruction input or production bridge field is changed.
+			// The opt-in final-color probe must see the omitted eye too, without
+			// requesting a native world frame. Input rejects unselected sequences.
+			const bool menuBoundaryDiagnostic = s_menuBoundaryActive && s_menuBoundarySubmit
+			    && s_menuBoundaryActive(s_pBridge->afwControlSequence);
+			const bool nativeHandsDiagnostic = s_nativeHandsVisible
+			    && s_nativeMaterialSequence == s_pBridge->afwControlSequence
+			    && s_materialOracleSubmit;
+			if (oovr_global_configuration.AFWEnabled() && aswDepthSrc
+			    && (eyeIdx == static_cast<int>(s_pBridge->afwRenderEye)
+			        || nativeHandsDiagnostic || menuBoundaryDiagnostic
+			        || (s_materialOracleFrame && s_materialOracleSequence==s_pBridge->afwControlSequence))) {
+				static afw_capture::CaptureBodyPairV1 captureBodyPair = nullptr;
+				static uint32_t retry = 0;
+				if (!captureBodyPair && (retry++ % 180u) == 0) {
+					if (auto module = GetModuleHandleW(L"OpenCompositeInput.dll")) {
+						captureBodyPair = reinterpret_cast<afw_capture::CaptureBodyPairV1>(
+						    GetProcAddress(module, afw_capture::ExportName));
+						if (captureBodyPair) OOVR_LOG("AFW BodyPair: connected capture-only SKSE callback v1");
+					}
+				}
+				if (captureBodyPair || nativeHandsDiagnostic || menuBoundaryDiagnostic || (s_materialOracleFrame && s_materialOracleSubmit)) {
+					afw_capture::NativeFrameV1 frame;
+					frame.sequence = s_pBridge->afwControlSequence;
+					frame.eye = static_cast<uint32_t>(eyeIdx);
+					frame.color = static_cast<ID3D11Texture2D*>(texture->handle);
+					frame.depth = aswDepthSrc;
+					frame.mainDepthIdentity = reinterpret_cast<uint64_t>(depthTex);
+					frame.depthRect = depthRegion;
+					frame.colorSpace = static_cast<uint32_t>(texture->eColorSpace);
+					frame.flags = colorFlipV ? afw_capture::ColorFlipV : 0;
+					if (g_fsr3JitterEnabled) {
+						frame.flags |= afw_capture::OCJitterEnabled;
+						frame.jitterX = s_fsr3RenderJitterX;
+						frame.jitterY = s_fsr3RenderJitterY;
+					}
+					if (s_pBridge->rssBasePtr) {
+						memcpy(frame.viewProjection, reinterpret_cast<const uint8_t*>(
+						    static_cast<uintptr_t>(s_pBridge->rssBasePtr)) + 0x3E0 + eyeIdx * 0x250 + 0x130,
+						    sizeof(frame.viewProjection));
+						frame.flags |= afw_capture::ViewProjectionValid;
+					}
+					D3D11_TEXTURE2D_DESC nativeDesc{};
+					if (SafeGetTextureDesc(frame.color, &nativeDesc)
+					    && ResolveSubmittedTextureRegion(nativeDesc, ptrBounds, frame.colorRect)) {
+						if (captureBodyPair && eyeIdx == static_cast<int>(s_pBridge->afwRenderEye)) captureBodyPair(context, &frame);
+						if (nativeHandsDiagnostic || (s_materialOracleFrame && s_materialOracleSequence==frame.sequence && s_materialOracleSubmit))
+							s_materialOracleSubmit(context,&frame);
+						if (menuBoundaryDiagnostic) s_menuBoundarySubmit(context,&frame);
+					}
+				}
+			}
+
+			if (aswDepthSrc && OCUAFWDepthProvenanceActiveV1(context, s_pBridge->afwControlSequence)) {
+				try {
+					std::ostringstream facts;
+					facts.precision(9);
+					facts << "sequence=" << s_pBridge->afwControlSequence << "\nsubmit_eye=" << eyeIdx
+					    << "\nworld_eye=" << s_pBridge->afwRenderEye
+					    << "\nrender_skip=" << s_pBridge->afwRenderSkipEnabled
+					    << "\nnative_hands=" << s_nativeHandsVisible
+					    << "\nmain_depth_identity=" << reinterpret_cast<uint64_t>(depthTex)
+					    << "\ncamera_near_scalar=" << g_fsr3CameraNear << "\ncamera_far_scalar=" << g_fsr3CameraFar
+					    << "\nnot_native_world_goal=1\n";
+					auto values = [&](const char* name, const float* data, unsigned count) {
+						facts << name << "=";
+						if (data) for (unsigned i=0; i<count; ++i) facts << (i ? "," : "") << data[i];
+						else facts << "unavailable";
+						facts << "\n";
+					};
+					if (s_pBridge->rssBasePtr) {
+						const auto* camera = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(s_pBridge->rssBasePtr))
+						    + 0x3E0 + eyeIdx * 0x250;
+						values("rss_view", reinterpret_cast<const float*>(camera+0x30), 16);
+						values("rss_view_projection", reinterpret_cast<const float*>(camera+0x130), 16);
+					}
+					values("actor_position", reinterpret_cast<const float*>(static_cast<uintptr_t>(s_pBridge->actorPosPtr)), 3);
+					values("camera_position", reinterpret_cast<const float*>(static_cast<uintptr_t>(s_pBridge->cameraPosPtr)), 3);
+					s_depthProvenanceCapture.FinalDepth(context, static_cast<unsigned>(eyeIdx), aswDepthSrc, facts.str());
+				} catch (...) { /* Passive diagnostic failure cannot invalidate the real cache. */ }
+			}
+
+			bool uiPairValid=false;
+			if(oovr_global_configuration.AFWEnabled() && s_uiLayers.Current(s_pBridge->afwControlSequence)) {
+				D3D11_TEXTURE2D_DESC submittedDesc{};D3D11_BOX submittedRect{};
+				auto* original=static_cast<ID3D11Texture2D*>(texture->handle);
+				uiPairValid=SafeGetTextureDesc(original,&submittedDesc) && ResolveSubmittedTextureRegion(submittedDesc,ptrBounds,submittedRect)
+				    && s_uiLayers.Submit(context,s_pBridge->afwControlSequence,eyeIdx,reinterpret_cast<uint64_t>(depthTex),original,submittedRect,colorFlipV);
+			}
+			afw_world::Lease worldSnapshot;
+			if(s_uiHistoryMode && uiPairValid){
+				worldSnapshot=s_uiLayers.WorldSnapshot();
+				if(worldSnapshot){
+					colorSrc=worldSnapshot->Color(eyeIdx);
+					colorRegion.right-=colorRegion.left;colorRegion.left=0;
+				}else colorSrc=s_uiLayers.World();
+			}
 			bool aswEyeCached = false;
-			if (!aswDepthSrc) {
+			if (s_uiHistoryMode && !uiPairValid) {
+				g_aswProvider->InvalidateCachedFrame();
+			} else if (!aswDepthSrc) {
 				g_aswProvider->InvalidateCachedFrame();
 				static int s_aswNoDepthLog = 0;
 				if (s_aswNoDepthLog++ < 5)
@@ -8009,6 +9765,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 				if (s_aswBadColorRegionLog++ < 5)
 					OOVR_LOGF("ASW: skipping cache for eye %d because submitted texture bounds are invalid", eyeIdx);
 			} else {
+				afw_runtime::Scope cacheTextures(afw_runtime::CacheTextures);
 				aswEyeCached = g_aswProvider->CacheFrame(eyeIdx, context,
 				    colorSrc, &colorRegion,
 				    colorFlipV,
@@ -8017,36 +9774,49 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 				    afwCameraMVTex ? &afwCameraMVRegion : nullptr,
 				    aswDepthSrc, &depthRegion,
 				    layer.pose, layer.fov,
-				    g_fsr3CameraNear, g_fsr3CameraFar);
+				    g_fsr3CameraNear, g_fsr3CameraFar,worldSnapshot,s_pBridge->afwControlSequence);
 			}
 
 			// Store predicted display time for this cache slot (for MV extrapolation timing).
 			// After CacheFrame eye 1, buildSlot has advanced — use publishedSlot instead.
+			if (s_nativeHandsVisible && !aswEyeCached) InvalidateAFWNativeHistoryFrame();
 			if (aswEyeCached) {
-				// Prefer SkyrimVR's separate first-person depth target for AFW. It is
-				// rasterized every frame and therefore tracks animated fingers, sleeves,
-				// weapons, and transitions without relying on persistent draw IDs. The
-				// bridge mask remains available to experimental ASW only; when this target
-				// is absent AFW leaves the cache flag clear and safely uses its MV fallback.
-				if (oovr_global_configuration.AFWEnabled() && s_fpDepthCopy) {
-					D3D11_TEXTURE2D_DESC fpDepthDesc = {};
-					s_fpDepthCopy->GetDesc(&fpDepthDesc);
-					const uint32_t regionWidth = depthRegion.right - depthRegion.left;
-					const uint32_t regionHeight = depthRegion.bottom - depthRegion.top;
-					if (regionWidth > 0 && regionHeight > 0
-					    && depthRegion.right <= fpDepthDesc.Width
-					    && depthRegion.bottom <= fpDepthDesc.Height
-					    && EnsureFPDepthMaskResources(device, fpDepthDesc.Width,
-					        fpDepthDesc.Height)) {
-						auto* fpDepthSRV = GetOrCreateFPDepthSRV(device);
-						if (fpDepthSRV && ExtractFPDepthMask(context, fpDepthSRV,
-						        fpDepthDesc.Width, fpDepthDesc.Height)) {
-							afwFirstPersonMaskSrc = s_fpDepthMask;
-							static int s_fpDepthMaskLog = 0;
-							if (s_fpDepthMaskLog++ < 8)
-								OOVR_LOGF("AFW: first-person depth mask extracted for eye=%d",
-								    eyeIdx);
+				// Native-eye ownership only. The old pre-FP depth copy classified
+				// almost every world pixel as player coverage; never use it for AFW.
+				if (oovr_global_configuration.AFWEnabled()) {
+					g_aswProvider->CachePreFPDepth(eyeIdx, context, nullptr, nullptr);
+					if (s_afwMaskControlSequence == s_pBridge->afwControlSequence
+					    && (s_afwMaskNativeEyeBits & (1u << eyeIdx))
+					    && !s_afwPlayerScopeOnly) {
+						static afw_player::ResolvePlayerMaskV1 resolvePlayer = nullptr;
+						static uint32_t retryPlayer = 0;
+						if (!resolvePlayer && (retryPlayer++ % 180u) == 0) {
+							if (auto module = GetModuleHandleW(L"OpenCompositeInput.dll"))
+								resolvePlayer = reinterpret_cast<afw_player::ResolvePlayerMaskV1>(
+								    GetProcAddress(module, afw_player::ExportName));
+							if (resolvePlayer) OOVR_LOG("AFW PlayerMask v1: connected semantic lighting coverage + final-depth resolve");
 						}
+						afw_player::RequestV1 request;
+						request.sequence = s_pBridge->afwControlSequence;
+						request.eye = static_cast<uint32_t>(eyeIdx);
+						request.mainDepthIdentity = reinterpret_cast<uint64_t>(depthTex);
+						request.finalDepth = aswDepthSrc;
+						request.rect = depthRegion;
+						afw_player::ResultV1 result;
+						const HRESULT maskHR = resolvePlayer ? resolvePlayer(context, &request, &result) : E_NOINTERFACE;
+						const bool usable = maskHR == S_OK && afw_player::Usable(request, result);
+						if (usable)
+							g_aswProvider->CachePreFPDepth(eyeIdx, context, result.mask, &depthRegion);
+						// The export owns one reference; no producer texture escapes this call.
+						if (result.mask) result.mask->Release();
+						static uint32_t maskLogs = 0;
+						static int previousStatus = -1;
+						const int status = usable ? static_cast<int>(result.status) : -static_cast<int>(result.status)-1;
+						if (maskLogs++ < 12 || (status != previousStatus && maskLogs < 120) || (maskLogs % 600) == 0)
+							OOVR_LOGF("AFW PlayerMask v1: seq=%u eye=%d status=%u usable=%d hr=%08X draws=%u+%u unsupported=%u failures=%u",
+							    request.sequence, eyeIdx, static_cast<unsigned>(result.status), usable, static_cast<unsigned>(maskHR),
+							    result.strictDraws, result.prepassedDraws, result.unsupportedDraws, result.failureFlags);
+						previousStatus = status;
 					}
 				}
 				if (afwFirstPersonMaskSrc) {
@@ -8057,6 +9827,36 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 					static int s_fpMaskLog = 0;
 					if (s_fpMaskLog++ < 8)
 						OOVR_LOGF("AFW: explicit FP mask consumed after eye cache (eye=%d)", eyeIdx);
+				}
+				// Native hands are the FINAL mask producer for this cache slot.
+				// Never let the older geometry-mask route overwrite exact coverage.
+				if(s_nativeHandsVisible && s_nativeMaterialSequence==s_pBridge->afwControlSequence){
+					static afw_native_hands::ResolveFn resolveHands=nullptr;
+					if(!resolveHands)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+						resolveHands=reinterpret_cast<afw_native_hands::ResolveFn>(GetProcAddress(module,afw_native_hands::ExportName));
+					afw_native_hands::RequestV1 request;request.sequence=s_pBridge->afwControlSequence;
+					request.eye=eyeIdx;request.mainDepthIdentity=reinterpret_cast<uint64_t>(depthTex);
+					request.finalDepth=aswDepthSrc;request.rect=depthRegion;
+					afw_native_hands::ResultV1 result;
+					const bool domainOK=ValidateAFWNativeHistoryDomain(context,request.sequence,bridgeResources);
+					HRESULT hr=S_FALSE;
+					if(domainOK && afwFusedDepth.Get()==aswDepthSrc && afwFusedHandsMask){
+						// Publication/resize still occurs in CacheFrame first. Preserve
+						// the final-mask ownership rule while avoiding a second resolve.
+						result.sequence=request.sequence;result.eye=request.eye;result.mainDepthIdentity=request.mainDepthIdentity;
+						result.mask=afwFusedHandsMask.Get();result.mask->AddRef();hr=S_OK;
+					}else if(domainOK && resolveHands)hr=resolveHands(context,&request,&result);
+					const bool ready=hr==S_OK&&afw_native_hands::Usable(request,result)&&
+					    g_aswProvider->CacheNativeHands(eyeIdx,context,result.mask,&depthRegion);
+					if(!ready)InvalidateAFWNativeHistoryFrame();
+					if(result.mask)result.mask->Release();
+					static uint64_t handResolveCount=0;
+					if(++handResolveCount<=16||handResolveCount%600==0)
+						OOVR_LOGF("AFW NativeHands v9: Submit seq=%u eye=%d ready=%d hr=%08X",request.sequence,eyeIdx,ready,static_cast<unsigned>(hr));
+					static uint32_t policyLogs[2]{};
+					if (++policyLogs[eyeIdx]<=4 || policyLogs[eyeIdx]%600==0)
+						OOVR_LOGF("AFW PlayerMask V72 seq=%u eye=%d scopeOnly=%d nativeReady=%d legacyResolveAllowed=%d",
+						    request.sequence,eyeIdx,s_afwPlayerScopeOnly?1:0,ready?1:0,s_afwPlayerScopeOnly?0:1);
 				}
 				// For eye 0: buildSlot hasn't advanced yet. For eye 1: just published.
 				int dtSlot = (eyeIdx == 1)
@@ -8392,6 +10192,27 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 		viewport.extent.width = createInfo.width;
 		viewport.extent.height = createInfo.height;
 	}
+	if(oovr_global_configuration.AFWSourceCanvasTest()){
+		const auto canvas=afw_source_canvas::Snapshot();
+		afw_finished_eye::Canvas crop;afw_finished_eye::Fov display;
+		if(!afw_source_canvas::ResolveSubmittedEye(canvas,static_cast<unsigned>(eye),createInfo.width,createInfo.height,crop,display))
+			OOVR_ABORTF("AFW Canvas V96: invalid submitted grid eye=%u actual=%ux%u recommended=%ux%u projectionReady=%u",
+				static_cast<unsigned>(eye),createInfo.width,createInfo.height,canvas.width,canvas.height,unsigned(canvas.ready));
+		viewport.offset.x=crop.realLeft;
+		viewport.offset.y=ptrBounds&&ptrBounds->vMin>ptrBounds->vMax?crop.height-crop.realTop-crop.realHeight:crop.realTop;
+		viewport.extent.width=crop.realWidth;viewport.extent.height=crop.realHeight;
+		layer.fov={float(atan(display.left)),float(atan(display.right)),float(atan(display.up)),float(atan(display.down))};
+		if(ptrBounds&&ptrBounds->vMin>ptrBounds->vMax)std::swap(layer.fov.angleUp,layer.fov.angleDown);
+		static uint32_t loggedWidth[2]{},loggedHeight[2]{};
+		const auto i=static_cast<unsigned>(eye);
+		if(loggedWidth[i]!=crop.width||loggedHeight[i]!=crop.height){
+			loggedWidth[i]=crop.width;loggedHeight[i]=crop.height;
+			OOVR_LOGF("AFW Canvas V96 R3: submitted eye=%u actual=%ux%u recommended=%ux%u crop=%u,%u,%u,%u projectionUnchanged=1",
+				i,crop.width,crop.height,canvas.width,canvas.height,crop.realLeft,crop.realTop,crop.realWidth,crop.realHeight);
+		}
+	}
+    if(!isOverlay)ObserveRenderOnly(context,static_cast<unsigned>(eye),texture,ptrBounds,layer,bridgeResources,bridgeResourcesReady,true);
+    if(!isOverlay)ObserveNativeReference(context,static_cast<unsigned>(eye),texture,ptrBounds,layer,bridgeResourcesReady,true);
 }
 
 bool DX11Compositor::CheckChainCompatible(D3D11_TEXTURE2D_DESC& inputDesc, vr::EColorSpace colourSpace)

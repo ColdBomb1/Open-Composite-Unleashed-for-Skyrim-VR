@@ -4,6 +4,7 @@
 
 #include <d3d11.h>
 #include <cstdint>
+#include "DlssContracts.h"
 
 // NVIDIA DLSS NGX SDK headers (present only when libs/dlss/ is installed)
 #include <nvsdk_ngx.h>
@@ -31,23 +32,26 @@ public:
 		const D3D11_BOX* colorSourceRegion;  ///< Per-eye sub-region (nullptr = full texture)
 		ID3D11Texture2D* motionVectors;      ///< MV texture (R16G16_FLOAT, may be stereo-combined)
 		const D3D11_BOX* mvSourceRegion;     ///< Per-eye sub-region (nullptr = full texture)
-		ID3D11Texture2D* depth;              ///< Depth texture (R32_FLOAT), may be nullptr
+		ID3D11Texture2D* depth;              ///< Required hardware depth, normally R32_FLOAT
 		const D3D11_BOX* depthSourceRegion;  ///< Per-eye sub-region (nullptr = full texture)
 		float jitterX, jitterY;              ///< Sub-pixel jitter applied to camera this frame
 		float deltaTimeMs;                   ///< Frame time in milliseconds
 		uint32_t renderWidth, renderHeight;  ///< Input (game) resolution per eye
 		uint32_t outputWidth, outputHeight;  ///< Target output (display) resolution per eye
-		float cameraNear, cameraFar;         ///< Camera planes
-		float sharpness;                     ///< Post-upscale sharpness (0.0-1.0)
+		float cameraNear, cameraFar;         ///< Diagnostic provenance; NGX SR does not consume these
+		float sharpness;                     ///< Legacy NGX sharpness; modern SR runtimes may ignore it
 		bool reset;                          ///< True on camera teleport / scene change
 		float mvScaleX, mvScaleY;            ///< UV-to-pixel conversion (renderW/H for UV-space MVs, 1.0 for pixel-space)
 		ID3D11Texture2D* biasMask;           ///< Bias current color mask (R8_UNORM, render-res). Higher = prefer current frame over history.
 		const D3D11_BOX* biasMaskSourceRegion; ///< Per-eye sub-region (nullptr = full texture)
 		int debugMode;                       ///< 0=off, 2=bypass (raw game image)
+		bool captureTemporalAFW = false;     ///< Diagnostic provenance; does not alter evaluation
+		bool depthInverted = false;          ///< Skyrim's captured hardware depth is standard Z
+		bool motionVectorsJittered = false;  ///< Camera motion excludes projection jitter
 	};
 
 	/// Override the DLSS quality preset for this upscaler instance.
-	/// -1 = use global config (default), 0-4 = force specific preset.
+	/// -1 = use global config (default), 0-5 = force specific preset.
 	void SetPresetOverride(int preset) { m_presetOverride = preset; }
 
 	/// Dispatch DLSS for one eye (0=left, 1=right). Synchronous — no 1-frame delay.
@@ -63,6 +67,8 @@ public:
 
 	/// Get the DX11 texture containing the upscaled warp output for the given eye.
 	ID3D11Texture2D* GetWarpOutputDX11(int eyeIdx) const;
+	/// Mark a missing normal/AFW evaluation; do not invalidate the other eye.
+	void InvalidateHistory(int eyeIdx);
 
 	// Jitter utilities — same Halton[2,3] sequence as FSR3.
 	static void GetJitterOffset(float* outX, float* outY, int frameIndex, int phaseCount);
@@ -70,8 +76,8 @@ public:
 
 private:
 	bool EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
-	    uint32_t renderW, uint32_t renderH, uint32_t outputW, uint32_t outputH);
-	void DestroyFeature(int eyeIdx, ID3D11DeviceContext* ctx);
+	    const DispatchParams& params);
+	void DestroyFeature(int eyeIdx);
 	bool EnsureOutputTexture(int eyeIdx, uint32_t outputW, uint32_t outputH);
 	void DestroyOutputTexture(int eyeIdx);
 	bool EnsureStagingTextures(uint32_t renderW, uint32_t renderH,
@@ -80,13 +86,20 @@ private:
 
 	int m_presetOverride = -1; // -1 = use global config
 	bool m_ready = false;
+	bool m_ngxInitialized = false;
 	ID3D11Device* m_device = nullptr;   // NOT owned
 
-	// NGX handles and shared parameter block
+	// NGX handles with private parameter maps: creation hints and mutable eval
+	// state must not leak between views or survive a model/default transition.
 	// [0-1] = game eyes (temporal accumulation), [2-3] = warp eyes (separate ASW history)
 	static constexpr int kHandleCount = 4;
 	NVSDK_NGX_Handle*    m_handle[kHandleCount]  = {};
-	NVSDK_NGX_Parameter* m_params     = nullptr;
+	NVSDK_NGX_Parameter* m_params     = nullptr; // capabilities only
+	NVSDK_NGX_Parameter* m_featureParams[kHandleCount] = {};
+	dlss_contract::FeatureKey m_featureKey[kHandleCount] = {};
+	dlss_contract::History m_history[kHandleCount] = {};
+	uint32_t m_captureFeatureFlags[kHandleCount] = {};
+	int m_capturePreset[kHandleCount] = {}, m_captureModel[kHandleCount] = {};
 
 	// Per-eye output texture (display resolution, UA-bindable for DLSS write)
 	// [0-1] = game output, [2-3] = warp output
@@ -96,6 +109,7 @@ private:
 	ID3D11Texture2D* m_stagingColor = nullptr;
 	ID3D11Texture2D* m_stagingMV    = nullptr;
 	ID3D11Texture2D* m_stagingDepth = nullptr;
+	ID3D11Texture2D* m_depthCopy = nullptr; // full-size R32 copy before cropping depth-stencil input
 	ID3D11Texture2D* m_stagingBias  = nullptr;
 	uint32_t m_stagingW = 0, m_stagingH = 0;
 	uint32_t m_stagingBiasW = 0, m_stagingBiasH = 0;
@@ -110,11 +124,7 @@ private:
 	// NGX feature creation can fail for unsupported preset/resolution tuples.
 	// Cache failed tuples so we fall back instead of retrying expensive creation every frame.
 	bool m_createFailed[kHandleCount] = {};
-	uint32_t m_failedRenderW[kHandleCount] = {}, m_failedRenderH[kHandleCount] = {};
-	uint32_t m_failedOutputW[kHandleCount] = {}, m_failedOutputH[kHandleCount] = {};
-	int m_failedPreset[kHandleCount] = {};
-	int m_failedRenderPreset[kHandleCount] = {};
-	int m_failedModeOverride[kHandleCount] = {};
+	dlss_contract::FeatureKey m_failedKey[kHandleCount] = {};
 };
 
 #endif // OC_HAS_DLSS

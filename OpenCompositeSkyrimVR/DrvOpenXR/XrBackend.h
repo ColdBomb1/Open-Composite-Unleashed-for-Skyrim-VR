@@ -13,6 +13,10 @@
 
 #include <chrono>
 #include <memory>
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+#include "../OpenOVR/Compositor/AFWTrialGpuTimer.h"
+#include "AFWMenuGate.h"
+#endif
 
 class XrBackend : public IBackend {
 public:
@@ -162,6 +166,7 @@ private:
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
 	// GPU timing measurement via D3D11 timestamp queries
 	bool gpuTimingInitialized = false;
+	afw_scene_depth::TrialGpuTimer afwTrialGpuTimer;
 	ID3D11Device* gpuTimingDevice = nullptr;
 	ID3D11DeviceContext* gpuTimingContext = nullptr;
 	ID3D11Query* gpuTimestampDisjoint = nullptr;
@@ -169,6 +174,7 @@ private:
 	ID3D11Query* gpuTimestampEnd = nullptr;
 	bool gpuTimingInFlight = false;
 	float measuredGpuTimeMs = 0.0f;
+	uint64_t gpuTimingBeginTickMs = 0; // origin for optional AFW depth trial measurements
 	void InitGpuTiming(ID3D11Device* device);
 	void ReadGpuTimingResults();
 	void CleanupGpuTiming();
@@ -177,6 +183,7 @@ private:
 	// before game rendering and advances only after a successful reconstruction.
 	int afwSourceEye = 0;
 	int afwNativeRecoveryFrames = 2;
+	afw_menu::Gate afwMenuGate;
 
 	// ASW split-frame reorder state:
 	// WaitForTrackingData claims/begins the warp slot, the first eye submit ends it

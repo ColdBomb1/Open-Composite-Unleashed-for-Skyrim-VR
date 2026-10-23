@@ -65,6 +65,11 @@ namespace RE { class GASGlobalContext; } // Forward decl needed by GFxMovieRoot.
 #include <RE/U/UIMessageQueue.h>    // console show/hide via UI queue
 #include <RE/U/UserEvents.h>        // Native PrevPage / NextPage actions
 #include <SKSE/SKSE.h>
+#include "AFWFinalColorHooks.h"
+#include "AFWSubmitSlotHook.h"
+#include "AFWTechniqueProbe.h"
+#include "AFWFogTechniqueLease.h"
+#include "../../../OpenCompositeSkyrimVR/OpenOVR/Compositor/AFWNativeImageSpace.h"
 #include <algorithm> // laser cursor pump: std::clamp
 #include <array>
 #include <chrono> // gesture concentration-spell burst pacing
@@ -88,9 +93,220 @@ namespace RE { class GASGlobalContext; } // Forward decl needed by GFxMovieRoot.
 #include <Windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include "AFWBodyProbe.h"
+#include "AFWNativePlayerProbe.h"
+#include "AFWNativeSceneDepthClient.h"
+#include "../../../OpenCompositeSkyrimVR/OpenOVR/Compositor/AFWDepthProvenanceContract.h"
+#include "AFWDepthClearObserver.h"
+#include "AFWMaterialBoundaryProbe.h"
+#include "AFWMaterialOracle.h"
+#include "AFWMenuBoundaryCapture.h"
+#include "AFWHandGeometryCapture.h"
+#include "AFWFinishedEyeGeometry.h"
+#include "../../../OpenCompositeSkyrimVR/OpenOVR/Compositor/AFWUILayerContract.h"
+#include "AFWComputeReadObserver.h"
+#include "AFWDepthTrial.h"
+#include "AFWFinishedEyeScene.h"
+#include "AFWEngineEye.h"
+#include "AFWDirectStereoRuntime.h"
+#include "AFWNativeMaterialTrial.h"
+#include "AFWLateColorCapture.h"
+#include "AFWColorClearObserver.h"
 #include <atomic>
 #pragma comment(lib, "d3dcompiler.lib")
 #include <MinHook.h>
+
+namespace afw_probe { inline afw_fog::TechniqueLease fogTechnique; }
+static std::atomic<bool> g_afwJournalOnly=false;
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWJournalOnlyV1()
+{ return g_afwJournalOnly.load(std::memory_order_acquire); }
+
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWMenuBoundaryActiveV1(uint32_t sequence)
+{ return afw_probe::menuBoundaryCapture.Selected(sequence); }
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWMenuBoundarySubmitV1(
+    ID3D11DeviceContext* context,const afw_capture::NativeFrameV1* frame)
+{ return frame ? afw_probe::menuBoundaryCapture.Submit(context,*frame) : E_INVALIDARG; }
+extern "C" __declspec(dllexport) void __cdecl OCUAFWMenuWarpOutputV1(
+    ID3D11DeviceContext* c,uint32_t sequence,ID3D11Texture2D* left,ID3D11Texture2D* right)
+{ afw_probe::menuBoundaryCapture.WarpOutput(c,sequence,left,right); }
+
+static void PauseNativeObserversIfIdle()
+{
+    if (afw_probe::nativeMaterialTrial.Live() || afw_probe::materialOracle.Armed()) return;
+    // Control still runs when gameplay/eligibility disappears. SetupGeometry
+    // might not, so revoke all callbacks here rather than await another draw.
+    afw_probe::TechniqueProbe::Pause();
+    afw_probe::fogTechnique.Reset();
+    afw_probe::FinalColorHooks::Pause();
+    afw_probe::ComputeReadObserver::Pause();
+}
+
+// Optional capture-only ABI, called synchronously by OC before its native eye
+// cache. A different/missing plugin export leaves ordinary rendering unchanged.
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWCaptureBodyPairV1(
+    ID3D11DeviceContext* context, const afw_capture::NativeFrameV1* frame)
+{
+    if (!frame || frame->version != 1 || frame->byteSize != sizeof(*frame)) return E_INVALIDARG;
+    try {
+        afw_probe::nativePlayerProbe.Submit(context, *frame);
+        return afw_probe::body.CaptureNative(context, *frame);
+    }
+    catch (...) { return E_FAIL; } // Never propagate C++ exceptions through the DLL boundary.
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWResolvePlayerMaskV1(
+    ID3D11DeviceContext* context, const afw_player::RequestV1* request, afw_player::ResultV1* result)
+{
+    if (!request || !result || result->byteSize != sizeof(*result) || result->version != 1)
+        return E_INVALIDARG;
+    try { return afw_probe::body.Resolve(context, *request, *result); }
+    catch (...) { return E_FAIL; }
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWPlayerFrameControlV1(
+    const afw_player::FrameControlV1* control)
+{
+    return control ? afw_probe::body.FrameControl(*control) : E_INVALIDARG;
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWSourceInputsSubmitV1(
+    const afw_source_inputs::SubmitV1* submit)
+{
+    if(!submit||!afw_source_inputs::Valid(*submit))return E_INVALIDARG;
+    try {
+        auto& capture=afw_probe::menuBoundaryCapture;
+        wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);
+        capture.TryRequest(std::filesystem::path(exe).parent_path());
+        const auto hr=capture.rendererWitness.Observe(*submit);
+        static HRESULT previous=E_PENDING;static DWORD previousThread=0;
+        if(hr!=previous || previousThread!=GetCurrentThreadId()){previous=hr;previousThread=GetCurrentThreadId();SKSE::log::info("AFW Inputs V98 R3: native Submit witness result={:#x} seq={} thread={} context={:#x} capture={} (next-frame grant; no runtime activation)",
+            uint32_t(hr),submit->sequence,GetCurrentThreadId(),reinterpret_cast<uintptr_t>(submit->context),capture.Requested());}
+        return hr;
+    }catch(...){return E_FAIL;}
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWHandGeometryCaptureV1(
+    const afw_hand_geometry::ControlV1* control)
+{
+    return control ? afw_probe::handGeometryCapture.Control(*control) : E_INVALIDARG;
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWFinishedEyeGeometryV1(
+    const afw_finished_geometry::RequestV1* request,afw_finished_geometry::ResultV1* result)
+{
+    return request&&result ? afw_probe::finishedEyeGeometry.Control(*request,*result) : E_INVALIDARG;
+}
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWFinishedEyePipelineV1(
+    const afw_finished_geometry::RequestV1* request,afw_finished_pipeline::ReceiptV1* result)
+{
+    return request&&result ? afw_engine::Controller::FinishedReceipt(*request,*result) : E_INVALIDARG;
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWFinishedEyePipelineV2(
+    const afw_finished_geometry::RequestV1* request,afw_finished_pipeline::ReceiptV2* result)
+{
+    return request&&result ? afw_engine::Controller::FinishedDepthReceipt(*request,*result) : E_INVALIDARG;
+}
+
+extern "C" __declspec(dllexport) void __cdecl OCUAFWPostAuditEndV1(){afw_engine::Controller::EndPostAudit();}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWPlayerMaskPolicyV1(
+    const afw_player::MaskPolicyV1* policy)
+{
+    return policy ? afw_probe::body.MaskPolicy(*policy) : E_INVALIDARG;
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWMaterialOracleControlV1(
+    const afw_material::ControlV1* control)
+{
+    if (!control) return E_INVALIDARG;
+    try {
+        afw_probe::fogTechnique.CloseWindow(); // Never carry a technique into the next control frame.
+        const auto old=afw_probe::nativeMaterialTrial.timing.phase;
+        const auto hr=afw_probe::nativeMaterialTrial.Control(*control,afw_probe::materialOracle);
+        PauseNativeObserversIfIdle();
+        if (afw_probe::nativeMaterialTrial.DiagnosticRequested() && old!=afw_probe::nativeMaterialTrial.timing.phase)
+            SKSE::log::info("AFW NativeMaterial phase={} retained={} path={}",
+                afw_probe::DepthTrial::Name(afw_probe::nativeMaterialTrial.timing.phase),
+                afw_probe::nativeMaterialTrial.Retain(),afw_probe::materialOracle.Directory().string());
+        if (hr==afw_material::NativeMaterialCapture)
+            SKSE::log::info("AFW NativeMaterial candidate capture seq={} sourceEye={} playerDraws={} (NOT full native frame)",
+                control->sequence,control->sourceEye,afw_probe::nativeMaterialTrial.issued);
+        if (hr==S_OK) SKSE::log::info("AFW MaterialOracle native stereo frame seq={} sourceEye={} path={}",
+            control->sequence,control->sourceEye,afw_probe::materialOracle.Directory().string());
+        return hr;
+    } catch (...) { afw_probe::materialOracle.Stop("control_export_exception"); return E_FAIL; }
+}
+
+template<class Control> static HRESULT NativeRuntimeControlExport(const Control* control)
+{
+    auto& runtime=afw_probe::nativeMaterialTrial;
+    try {
+        afw_probe::fogTechnique.CloseWindow();
+        if (!control) {runtime.Abort("runtime_null_control");PauseNativeObserversIfIdle();return E_INVALIDARG;}
+        const auto hr=runtime.RuntimeControl(*control);
+        PauseNativeObserversIfIdle();
+        static auto reported=afw_probe::NativeRuntimeLifecycle::State::Disabled;
+        static uint32_t reportedEvidence=0;
+        static bool reportedDiagnosticOwns=false;
+        const bool phaseChanged=reported!=runtime.RuntimePhase();
+        const bool ownershipChanged=reportedDiagnosticOwns!=runtime.DiagnosticRequested();
+        if(phaseChanged)reportedEvidence=0;
+        const auto evidence=runtime.RuntimeCompletedEvidence();
+        const bool newEvidence=runtime.ReadinessMode() && !runtime.Visible() && (evidence&~reportedEvidence);
+        if (phaseChanged || newEvidence || ownershipChanged) {
+            reported=runtime.RuntimePhase();
+            reportedDiagnosticOwns=runtime.DiagnosticRequested();
+            reportedEvidence|=evidence;
+            SKSE::log::info("AFW NativeRuntime v35: state={} retained={} seq={} diagnosticOwns={} reason={} readiness={} evidence={:#x} (renderer=1 pipeline=2 depth=4 finalCopy=8; no capture or benchmark)",
+                runtime.RuntimeStateName(),runtime.Visible(),control->sequence,
+                runtime.DiagnosticRequested(),runtime.RuntimeFaultReason(),runtime.ReadinessMode(),evidence);
+        }
+        return hr;
+    } catch (...) {
+        runtime.Abort("runtime_export_exception");PauseNativeObserversIfIdle();return E_FAIL;
+    }
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeRuntimeControlV1(
+    const afw_native_runtime::ControlV1* control)
+{
+    return NativeRuntimeControlExport(control);
+}
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeRuntimeControlV2(
+    const afw_native_runtime::ControlV2* control)
+{
+    return NativeRuntimeControlExport(control);
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWMaterialOracleSubmitV1(
+    ID3D11DeviceContext* context,const afw_capture::NativeFrameV1* frame)
+{
+    afw_probe::fogTechnique.CloseWindow(context);
+    try {
+        if(frame && afw_probe::nativeMaterialTrial.DiagnosticRequested() && afw_probe::materialOracle.Selected())
+            afw_probe::materialOracle.CandidateMetadata(afw_probe::nativeMaterialTrial.CaptureStatus(frame->eye));
+        return frame ? afw_probe::materialOracle.Submit(context,*frame) : E_INVALIDARG;
+    } catch(...) {afw_probe::materialOracle.Stop("candidate_metadata_exception");return E_FAIL;}
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeHandsAtSubmitV1(
+    ID3D11DeviceContext* context,const afw_native_hands::RequestV1* request,afw_native_hands::ResultV1* result)
+{
+    afw_probe::fogTechnique.CloseWindow(context);
+    if(!request||!result||result->byteSize!=sizeof(*result)||result->version!=1)return E_INVALIDARG;
+    try {return afw_probe::nativeMaterialTrial.ResolveHands(context,*request,*result);}
+    catch(...){*result=afw_native_hands::ResultV1{};return E_FAIL;}
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeHandsExtractDepthV1(
+    ID3D11DeviceContext* context,const afw_native_hands::ExtractRequestV1* request,afw_native_hands::ExtractResultV1* result)
+{
+    afw_probe::fogTechnique.CloseWindow(context);
+    if(!request||!result||result->byteSize!=sizeof(*result)||result->version!=1)return E_INVALIDARG;
+    try {return afw_probe::nativeMaterialTrial.ExtractHandsDepth(context,*request,*result);}
+    catch(...){*result=afw_native_hands::ExtractResultV1{};return E_FAIL;}
+}
 
 // =========================================================================
 // Shared memory struct — read by Open Composite for laser plane positioning
@@ -347,6 +563,15 @@ namespace
 	// =========================================================================
 	HANDLE                g_hBridgeMapFile = nullptr;
 	OCRenderTargetBridge* g_pBridge = nullptr;
+	static bool AFWMenuBlocksWorld()
+	{
+		if(!g_pBridge || !g_pBridge->isMenuOpen)return !g_pBridge;
+		if(!OCUAFWJournalOnlyV1())return true;
+		static afw_ui::PermissionFn permission=nullptr;
+		if(!permission)if(auto module=GetModuleHandleW(L"openvr_api.dll"))
+			permission=reinterpret_cast<afw_ui::PermissionFn>(GetProcAddress(module,afw_ui::PermissionExport));
+		return !permission || !permission(g_pBridge->afwControlSequence);
+	}
 
 	template <class T>
 	T* RetainBridgeResource(T* a_resource)
@@ -1235,6 +1460,10 @@ namespace
 				}
 			}
 
+			g_afwJournalOnly.store(g_activeTrackedMenus.size()==1 &&
+			    g_activeTrackedMenus.contains("Journal Menu") && !g_statsMenuOpen && !g_consoleOpen &&
+			    g_pBridge && !g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen, std::memory_order_release);
+
 			// Set OC_MENU_ACTIVE for ALL menus (for WASD blocking in OpenComposite)
 			// IsShowingMenus() returns false in SkyrimVR — use tracked menus + GameIsPaused instead
 			auto ui = RE::UI::GetSingleton();
@@ -1250,6 +1479,9 @@ namespace
 				// corrections to prevent UI duplication on warp frames.
 				if (g_pBridge)
 					g_pBridge->isMenuOpen = anyMenuVisible ? 1 : 0;
+				if(g_pBridge)
+					afw_native_execution::PublishMenus(
+						g_pBridge->isMainMenu!=0,g_pBridge->isLoadingScreen!=0,anyMenuVisible);
 			}
 
 			return RE::BSEventNotifyControl::kContinue;
@@ -6748,6 +6980,7 @@ namespace
 	static int g_clearStencilCount = 0;
 	static int g_clearMainDSCount = 0;
 	static int g_clearRTVCallCount = 0;
+	static void UpdateNativeDepthTrial(ID3D11DeviceContext* ctx);
 
 	// Diagnostic: hook ClearRenderTargetView to confirm vtable hooks work at all
 	using ClearRTV_t = void(__stdcall*)(ID3D11DeviceContext*, ID3D11RenderTargetView*, const FLOAT[4]);
@@ -6817,6 +7050,8 @@ namespace
 		}
 
 		g_originalClearDSV(ctx, dsv, clearFlags, depth, stencil);
+		// The opt-in native-depth trial uses its own function-body observer;
+		// this legacy vtable-slot stencil hook is not proof of clear coverage.
 	}
 
 	void CreateStencilStagingTexture()
@@ -7274,7 +7509,7 @@ namespace
 			g_setupGeomCtx->VSSetShader(s.vs, nullptr, 0);
 			g_setupGeomCtx->IASetPrimitiveTopology(s.topology);
 			g_setupGeomCtx->VSSetConstantBuffers(0, 4, s.vsCBs);
-			g_origDI(g_setupGeomCtx, s.indexCount, 0, 0);
+			afw_draw_detail::Issue<0>(g_origDI,g_setupGeomCtx, s.indexCount, 0, 0);
 			g_totalRedraws++;
 		}
 
@@ -7344,6 +7579,757 @@ uint main() : SV_Target { return 255; }
 	static std::atomic<uint64_t> g_topoAFWMainDII2{ 0 };
 
 	static bool IsAFWMainDepthTargetBound(ID3D11DeviceContext* ctx);
+	static void ObserveNativeDepthClear(ID3D11DeviceContext* ctx,ID3D11DepthStencilView* dsv,
+	    UINT flags,FLOAT value,UINT8)
+	{
+		if (!g_pBridge) return;
+		if (!afw_probe::nativeMaterialTrial.Live() && (afw_probe::materialBoundaryProbe.Directory().empty() ||
+		    afw_probe::depthTrial.phase==afw_probe::DepthTrial::Finished ||
+		    afw_probe::depthTrial.phase==afw_probe::DepthTrial::Aborted)) return;
+		auto& depth=afw_probe::nativeSceneDepth;
+		depth.ObserveClear(ctx,dsv,g_pBridge->afwControlSequence,
+		    g_afwMainDepthIdentity.load(std::memory_order_acquire),flags,value);
+		if (depth.matchedDepthClears && depth.matchedDepthClears<=3 && (flags&D3D11_CLEAR_DEPTH))
+			SKSE::log::info("AFW NativeSceneDepth clear observed: sequence={} matches={} entries={}",
+			    depth.clearSequence,depth.matchedDepthClears,afw_probe::DepthClearObserver<>::Count());
+	}
+	static void AttachNativeDepthClearObserver(ID3D11DeviceContext* ctx)
+	{
+		if (!afw_probe::nativeSceneDepth.enabled) return;
+		if (!afw_probe::nativeMaterialTrial.Live() && (afw_probe::materialBoundaryProbe.Directory().empty() ||
+		    afw_probe::depthTrial.phase==afw_probe::DepthTrial::Finished ||
+		    afw_probe::depthTrial.phase==afw_probe::DepthTrial::Aborted)) return;
+		if (!afw_probe::DepthClearObserver<>::Attach(ctx,ObserveNativeDepthClear)) {
+			if (!afw_probe::nativeSceneDepth.observerFailed)
+				SKSE::log::warn("AFW NativeSceneDepth: clear entry observation failed; retention disabled");
+			afw_probe::nativeSceneDepth.observerFailed=true;
+		}
+	}
+
+	static void BeforeNativeMaterialDispatch(ID3D11DeviceContext* c,const afw_probe::ObservedDispatch& d)
+	{
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing)
+			afw_probe::fogTechnique.Invalidate(c);
+		if (!afw_probe::nativePlayerReplayDepth) {
+			if (afw_probe::materialOracle.Armed()) afw_probe::materialOracle.BeforeDispatch(c,d.x,d.y,d.z);
+			afw_probe::nativeMaterialTrial.BeforeDispatch(c,d.x,d.y,d.z);
+		}
+	}
+	static void AfterNativeMaterialDispatch(ID3D11DeviceContext* c,const afw_probe::ObservedDispatch&)
+	{
+		if (!afw_probe::nativePlayerReplayDepth && afw_probe::materialOracle.Armed()) afw_probe::materialOracle.AfterDispatch(c);
+	}
+	static bool NativeFogCandidateFrame(ID3D11DeviceContext* ctx)
+	{
+		return afw_probe::nativeMaterialTrial.Visible() && g_pBridge && ctx && ctx==g_setupGeomCtx &&
+		    g_pBridge->status==1 && g_pBridge->afwRenderSkipEnabled && !g_pBridge->isMainMenu &&
+		    !g_pBridge->isLoadingScreen && !AFWMenuBlocksWorld() &&
+		    !afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing &&
+		    afw_probe::ComputeReadObserver::ActiveFor(ctx,BeforeNativeMaterialDispatch,AfterNativeMaterialDispatch);
+	}
+
+	static uint64_t BeginNativeFogTechnique(ID3D11DeviceContext* ctx)
+	{
+		if (!NativeFogCandidateFrame(ctx)) { afw_probe::fogTechnique.CloseWindow(ctx); return 0; }
+		return afw_probe::fogTechnique.Begin(ctx);
+	}
+	static void CompleteNativeFogTechnique(ID3D11DeviceContext* ctx,uint64_t token,RE::BSShader* shader,
+	    uint32_t vd,uint32_t pd,bool skip,bool result)
+	{
+		if (!NativeFogCandidateFrame(ctx)) { afw_probe::fogTechnique.CloseWindow(ctx); return; }
+		// This is the live typed object just used by the original BeginTechnique,
+		// not a guessed memory address. No names, RPM or stack reads in this path.
+		const auto vtable=shader && result && !skip && !vd && !pd ?
+		    *reinterpret_cast<const uintptr_t*>(shader) : uintptr_t(0);
+		// Always complete even a failed/non-Fog outer call: a nested Begin must
+		// not leave its permission alive after the older outer operation returns.
+		afw_probe::fogTechnique.Complete(ctx,token,reinterpret_cast<uintptr_t>(shader),vtable,vd,pd,skip,result);
+	}
+	static void InvalidateNativeFogTechnique(ID3D11DeviceContext* ctx)
+	{
+		afw_probe::fogTechnique.CloseWindow(ctx);
+	}
+
+	static bool TryNativeSceneDepthDraw(ID3D11DeviceContext*,const afw_probe::ObservedDraw&);
+	static void ObserveBodyDraw(ID3D11DeviceContext*,const afw_probe::ObservedDraw&);
+	static std::atomic<DWORD> g_menuObserverThread=0;
+	static void RecordMenuBoundaryTargets()
+	{
+		auto& capture=afw_probe::menuBoundaryCapture;
+		if(capture.Selected())if(auto* renderer=RE::BSGraphics::Renderer::GetSingleton()) {
+			auto& targets=renderer->GetRuntimeData().renderTargets;
+			const auto named=[&](const char* name,unsigned slot) {auto& t=targets[slot];capture.NamedTarget(name,t.texture,t.SRV);};
+			named("MAIN",RE::RENDER_TARGET::kMAIN);
+			named("MAIN_ONLY_ALPHA",RE::RENDER_TARGET::kMAIN_ONLY_ALPHA);
+			named("TEMPORAL_UI_1",RE::RENDER_TARGET::kTEMPORAL_AA_UI_ACCUMULATION_1);
+			named("TEMPORAL_UI_2",RE::RENDER_TARGET::kTEMPORAL_AA_UI_ACCUMULATION_2);
+			named("PROJECTEDMENU",RE::RENDER_TARGET::kPROJECTEDMENU);
+			named("HUDMENU",RE::RENDER_TARGET::kHUDMENU);
+			named("FADERUI",RE::RENDER_TARGET::kFADERUI);
+			for(unsigned i=0;i<7;++i) {const auto name="WORLDUI"+std::to_string(i);named(name.c_str(),RE::RENDER_TARGET::kWORLDUI0+i);}
+			capture.NamedTargetsComplete();
+		}
+	}
+	static void TickMenuBoundaryCapture(ID3D11DeviceContext* ctx)
+	{
+		if(g_menuObserverThread.load(std::memory_order_acquire)!=GetCurrentThreadId())return;
+		auto& capture=afw_probe::menuBoundaryCapture;
+		if(!capture.Requested()) {afw_probe::ComputeReadObserver::PauseObserver();return;}
+		if(!g_pBridge || ctx!=g_setupGeomCtx)return;
+		const auto resources=AcquirePublishedBridgeResources();
+		if(capture.rendererWitness.Observed() && !capture.rendererWitness.Matches(ctx,g_pBridge->afwControlSequence,
+		    reinterpret_cast<uint64_t>(resources.depthTexture)))return;
+		capture.BeginFrame(ctx,g_pBridge->afwControlSequence,g_pBridge->afwRenderEye,resources.depthTexture,
+		    g_pBridge->status==1 && !g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen,
+		    g_pBridge->isMenuOpen!=0,g_pBridge->afwRenderSkipEnabled!=0,g_pBridge->afwStereoDrawsReduced);
+		RecordMenuBoundaryTargets();
+		static unsigned completed=0;static bool failure=false;
+		if(capture.Completed()!=completed) {completed=capture.Completed();SKSE::log::info("AFW MenuBoundary: saved {}/2 path={}",completed,capture.Directory().string());}
+		if(!failure && !capture.Failure().empty()) {failure=true;SKSE::log::warn("AFW MenuBoundary: stopped {}",capture.Failure());}
+		if(!capture.Requested()) {afw_probe::ComputeReadObserver::PauseObserver();}
+	}
+	static void UpdateMenuBoundaryHooks(ID3D11DeviceContext* ctx)
+	{
+		// Do not let passive discovery win MinHook ownership before the six
+		// existing game-draw trampolines are installed. Loading SetupGeometry can
+		// run on a worker; use the established native technique owner after warmup.
+		auto& capture=afw_probe::menuBoundaryCapture;
+		const bool captureDomain=capture.rendererWitness.Observed();
+		if(captureDomain || !g_menuObserverThread.load(std::memory_order_acquire)) {
+			const auto native=afw_probe::TechniqueProbe::Status();
+			const bool nativeCapture=g_pBridge && capture.rendererWitness.Matches(
+			    ctx,g_pBridge->afwControlSequence,g_afwMainDepthIdentity.load(std::memory_order_acquire));
+			if(captureDomain && !nativeCapture)return;
+			const bool gameplay=g_pBridge && g_pBridge->status==1 && !g_pBridge->isMainMenu &&
+			    !g_pBridge->isLoadingScreen && !g_pBridge->isMenuOpen;
+			if(!afw_probe::MenuBoundaryCapture::CanAttach(g_drawHooksInstalled,
+			    {reinterpret_cast<uintptr_t>(g_origDI),reinterpret_cast<uintptr_t>(g_origDraw),
+			     reinterpret_cast<uintptr_t>(g_origDII),reinterpret_cast<uintptr_t>(g_origDrawInstanced),
+			     reinterpret_cast<uintptr_t>(g_origDIIIndirect),reinterpret_cast<uintptr_t>(g_origDrawIndirect)},
+			    nativeCapture?GetCurrentThreadId():native.ownerThread,GetCurrentThreadId(),nativeCapture || (native.installed && !native.failed &&
+			    afw_probe::nativeMaterialTrial.TechniqueHooksReady(gameplay)),
+			    ctx && ctx==g_setupGeomCtx && (nativeCapture || native.retainedContext==reinterpret_cast<uintptr_t>(ctx))))return;
+			if(nativeCapture && !capture.AdoptRenderer(ctx,g_pBridge->afwControlSequence,g_afwMainDepthIdentity.load(std::memory_order_acquire)))return;
+			const auto oldOwner=g_menuObserverThread.exchange(GetCurrentThreadId(),std::memory_order_acq_rel);
+			if(nativeCapture && oldOwner!=GetCurrentThreadId())SKSE::log::info("AFW Inputs V98 R3: capture observer owner {} -> {} seq={} established by previous Submit",oldOwner,GetCurrentThreadId(),g_pBridge->afwControlSequence);
+		}
+		if(g_menuObserverThread.load(std::memory_order_acquire)!=GetCurrentThreadId())return;
+		static bool checked=false;
+		if(!checked) {checked=true;capture.TryRequest(std::filesystem::current_path());}
+		if(!ctx || ctx!=g_setupGeomCtx)return;
+		TickMenuBoundaryCapture(ctx);
+		static uint32_t last=UINT32_MAX;
+		if(!g_pBridge || last==g_pBridge->afwControlSequence)return;
+		last=g_pBridge->afwControlSequence;
+		afw_probe::DrawObserver::SetBeforeCallback(TryNativeSceneDepthDraw);
+		const bool draw=afw_probe::DrawObserver::Attach(ctx,ObserveBodyDraw);
+		const bool needsCompute=capture.NeedsComputeObserver();
+		const bool compute=!needsCompute || afw_probe::ComputeReadObserver::AttachObserver(ctx,
+		    [](ID3D11DeviceContext* c,const afw_probe::ObservedDispatch& d) {
+			    if(afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing)return;
+			    if(d.indirect) {if(afw_probe::menuBoundaryCapture.Selected())afw_probe::menuBoundaryCapture.Stop("menu_indirect_dispatch");return;}
+			    afw_probe::menuBoundaryCapture.BeforeDispatch(c,d.x,d.y,d.z);
+		    },[](ID3D11DeviceContext* c,const afw_probe::ObservedDispatch&) {
+			    if(!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing)afw_probe::menuBoundaryCapture.AfterDispatch(c);
+		    });
+		const bool scopes=afw_probe::FinalColorHooks::AttachObserver(true,ctx,
+		    [](ID3D11DeviceContext* c,const char* label,bool before) {
+			    if(afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing)return;
+			    if(before)TickMenuBoundaryCapture(c);
+			    afw_probe::menuBoundaryCapture.Scope(c,label,before);
+		    });
+		if(!afw_probe::MenuBoundaryCapture::HooksReady(draw,scopes,needsCompute,compute)) {
+			const auto reason=!draw?"menu_draw_observer_unavailable":!scopes?"menu_final_scope_unavailable":"menu_compute_observer_unavailable";
+			capture.Stop(reason);afw_probe::ComputeReadObserver::PauseObserver();
+			// A failed optional producer must not disable the independent world/UI
+			// snapshot subscriber when its raster/final-boundary hooks are healthy.
+			if(!draw || !scopes)afw_probe::FinalColorHooks::PauseObserver();
+			static std::string lastFailure;
+			if(lastFailure!=reason){lastFailure=reason;SKSE::log::warn("AFW capture hook failure: {} draw={} scopes={} needsCompute={} compute={} drawReason={} drawSlot={} drawStatus={}",reason,draw,scopes,needsCompute,compute,
+			    afw_probe::DrawObserver::LastFailure().reason,afw_probe::DrawObserver::LastFailure().slot,int(afw_probe::DrawObserver::LastFailure().status));}
+		}
+		static bool logged=false;if(!logged){logged=true;SKSE::log::info("AFW UI layer v29: original final-copy scopes ready draw={} scopes={} needsCompute={} compute={}; Journal permission requires qualified OC world/UI pair. Optional capture={}",draw,scopes,needsCompute,compute,capture.Requested());}
+	}
+
+	static void UpdateNativeDepthTrial(ID3D11DeviceContext* ctx)
+	{
+		// V2 control is called by the compositor on the rendering thread. A
+		// loading worker cannot claim the persistent technique/Fog hook owner.
+		const bool originalsReady=g_drawHooksInstalled && g_origDI && g_origDraw && g_origDII &&
+		    g_origDrawInstanced && g_origDIIIndirect && g_origDrawIndirect;
+		UpdateMenuBoundaryHooks(ctx);
+		if(afw_probe::nativeMaterialTrial.ReadinessMode() &&
+		    (!afw_probe::nativeMaterialTrial.RuntimeThreadMatches() || !originalsReady))return;
+		if (afw_probe::nativeMaterialTrial.Requested() && g_pBridge && ctx && ctx==g_setupGeomCtx) {
+			afw_probe::nativeMaterialTrial.Domain(g_afwMainDepthIdentity.load(std::memory_order_acquire));
+			afw_probe::nativeMaterialTrial.ObserveRuntimeRenderer(ctx,g_pBridge->afwControlSequence,
+			    g_afwMainDepthIdentity.load(std::memory_order_acquire),originalsReady);
+			AttachNativeDepthClearObserver(ctx);
+			if (afw_probe::nativeMaterialTrial.Live() && !afw_probe::ColorClearObserver<>::Attach(ctx,
+			    [](ID3D11DeviceContext* c,ID3D11RenderTargetView* r,const FLOAT* v) {
+				    if (g_pBridge && afw_probe::nativeMaterialTrial.Live() && !afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing)
+				        afw_probe::nativeMaterialTrial.materialClears.Observe(c,g_pBridge->afwControlSequence,r,v);
+			    })) afw_probe::nativeMaterialTrial.Abort("material_clear_observer_unavailable");
+			afw_probe::nativeMaterialTrial.clearHookEntries=afw_probe::ColorClearObserver<>::Count();
+		}
+		// Independent capture request: native reference frames need no retained-
+		// depth exception because OC has disabled world skipping for that frame.
+		auto& oracle=afw_probe::materialOracle;
+		if ((oracle.Armed() || afw_probe::nativeMaterialTrial.Live()) && g_pBridge && ctx && ctx==g_setupGeomCtx) {
+			static uint32_t oracleTick=UINT32_MAX;
+			if (oracleTick!=g_pBridge->afwControlSequence) {
+				oracleTick=g_pBridge->afwControlSequence;
+				if(oracle.Armed())oracle.Tick(ctx,oracleTick,g_afwMainDepthIdentity.load(std::memory_order_acquire));
+				afw_late_color::capture.Tick(ctx,std::filesystem::current_path());
+				const bool techniqueGameplay=g_pBridge->status==1 && g_pBridge->afwRenderSkipEnabled &&
+				    !g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen && !AFWMenuBlocksWorld() &&
+				    !afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing;
+				// v19: an armed capture is not proof of stable render-thread ownership.
+				// Do not bind EITHER lease or hook in Waiting/Warmup, including an
+				// inactive SetFrame: that also permanently claims the calling thread.
+				if (afw_probe::nativeMaterialTrial.TechniqueHooksReady(techniqueGameplay)) {
+					const bool attached=afw_probe::TechniqueProbe::Attach(true,ctx,[]() {
+						return afw_probe::nativeMaterialTrial.FinalColorCapture() &&
+						    !afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing &&
+						    afw_probe::materialOracle.WantsFinalTechniqueObservation();
+					},[](const afw_probe::TechniqueObservation& observation) {
+						afw_probe::materialOracle.ObserveTechnique(observation);
+					},{BeginNativeFogTechnique,CompleteNativeFogTechnique,InvalidateNativeFogTechnique});
+					if (!attached) {
+						const auto s=afw_probe::TechniqueProbe::Status();
+						SKSE::log::error("AFW TechniqueProbe v19 rejected: reason={} phase={} seq={} ownerThread={} callerThread={} retainedContext={:#x} requestedContext={:#x} installed={} failed={} errors={} capturePublished={} lifecyclePublished={} leaseOwner={}",
+						    afw_probe::TechniqueProbe::ResultName(s.result),afw_probe::DepthTrial::Name(afw_probe::nativeMaterialTrial.timing.phase),
+						    oracleTick,s.ownerThread,s.callerThread,s.retainedContext,s.requestedContext,s.installed,s.failed,s.errors,
+						    s.capturePublished,s.lifecyclePublished,afw_probe::fogTechnique.OwnerThreadId());
+						afw_probe::fogTechnique.Reset();
+						oracle.Stop("fog_technique_hook_unavailable");
+						afw_probe::nativeMaterialTrial.Abort("fog_technique_hook_unavailable");
+					} else {
+						afw_probe::fogTechnique.SetFrame(ctx,oracleTick,
+						    RE::VTABLE_BSImagespaceShaderISSAOCompositeFog[0].address(),NativeFogCandidateFrame(ctx));
+					}
+					static bool logged=false;
+					if (attached && !logged) {logged=true;const auto s=afw_probe::TechniqueProbe::Status();
+						SKSE::log::info("AFW TechniqueProbe: installed={} errors={} (v19 gameplay-bound Fog lease) phase={} seq={} ownerThread={} callerThread={} context={:#x} leaseOwner={}",
+						    attached,s.errors,afw_probe::DepthTrial::Name(afw_probe::nativeMaterialTrial.timing.phase),oracleTick,
+						    s.ownerThread,s.callerThread,s.retainedContext,afw_probe::fogTechnique.OwnerThreadId());}
+				} else {afw_probe::TechniqueProbe::Pause();afw_probe::fogTechnique.Reset();}
+				// Keep named HDR scopes active for the whole visible candidate, not
+				// only the two captured frames. They certify the original color
+				// transfer exemption; ordinary world draws remain eye-clipped.
+				if ((afw_probe::nativeMaterialTrial.FinalColorCapture() && oracle.Armed()) ||
+				    afw_probe::nativeMaterialTrial.Visible() || afw_probe::nativeMaterialTrial.RuntimePriming()) {
+					if (!afw_probe::FinalColorHooks::Attach(true,ctx,[](ID3D11DeviceContext* c,const char* stage,bool before) {
+						if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing) {
+							if(!before && g_pBridge && std::strcmp(stage,"ISCopyDynamicFetchDisabled")==0)
+								afw_probe::nativeMaterialTrial.ObserveRuntimeFinal(c,g_pBridge->afwControlSequence);
+							const bool copy=std::strcmp(stage,"ISCopySubRegionCS")==0 ||
+							    std::strcmp(stage,"ISCopySubRegionCS/Dispatch")==0;
+							const bool hdr=std::strcmp(stage,"ISHDRTonemapBlendCinematic")==0 ||
+							    std::strcmp(stage,"ISHDRTonemapBlendCinematicFade")==0 ||
+							    std::strcmp(stage,"ISHDRTonemapBlendCinematic/Dispatch")==0 ||
+							    std::strcmp(stage,"ISHDRTonemapBlendCinematicFade/Dispatch")==0;
+							if (!NativeFogCandidateFrame(c) || (before && (copy || hdr)))
+								afw_probe::fogTechnique.CloseWindow(c);
+							else if (!before && copy)
+								afw_probe::fogTechnique.OpenWindow(c,g_pBridge->afwControlSequence);
+						}
+						if (afw_probe::materialOracle.Armed()) {
+							if (before) afw_probe::materialOracle.BeforeFinalPass(c,stage);
+							else afw_probe::materialOracle.AfterFinalPass(c,stage);
+						}
+					})) {
+						afw_probe::TechniqueProbe::Pause();
+						afw_probe::fogTechnique.Reset();
+						oracle.Stop("final_color_hooks_unavailable");
+						afw_probe::nativeMaterialTrial.Abort("final_color_hooks_unavailable");
+					}
+					static bool logged=false;
+					if (!logged) { logged=true; SKSE::log::info("AFW FinalColor: native scope hooks installed={} errors={} (v14 scoped HDR retention)",
+					    afw_probe::FinalColorHooks::InstalledCount(),afw_probe::FinalColorHooks::Errors()); }
+				} else afw_probe::FinalColorHooks::Pause();
+				// Attach during warmup: the first native frame must already have
+				// within-frame dispatch-entry discovery active.
+				if ((oracle.Armed() || afw_probe::nativeMaterialTrial.Live()) &&
+				    !afw_probe::ComputeReadObserver::Attach(ctx,BeforeNativeMaterialDispatch,AfterNativeMaterialDispatch)) {
+					afw_probe::TechniqueProbe::Pause();afw_probe::fogTechnique.Reset();
+					oracle.Stop("compute_observer_unavailable");
+					afw_probe::nativeMaterialTrial.Abort("compute_observer_unavailable");
+				}
+				static unsigned oracleSaved=0;
+				if (oracle.saved!=oracleSaved) {oracleSaved=oracle.saved; SKSE::log::info("AFW MaterialOracle saved {}/2 path={}",oracleSaved,oracle.Directory().string());}
+				if (!oracle.Armed() && !afw_probe::nativeMaterialTrial.Live()) afw_probe::ComputeReadObserver::Pause();
+				if(afw_probe::nativeMaterialTrial.ReadinessMode()){
+					const auto status=afw_probe::TechniqueProbe::Status();
+                    const bool hooksReady=techniqueGameplay && status.installed && !status.failed && status.lifecyclePublished &&
+                        status.ownerThread==GetCurrentThreadId() && status.retainedContext==reinterpret_cast<uintptr_t>(ctx) &&
+                        afw_probe::fogTechnique.OwnerThreadId()==GetCurrentThreadId() &&
+                        afw_probe::ComputeReadObserver::ActiveFor(ctx,BeforeNativeMaterialDispatch,AfterNativeMaterialDispatch) &&
+					    afw_probe::FinalColorHooks::InstalledCount()==afw_probe::FinalColorHooks::StageCount &&
+					    !afw_probe::FinalColorHooks::Errors() && afw_probe::nativeMaterialTrial.Live();
+					afw_probe::nativeMaterialTrial.ObserveRuntimePipeline(ctx,oracleTick,hooksReady);
+				}
+			}
+		}
+		if (!oracle.failure.empty() && (!afw_probe::nativeMaterialTrial.RuntimeConfigured() ||
+		    afw_probe::nativeMaterialTrial.DiagnosticRequested())) {
+			static bool reported=false;
+			if (!reported) {reported=true; afw_probe::ComputeReadObserver::Pause(); afw_probe::FinalColorHooks::Pause();
+			    afw_probe::TechniqueProbe::Pause();afw_probe::fogTechnique.Reset();
+			    SKSE::log::warn("AFW MaterialOracle stopped: {}",oracle.failure);}
+		}
+		// Explicit marker diagnostics keep precedence for this process. Normal
+		// runtime must not enter the old depth benchmark/capture path each frame.
+		if (afw_probe::nativeMaterialTrial.RuntimeConfigured() &&
+		    !afw_probe::nativeMaterialTrial.DiagnosticRequested()) return;
+		auto& depth=afw_probe::nativeSceneDepth;
+		if (!depth.enabled || !g_pBridge || !ctx || ctx!=g_setupGeomCtx) return;
+		static uint32_t lastSequence=UINT32_MAX;
+		if (lastSequence==g_pBridge->afwControlSequence) return;
+		lastSequence=g_pBridge->afwControlSequence;
+		auto& probe=afw_probe::materialBoundaryProbe;
+		auto& trial=afw_probe::depthTrial;
+		try {
+			probe.TryRequest(std::filesystem::current_path());
+			if (probe.Directory().empty()) return; // no request: no retention trial
+			trial.BoundaryOnly(probe.BoundaryOnly());
+			AttachNativeDepthClearObserver(ctx);
+			const bool gameplay=g_pBridge->status==1 && g_pBridge->afwRenderSkipEnabled &&
+			    !g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen && !AFWMenuBlocksWorld();
+			const auto identity=g_afwMainDepthIdentity.load(std::memory_order_acquire);
+			const auto oldPhase=trial.phase;
+			if (depth.observerFailed || !probe.failure.empty()) trial.Abort("observation_failed");
+			trial.Tick(lastSequence,gameplay,identity,depth.issued,depth.rejected,depth.missingClear);
+			if (trial.phase!=oldPhase) {
+				trial.SetPhaseTick(GetTickCount64());
+				SKSE::log::info("AFW DepthTrial phase={} depthRetention={} directory={}",
+				    afw_probe::DepthTrial::Name(trial.phase),trial.Retain(),probe.Directory().string());
+				if (trial.phase==afw_probe::DepthTrial::Finished || trial.phase==afw_probe::DepthTrial::Aborted) {
+					std::ofstream out(probe.Directory()/"performance.txt"); out<<trial.Report();
+					SKSE::log::info("AFW DepthTrial returned to baseline; report written={} {}",bool(out),trial.Report());
+				}
+			}
+			static afw_scene_depth::PerfFn readPerf=nullptr;
+			static afw_scene_depth::PerfControlFn controlPerf=nullptr;
+			if (!readPerf) {
+				if (auto module=GetModuleHandleW(L"openvr_api.dll")) {
+					readPerf=reinterpret_cast<afw_scene_depth::PerfFn>(GetProcAddress(module,afw_scene_depth::PerfExport));
+					controlPerf=reinterpret_cast<afw_scene_depth::PerfControlFn>(GetProcAddress(module,afw_scene_depth::PerfControlExport));
+				}
+			}
+			if (controlPerf) controlPerf(!probe.BoundaryOnly() && trial.phase>=afw_probe::DepthTrial::Warmup && trial.phase<=afw_probe::DepthTrial::Recovery);
+			afw_scene_depth::PerformanceV1 perf;
+			if (readPerf && readPerf(&perf)) trial.GpuSample(perf.serial,perf.beginTickMs,GetTickCount64(),perf.gpuElapsedMs);
+			probe.Tick(ctx,lastSequence,g_pBridge->afwRenderEye,identity,gameplay && trial.Observe(),
+			    depth.issued,depth.rejected,depth.missingClear);
+			if (trial.Observe() && !probe.Done()) {
+				if (!afw_probe::ComputeReadObserver::Attach(ctx,[](ID3D11DeviceContext* c,const afw_probe::ObservedDispatch& dispatch) {
+					if (!afw_probe::nativePlayerReplayDepth) afw_probe::materialBoundaryProbe.BeforeDispatch(c,dispatch);
+				})) { probe.Stop("compute_observer_unavailable"); trial.Abort("compute_observer_unavailable"); }
+			} else afw_probe::ComputeReadObserver::Pause();
+			static unsigned saved=0;
+			if (probe.saved!=saved) { saved=probe.saved; SKSE::log::info("AFW MaterialBoundary saved bundles={}/2 path={}",saved,probe.Directory().string()); }
+		} catch (...) { trial.Abort("trial_exception"); probe.Stop("trial_exception"); }
+	}
+
+	static bool TryNativeImageSpaceDraw(ID3D11DeviceContext* ctx, const afw_probe::ObservedDraw& draw)
+	{
+		if (afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing) return false;
+		// Spend on the FIRST outer draw, including a rejected kind/layout/PS.
+		// A generic quad never grants permission on its own.
+		const bool fogLease=afw_probe::fogTechnique.ConsumeFirstDraw(ctx,g_pBridge ? g_pBridge->afwControlSequence : 0);
+		if (!afw_probe::nativeMaterialTrial.Visible() || !g_pBridge || ctx!=g_setupGeomCtx ||
+		    g_pBridge->status!=1 || !g_pBridge->afwRenderSkipEnabled || g_pBridge->isMainMenu ||
+		    g_pBridge->isLoadingScreen || AFWMenuBlocksWorld() || afw_probe::nativePlayerReplayDepth ||
+		    afw_probe::nativeSceneDepthIssuing || draw.kind!=afw_probe::ObservedDraw::Kind::Indexed ||
+		    !draw.original || draw.count!=6 || draw.start || draw.base) return false;
+		const char* stage=afw_probe::FinalColorHooks::ActiveStage();
+		using Pass=afw_native_image_space::Pass;
+		const auto pass=stage && std::strcmp(stage,"ISHDRTonemapBlendCinematic")==0 ? Pass::HDRTonemapBlendCinematic :
+		    stage && std::strcmp(stage,"ISHDRTonemapBlendCinematicFade")==0 ? Pass::HDRTonemapBlendCinematicFade :
+		    stage && std::strcmp(stage,"ISSAOCompositeFog")==0 ? Pass::SAOCompositeFog :
+		    !stage && fogLease && NativeFogCandidateFrame(ctx) ? Pass::SAOCompositeFog : Pass::None;
+		if (pass==Pass::None) return false;
+		static afw_native_image_space::DrawFn issue=nullptr;
+		if (!issue) {
+			if (const auto module=GetModuleHandleW(L"openvr_api.dll"))
+				issue=reinterpret_cast<afw_native_image_space::DrawFn>(GetProcAddress(module,afw_native_image_space::DrawExport));
+			if (!issue) {
+				afw_probe::nativeMaterialTrial.Abort("native_image_space_export_missing");
+				SKSE::log::warn("AFW NativeImageSpace: required v14 OC export missing; candidate disabled");
+				return false;
+			}
+		}
+		const bool useFogLease=!stage && fogLease && pass==Pass::SAOCompositeFog;
+		struct Call { ID3D11DeviceContext* context; const afw_probe::ObservedDraw* draw; const char* boundary; }
+		    call{ctx,&draw,useFogLease ? "BeginTechniqueLease" : "NamedRenderScope"};
+		afw_native_image_space::RequestV1 request;
+		request.sequence=g_pBridge->afwControlSequence;
+		request.mainDepthIdentity=g_afwMainDepthIdentity.load(std::memory_order_acquire);
+		request.pass=pass;request.indexCount=draw.count;request.startIndex=draw.start;request.baseVertex=draw.base;
+		request.user=&call;
+		request.draw=[](void* user) {
+			const auto& call=*static_cast<Call*>(user);
+			struct Guard { Guard(){++afw_probe::nativeSceneDepthIssuing;} ~Guard(){--afw_probe::nativeSceneDepthIssuing;} } guard;
+			afw_probe::DrawObserverGuard observerGuard;
+			// Record issued state while the original game raster is installed.
+			afw_probe::materialOracle.FinalIssuedDraw(call.context,call.draw->count,0,call.draw->start,
+			    call.draw->base,0,"DrawIndexed",call.boundary);
+			call.draw->Replay(call.context);
+            if(g_pBridge)afw_late_color::capture.Observe(call.context,g_pBridge->afwControlSequence,g_pBridge->afwRenderEye,
+                true,afw_probe::nativeMaterialTrial.LateColorCoverage(g_pBridge->afwControlSequence));
+		};
+		const bool issued=issue(ctx,&request)==S_OK;
+		if (useFogLease) {
+			static unsigned logged=0;
+			if (logged<6) {++logged;SKSE::log::info("AFW NativeImageSpace v18 Fog lease: seq={} issued={} (original draw once; full game raster)",
+			    request.sequence,issued);}
+		}
+		return issued; // otherwise caller issues its ordinary draw exactly once
+	}
+
+    static void ObserveLateColorDraw(ID3D11DeviceContext* ctx,UINT count,UINT start,INT base,bool indexed=true)
+    {
+        if(afw_late_color::capture.Active()&&g_pBridge&&!afw_probe::nativePlayerReplayDepth&&!afw_probe::nativeSceneDepthIssuing&&
+            !afw_probe::FinalColorHooks::ActiveStage()&&indexed&&count==6&&!start&&!base)
+            afw_late_color::capture.Observe(ctx,g_pBridge->afwControlSequence,g_pBridge->afwRenderEye,
+                g_pBridge->status==1&&g_pBridge->afwRenderSkipEnabled&&!g_pBridge->isMainMenu&&!g_pBridge->isLoadingScreen&&
+                !AFWMenuBlocksWorld()&&afw_probe::nativeMaterialTrial.Visible(),nullptr);
+    }
+
+	static void ObserveWorldDepthProvenance(ID3D11DeviceContext* ctx, const afw_probe::ObservedDraw& draw)
+	{
+		// Existing original-draw observer only: no additional hooks, replay, or
+		// render-policy lease. Utility retention is observed inside OC's Issue.
+		if (!g_pBridge || ctx != g_setupGeomCtx || afw_probe::nativeSceneDepth.utility
+		    || afw_probe::body.PlayerScope() || afw_probe::nativePlayerReplayDepth
+		    || afw_probe::nativeSceneDepthIssuing) return;
+		static thread_local afw_depth_provenance::ActiveFn active = nullptr;
+		static thread_local afw_depth_provenance::ObserveFn observe = nullptr;
+		static thread_local uint32_t previousSequence = UINT32_MAX;
+		static thread_local bool enabled = false;
+		const uint32_t sequence = g_pBridge->afwControlSequence;
+		if (sequence != previousSequence) {
+			previousSequence = sequence;
+			if (!active || !observe) {
+				const auto module = GetModuleHandleW(L"openvr_api.dll");
+				if (module) {
+					active = reinterpret_cast<afw_depth_provenance::ActiveFn>(GetProcAddress(module, afw_depth_provenance::ActiveExport));
+					observe = reinterpret_cast<afw_depth_provenance::ObserveFn>(GetProcAddress(module, afw_depth_provenance::ObserveExport));
+				}
+			}
+			enabled = active && observe && active(ctx, sequence);
+		}
+		if (enabled) observe(ctx, sequence, static_cast<uint32_t>(draw.kind));
+	}
+
+	static bool TryCurrentUILayerDraw(ID3D11DeviceContext* ctx,const afw_probe::ObservedDraw& draw)
+	{
+		if(!g_pBridge || ctx!=g_setupGeomCtx || g_menuObserverThread.load(std::memory_order_acquire)!=GetCurrentThreadId() ||
+		    g_pBridge->status!=1 || g_pBridge->isMainMenu || g_pBridge->isLoadingScreen)return false;
+		const auto stage=afw_probe::FinalColorHooks::ActiveStage();
+		if(!stage || std::strcmp(stage,"ISCopyDynamicFetchDisabled") ||
+		    draw.kind!=afw_probe::ObservedDraw::Kind::Indexed || !draw.original || draw.count!=6 || draw.start || draw.base)return false;
+		static afw_ui::BoundaryFn boundary=nullptr;
+		if(!boundary)if(auto module=GetModuleHandleW(L"openvr_api.dll"))
+			boundary=reinterpret_cast<afw_ui::BoundaryFn>(GetProcAddress(module,afw_ui::BoundaryExport));
+		if(!boundary)return false;
+		const auto sequence=g_pBridge->afwControlSequence;
+		const auto resources=AcquirePublishedBridgeResources();
+		const auto depth=reinterpret_cast<uint64_t>(resources.depthTexture);
+		if(afw_probe::menuBoundaryCapture.rendererWitness.Observed() &&
+		    !afw_probe::menuBoundaryCapture.rendererWitness.Matches(ctx,sequence,depth))return false;
+		afw_probe::menuBoundaryCapture.FinalUI(ctx,sequence,depth,true);
+		boundary(ctx,sequence,depth,true);
+		{
+			// The original final UI draw executes exactly once, unchanged in both eyes.
+			afw_probe::DrawObserverGuard observerGuard;
+			struct Guard {Guard(){++afw_probe::nativeSceneDepthIssuing;}~Guard(){--afw_probe::nativeSceneDepthIssuing;}} guard;
+			draw.Replay(ctx);
+		}
+		boundary(ctx,sequence,depth,false);
+		afw_probe::menuBoundaryCapture.FinalUI(ctx,sequence,depth,false);
+		return true;
+	}
+
+	static thread_local afw_probe::NativeUtilityScope finishedEyeUtility;
+	static void RecordFinishedUtilityRetained(ID3D11DeviceContext* ctx,const afw_probe::ObservedDraw& draw){
+		// Bounded diagnostics for excluded player Utility permutations. This
+		// avoids another capture run if a non-depth pass also writes white.
+		if(!finishedEyeUtility.player||!afw_probe::finishedEyeGeometry.WantsDepth(ctx)||afw_probe::finishedEyeGeometry.DepthLease())return;
+		struct Pair {uintptr_t vs,ps;uint32_t technique,flags;};
+		static thread_local std::array<Pair,16> seen{};static thread_local unsigned count=0;if(count==seen.size())return;
+		Microsoft::WRL::ComPtr<ID3D11VertexShader> vs;Microsoft::WRL::ComPtr<ID3D11PixelShader> ps;
+		ctx->VSGetShader(&vs,nullptr,nullptr);ctx->PSGetShader(&ps,nullptr,nullptr);
+		const Pair key{reinterpret_cast<uintptr_t>(vs.Get()),reinterpret_cast<uintptr_t>(ps.Get()),finishedEyeUtility.technique,finishedEyeUtility.flags};
+		for(unsigned i=0;i<count;++i)if(seen[i].vs==key.vs&&seen[i].ps==key.ps&&seen[i].technique==key.technique&&seen[i].flags==key.flags)return;
+		seen[count++]=key;std::array<ID3D11RenderTargetView*,8> colors{};Microsoft::WRL::ComPtr<ID3D11DepthStencilView> dsv;
+		ctx->OMGetRenderTargets(UINT(colors.size()),colors.data(),&dsv);unsigned colorCount=0;for(auto* color:colors)if(color){++colorCount;color->Release();}
+		Microsoft::WRL::ComPtr<ID3D11Resource> resource;if(dsv)dsv->GetResource(&resource);
+		SKSE::log::info("AFW FinishedEye retained player Utility row={} technique={} flags={} vs={} ps={} vsDepthFamily={} psDepthFamily={} main={} colors={} kind={} instances={} reduction=0",
+			count,key.technique,key.flags,key.vs,key.ps,afw_engine::DepthEyeFamily(vs.Get()),afw_engine::DepthEyeFamily(ps.Get()),
+			reinterpret_cast<uint64_t>(resource.Get())==g_afwMainDepthIdentity.load(std::memory_order_acquire),colorCount,uint32_t(draw.kind),draw.instances);
+	}
+	static thread_local afw_compact_trial::PlayerGeometryScope finishedPlayerScope;
+	static afw_native_execution::Frame NativeExecutionFrame()
+	{
+		afw_native_execution::Frame frame;
+		if(auto state=RE::BSGraphics::State::GetSingleton())frame.engine=state->frameCount;
+		frame.phase=afw_native_execution::menuPhase.load(std::memory_order_acquire);
+		if(g_pBridge){
+			frame.control=g_pBridge->afwControlSequence;frame.reduction=g_pBridge->afwRenderSkipEnabled!=0;
+		}
+		return frame;
+	}
+	static void NativeExecutionComputeBefore(ID3D11DeviceContext*,const afw_probe::ObservedDispatch&);
+	static afw_probe::ComputeReadObserver::Ownership NativeExecutionComputeOwner(ID3D11DeviceContext*,const afw_probe::ObservedDispatch&);
+	static void NativeExecutionComputeAfter(ID3D11DeviceContext*,const afw_probe::ObservedDispatch&){}
+	static void NativeExecutionFinal(ID3D11DeviceContext* context,const char* stage,bool before){
+		if(afw_native_execution::capture.Active())afw_native_execution::capture.Final(context,NativeExecutionFrame(),stage,before);
+	}
+	static void NativeExecutionResource(ID3D11DeviceContext* context,const afw_native_resource::Operation& operation){
+		if(afw_native_mirror::issuing||afw_gpu_replay::internal)return;
+		if(afw_native_execution::capture.Active())afw_native_execution::capture.ResourceOperation(context,NativeExecutionFrame(),operation);
+	}
+    static afw_native_submission::SubmitSlotHook nativeSubmissionHook;
+    static afw_compact_trial::FinishedPairRoute finishedSubmissionRoute;
+    using NativeSubmitFn=vr::EVRCompositorError(__fastcall*)(vr::IVRCompositor*,vr::EVREye,const vr::Texture_t*,const vr::VRTextureBounds_t*,vr::EVRSubmitFlags);
+    static vr::EVRCompositorError __fastcall NativeSubmission(vr::IVRCompositor* self,vr::EVREye eye,const vr::Texture_t* texture,const vr::VRTextureBounds_t* bounds,vr::EVRSubmitFlags flags){
+        const auto original=reinterpret_cast<NativeSubmitFn>(nativeSubmissionHook.Original());
+        if(afw_direct::Requested()){
+            const auto frame=NativeExecutionFrame();vr::Texture_t replacement{};bool replace=false;
+            if(texture&&texture->eType==vr::TextureType_DirectX&&texture->handle&&unsigned(eye)<2){
+                const std::array<float,4> region{bounds?bounds->uMin:0,bounds?bounds->vMin:0,bounds?bounds->uMax:1,bounds?bounds->vMax:1};
+                auto* image=afw_direct::runtime.Submission(static_cast<ID3D11Texture2D*>(texture->handle),frame.engine,
+                    unsigned(eye),frame.phase==afw_native_execution::Phase::World,region,int(texture->eColorSpace),unsigned(flags));
+                if(image){replacement=*texture;replacement.handle=image;replace=true;}
+            }
+            const auto result=original(self,eye,replace?&replacement:texture,bounds,flags);
+            afw_direct::runtime.Submitted(frame.engine,unsigned(eye),result==vr::VRCompositorError_None);return result;
+        }
+        if(!afw_native_execution::capture.Active()&&!finishedSubmissionRoute.Active())return original(self,eye,texture,bounds,flags);
+        const auto frame=NativeExecutionFrame();
+        // An abandoned previous frame must not be presented under a new pose.
+        if(finishedSubmissionRoute.Active()&&finishedSubmissionRoute.Frame()!=frame.engine)finishedSubmissionRoute.Reset();
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+        ID3D11Texture2D* native=nullptr;D3D11_BOX box{};bool observed=false;
+        if(texture&&texture->eType==vr::TextureType_DirectX&&texture->handle&&unsigned(eye)<2){
+            native=static_cast<ID3D11Texture2D*>(texture->handle);
+            Microsoft::WRL::ComPtr<ID3D11Device> device;native->GetDevice(&device);if(device)device->GetImmediateContext(&context);
+            D3D11_TEXTURE2D_DESC d{};native->GetDesc(&d);
+            const float l=bounds?bounds->uMin:0,r=bounds?bounds->uMax:1,t=bounds?bounds->vMin:0,b=bounds?bounds->vMax:1;
+            if(std::isfinite(l)&&std::isfinite(r)&&std::isfinite(t)&&std::isfinite(b)&&l>=0&&r<=1&&l<r&&t>=0&&t<=1&&b>=0&&b<=1){
+                box={UINT(d.Width*l),UINT(d.Height*(std::min)(t,b)),0,UINT(d.Width*r),UINT(d.Height*(std::max)(t,b)),1};
+                observed=afw_native_execution::capture.Submission(context.Get(),frame,unsigned(eye),native,box,t>b,true,0);
+            }
+        }
+        if(observed&&eye==vr::Eye_Left&&afw_compact_trial::trial.SubmissionDisplayRequested()&&!finishedSubmissionRoute.Active()){
+            afw_compact_trial::FinishedPairRoute::Fovs fovs{};
+            if(auto* system=RE::BSOpenVR::GetIVRSystem())for(unsigned i=0;i<2;++i){
+                float l=0,r=0,t=0,b=0;system->GetProjectionRaw(vr::EVREye(i),&l,&r,&t,&b);
+                fovs[i]=afw_compact_trial::FinishedPairRoute::FromOpenVR(l,r,t,b);
+            }
+            afw_native_execution::capture.PrepareSubmissionRoute(context.Get(),frame,fovs,int(texture->eColorSpace),unsigned(flags),finishedSubmissionRoute);
+        }
+        auto* replacement=finishedSubmissionRoute.Next(context.Get(),frame.engine,frame.control,unsigned(eye));
+        vr::Texture_t submitted{};const vr::VRTextureBounds_t unit{0,0,1,1};
+        if(replacement){
+            submitted.handle=replacement;submitted.eType=vr::TextureType_DirectX;
+            submitted.eColorSpace=vr::EColorSpace(finishedSubmissionRoute.ColorSpace());
+        }
+        // The original compositor remains responsible for XR acquire/copy/release.
+        // The adapter changes only the input image and its now-full compact bounds.
+        const auto result=original(self,eye,replacement?&submitted:texture,replacement?&unit:bounds,replacement?vr::Submit_Default:flags);
+        if(replacement)finishedSubmissionRoute.Submitted(unsigned(eye),int(result));
+        if(observed)afw_native_execution::capture.Submission(context.Get(),frame,unsigned(eye),native,box,false,false,int(result),replacement!=nullptr);
+        return result;
+    }
+	static void RefreshNativeExecutionHooks(ID3D11DeviceContext* context,uint32_t frame,bool relearn=false)
+	{
+		static uint32_t previous=UINT32_MAX;
+		if(!afw_native_execution::capture.Active()||context!=g_setupGeomCtx||(!relearn&&previous==frame))return;
+		const bool newFrame=previous!=frame;
+		previous=frame;
+		const bool draws=afw_probe::DrawObserver::Attach(context,ObserveBodyDraw);
+		const bool compute=afw_probe::ComputeReadObserver::AttachProfiler(context,NativeExecutionComputeBefore,NativeExecutionComputeAfter)&&
+            afw_probe::ComputeReadObserver::AttachOwner(context,NativeExecutionComputeOwner);
+		const bool resources=afw_native_resource::Observer::Attach(context,NativeExecutionResource);
+		const auto resourceFailure=afw_native_resource::Observer::LastFailure();
+		const auto failure=afw_probe::ComputeReadObserver::LastFailure();
+		const auto stats=afw_probe::ComputeReadObserver::Counters();
+		const bool finals=afw_probe::FinalColorHooks::ProfilerActiveFor(context,NativeExecutionFinal);
+        const bool submissions=!afw_compact_trial::trial.SubmissionRequested()||
+            (RE::BSOpenVR::GetSingleton()&&nativeSubmissionHook.Install(RE::BSOpenVR::GetIVRCompositor(),reinterpret_cast<uintptr_t>(&NativeSubmission)));
+		static size_t lastDrawTables=0,lastComputeEntries=0,lastResourceEntries=0;
+		const auto native=NativeExecutionFrame();
+		if(newFrame||lastDrawTables!=afw_probe::DrawObserver::TableCount()||lastComputeEntries!=stats.entries||
+            lastResourceEntries!=afw_native_resource::Observer::Entries()||!compute||!draws||!finals||!resources||!submissions)
+			afw_native_execution::capture.Health(compute&&finals&&submissions,draws&&afw_probe::DrawObserver::FailureCount()==0,
+			{{"frame",frame},{"phase",unsigned(native.phase)},{"control",native.control},{"nativePolicy",!native.reduction},
+			 {"bridgeStatus",g_pBridge?int(g_pBridge->status):-1},
+			 {"drawTables",afw_probe::DrawObserver::TableCount()},{"computeEntries",stats.entries},
+			 {"computeReason",failure.reason},{"computeSlot",failure.slot},{"computeTarget",failure.target},
+			 {"computeStatus",int(failure.status)},{"namedBoundaries",afw_probe::FinalColorHooks::InstalledCount()},
+			 {"computeObserverActive",compute},{"boundaryObserverActive",finals},
+			 {"resources",resources},{"resourceEntries",afw_native_resource::Observer::Entries()},{"context1ResourceAPIs",afw_native_resource::Observer::Context1Available()},
+			 {"resourceReason",resourceFailure.reason},{"resourceSlot",resourceFailure.slot},{"resourceStatus",int(resourceFailure.status)}});
+		lastDrawTables=afw_probe::DrawObserver::TableCount();lastComputeEntries=stats.entries;
+        lastResourceEntries=afw_native_resource::Observer::Entries();
+	}
+	static void NativeExecutionComputeBefore(ID3D11DeviceContext* context,const afw_probe::ObservedDispatch& dispatch)
+	{
+		// Issuance belongs to the owner, not the passive profiler. It executes
+		// before this callback and may already have updated shared history.
+		(void)context;(void)dispatch;
+	}
+	static afw_probe::ComputeReadObserver::Ownership NativeExecutionComputeOwner(ID3D11DeviceContext* context,const afw_probe::ObservedDispatch& dispatch)
+	{
+		using Ownership=afw_probe::ComputeReadObserver::Ownership;
+		if(afw_native_mirror::issuing||afw_gpu_replay::internal)return Ownership::Native;
+		if(!afw_native_execution::capture.Active())return Ownership::Native;
+		const auto frame=NativeExecutionFrame();RefreshNativeExecutionHooks(context,frame.engine);
+		const bool replaced=afw_native_execution::capture.Dispatch(context,frame,dispatch.indirect,dispatch.x,dispatch.y,dispatch.z,
+			reinterpret_cast<ID3D11Buffer*>(dispatch.arguments),dispatch.offset,afw_probe::FinalColorHooks::ActiveStage());
+		return replaced?Ownership::Owned:Ownership::Native;
+	}
+	static void InstallNativeExecutionCapture()
+	{
+		if(!afw_native_execution::capture.Requested())return;
+		afw_native_execution::capture.SetRendererProvider(+[]()->void*{return RE::BSGraphics::Renderer::GetSingleton();});
+		const bool context=afw_native_execution::capture.Attach(g_setupGeomCtx);
+		afw_probe::DrawObserver::SetBeforeCallback(TryNativeSceneDepthDraw);
+		const bool draws=afw_probe::DrawObserver::Attach(g_setupGeomCtx,ObserveBodyDraw);
+		const bool compute=afw_probe::ComputeReadObserver::AttachProfiler(g_setupGeomCtx,NativeExecutionComputeBefore,NativeExecutionComputeAfter)&&
+            afw_probe::ComputeReadObserver::AttachOwner(g_setupGeomCtx,NativeExecutionComputeOwner);
+		const bool finals=afw_probe::FinalColorHooks::AttachProfiler(true,g_setupGeomCtx,NativeExecutionFinal);
+		const bool resources=afw_native_resource::Observer::Attach(g_setupGeomCtx,NativeExecutionResource);
+		Microsoft::WRL::ComPtr<ID3D11Device> allocationDevice;if(g_setupGeomCtx)g_setupGeomCtx->GetDevice(&allocationDevice);
+		const bool allocations=afw_resource_creation::Hooks::Attach(allocationDevice.Get());
+		const auto resourceFailure=afw_native_resource::Observer::LastFailure();
+		const auto computeFailure=afw_probe::ComputeReadObserver::LastFailure();
+		const auto drawFailure=afw_probe::DrawObserver::LastFailure();
+		const bool observing=afw_native_execution::capture.Start(context&&compute&&finals&&allocations,draws,
+			{{"install",true},{"computeReason",computeFailure.reason},{"computeSlot",computeFailure.slot},
+			 {"computeTarget",computeFailure.target},{"computeStatus",int(computeFailure.status)},
+			 {"drawReason",drawFailure.reason},{"drawSlot",drawFailure.slot},{"drawStatus",int(drawFailure.status)},
+			 {"computeObserverActive",compute},{"boundaryObserverActive",finals},
+			 {"resources",resources},{"allocationObservers",allocations},{"allocationEntries",afw_resource_creation::Hooks::Entries()},
+			 {"context1ResourceAPIs",afw_native_resource::Observer::Context1Available()},
+             {"resourceReason",resourceFailure.reason},{"resourceSlot",resourceFailure.slot},{"resourceStatus",int(resourceFailure.status)}});
+		SKSE::log::info("AFW NativeExecution V155 schema=6 commandConstants=true nativeTargetWitness=opt_in allocationWitness=copy_caches_and_device3 context={} draws={} compute={} finals={} resources={} observing={} path={} nativeReplay={} timing=not_a_benchmark",
+			context,draws,compute,finals,resources,observing,afw_native_execution::capture.Directory().string(),afw_native_mirror::replay.Requested());
+	}
+    static void DirectDrawAfter(ID3D11DeviceContext*,const afw_probe::ObservedDraw&){}
+    static bool DirectDraw(ID3D11DeviceContext* c,const afw_probe::ObservedDraw& draw){
+        if(afw_probe::nativeSceneDepthIssuing||afw_probe::nativePlayerReplayDepth||afw_native_mirror::issuing||afw_gpu_replay::internal)return false;
+        struct Guard{Guard(){++afw_probe::nativeSceneDepthIssuing;}~Guard(){--afw_probe::nativeSceneDepthIssuing;}} guard;
+        if(!afw_direct::runtime.Draw(c,draw,finishedPlayerScope.Player()))draw.Replay(c);return true;
+    }
+    static void DirectResource(ID3D11DeviceContext* c,const afw_native_resource::Operation& op){afw_direct::runtime.Resource(c,op);}
+    static bool DirectComputeBefore(ID3D11DeviceContext* c,const afw_probe::ObservedDispatch& d,UINT& x,UINT& y,UINT& z){
+        return afw_direct::runtime.ComputeBefore(c,d,x,y,z);
+    }
+    static void DirectComputeAfter(ID3D11DeviceContext*,const afw_probe::ObservedDispatch&){afw_direct::runtime.ComputeAfter();}
+    using DirectPlayerFn=void(*)(void*,uint32_t,bool);
+    static DirectPlayerFn directPlayerOriginal=nullptr;
+    static void DirectPlayer(void* a,uint32_t b,bool c){
+        static thread_local bool entered=false;
+        if(entered){afw_direct::runtime.Invalidate();directPlayerOriginal(a,b,c);return;}
+        entered=true;struct Leave{bool& entered;~Leave(){entered=false;}} leave{entered};
+        const auto frame=NativeExecutionFrame();
+        finishedPlayerScope.Reset();
+        if(frame.phase==afw_native_execution::Phase::World)if(auto* system=RE::BSOpenVR::GetIVRSystem()){
+            std::array<float,8> fovs{};for(unsigned eye=0;eye<2;++eye)system->GetProjectionRaw(vr::EVREye(eye),&fovs[4*eye],&fovs[4*eye+1],&fovs[4*eye+2],&fovs[4*eye+3]);
+            afw_direct::runtime.Projection(fovs);
+        }
+        // Evaluate independently: one missing hook must not hide the state of
+        // all the others or prevent submission observation from attaching.
+        uint32_t hookMask=0;
+        if(afw_probe::DrawObserver::Attach(g_setupGeomCtx,DirectDrawAfter)&&!afw_probe::DrawObserver::FailureCount())hookMask|=1;
+        if(afw_native_mirror::QueryGuard::Known(g_setupGeomCtx))hookMask|=2;
+        if(afw_probe::ComputeReadObserver::AttachPolicy(g_setupGeomCtx,DirectComputeBefore,DirectComputeAfter))hookMask|=4;
+        if(afw_native_resource::Observer::Attach(g_setupGeomCtx,DirectResource))hookMask|=8;
+        if(nativeSubmissionHook.Install(RE::BSOpenVR::GetIVRCompositor(),reinterpret_cast<uintptr_t>(&NativeSubmission)))hookMask|=16;
+        afw_direct::runtime.Hooks(hookMask);
+        const bool hooks=hookMask==31;
+        afw_direct::runtime.Begin(frame.engine,unsigned(frame.phase),RE::BSGraphics::Renderer::GetSingleton(),hooks,
+            g_pBridge&&!g_pBridge->afwRenderSkipEnabled&&!afw_engine::IsolationClient::Mode());
+        directPlayerOriginal(a,b,c);afw_direct::runtime.PlayerEnd();
+    }
+    static void InstallDirectStereo(){
+        if(!afw_direct::Requested())return;
+        bool ok=!afw_native_execution::capture.Requested()&&afw_direct::runtime.Initialize(g_setupGeomCtx);
+        afw_probe::DrawObserver::SetBeforeCallback(DirectDraw);
+        ok=ok&&afw_probe::DrawObserver::Attach(g_setupGeomCtx,DirectDrawAfter)&&
+            afw_probe::ComputeReadObserver::AttachPolicy(g_setupGeomCtx,DirectComputeBefore,DirectComputeAfter)&&
+            afw_native_resource::Observer::Attach(g_setupGeomCtx,DirectResource);
+        const auto address=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x5b9330;
+        const uint8_t bytes[]{0x48,0x8b,0xc4,0x89,0x50,0x10,0x55,0x56,0x57,0x41,0x54};
+        ok=ok&&!std::memcmp(reinterpret_cast<void*>(address),bytes,sizeof(bytes));
+        if(ok)ok=MH_CreateHook(reinterpret_cast<void*>(address),reinterpret_cast<void*>(&DirectPlayer),reinterpret_cast<void**>(&directPlayerOriginal))==MH_OK;
+        if(ok)ok=MH_EnableHook(reinterpret_cast<void*>(address))==MH_OK;
+        SKSE::log::info("AFW DirectStereo runtime installed={} error={} nativeTargets=1 mode=request timing=queue_elapsed trigger=world_menu_close",ok,afw_direct::runtime.Error());
+    }
+	static bool TryNativeSceneDepthDraw(ID3D11DeviceContext* ctx, const afw_probe::ObservedDraw& draw)
+	{
+		if(afw_direct::Requested())return DirectDraw(ctx,draw);
+		if(afw_native_mirror::issuing)return false;
+		if(afw_engine::IsolationClient::Mode())return false;
+		// Synthetic collector/replay draws must never initialize the material
+		// epoch or issue a second original game draw through the new exception.
+		if (afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing) return false;
+		if(afw_native_execution::capture.Requested()){
+			if(afw_native_execution::capture.Active()){
+				const auto frame=NativeExecutionFrame();RefreshNativeExecutionHooks(ctx,frame.engine);
+				afw_native_execution::capture.Draw(ctx,frame,
+					{{"kind",uint32_t(draw.kind)},{"count",draw.count},{"instances",draw.instances},
+					 {"start",draw.start},{"base",draw.base},{"firstInstance",draw.firstInstance},{"offset",draw.offset},
+					 {"localPlayer",finishedPlayerScope.Player()}},
+					afw_probe::FinalColorHooks::ActiveStage(),draw.arguments);
+			}
+			return false; // exactly one original draw, no legacy rendering policy
+		}
+		if(g_pBridge&&finishedEyeUtility.active&&g_pBridge->status==1&&!g_pBridge->isMainMenu&&
+		    !g_pBridge->isLoadingScreen&&!AFWMenuBlocksWorld())
+			afw_probe::finishedEyeGeometry.ObserveDepth(ctx,g_pBridge->afwControlSequence,
+			    g_afwMainDepthIdentity.load(std::memory_order_acquire),finishedEyeUtility.player,draw);
+		if(finishedEyeUtility.active)RecordFinishedUtilityRetained(ctx,draw);
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing)
+		{
+			static constexpr const char* kinds[]{"DrawIndexed","Draw","DrawIndexedInstanced","DrawInstanced","DrawIndexedInstancedIndirect","DrawInstancedIndirect"};
+			afw_probe::materialOracle.BeforeDraw(ctx,kinds[static_cast<size_t>(draw.kind)],
+			    draw.count,draw.instances,draw.start,draw.base,draw.firstInstance);
+			afw_probe::menuBoundaryCapture.BeforeDraw(ctx,kinds[static_cast<size_t>(draw.kind)],
+			    draw.count,draw.instances,draw.start,draw.base,draw.firstInstance);
+			if(g_pBridge)afw_probe::handGeometryCapture.Observe(ctx,g_pBridge->afwControlSequence,
+			    g_afwMainDepthIdentity.load(std::memory_order_acquire),afw_probe::body.PlayerScope(),
+			    afw_probe::body.GeometryIdentity(),draw);
+			if(g_pBridge)afw_probe::finishedEyeGeometry.Observe(ctx,g_pBridge->afwControlSequence,
+			    g_afwMainDepthIdentity.load(std::memory_order_acquire),afw_probe::body.PlayerScope(),afw_probe::body.GeometryIdentity(),draw);
+			if(afw_probe::menuBoundaryCapture.BeginDrawTargetSnapshot())RecordMenuBoundaryTargets();
+		}
+		if(afw_probe::finishedEyeGeometry.IssueSelected(ctx,draw))return true;
+		if(afw_engine::Controller::TryFinishedFinalDraw(ctx,draw))return true;
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing)
+			afw_probe::materialBoundaryProbe.BeforeDraw(ctx);
+		if (TryCurrentUILayerDraw(ctx,draw)) return true;
+		if (TryNativeImageSpaceDraw(ctx,draw)) return true;
+		if (g_pBridge && ctx==g_setupGeomCtx && g_pBridge->status==1 && g_pBridge->afwRenderSkipEnabled &&
+		    !g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen && !AFWMenuBlocksWorld() &&
+		    afw_probe::nativeMaterialTrial.TryShadow(ctx,g_pBridge->afwControlSequence,
+		        g_afwMainDepthIdentity.load(std::memory_order_acquire),afw_probe::nativeSceneDepth.utility,draw)) return true;
+		if (g_pBridge && ctx==g_setupGeomCtx && g_pBridge->status==1 && g_pBridge->afwRenderSkipEnabled &&
+		    !g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen && !AFWMenuBlocksWorld() &&
+		    afw_probe::nativeMaterialTrial.Try(ctx,g_pBridge->afwControlSequence,
+		        g_afwMainDepthIdentity.load(std::memory_order_acquire),afw_probe::body.PlayerScope(),draw)) return true;
+		ObserveWorldDepthProvenance(ctx, draw);
+		if (!afw_probe::nativeSceneDepth.enabled || !afw_probe::nativeSceneDepth.utility ||
+		    !g_pBridge || ctx != g_setupGeomCtx || afw_probe::nativePlayerReplayDepth ||
+		    !g_pBridge->afwRenderSkipEnabled || g_pBridge->status != 1 ||
+		    g_pBridge->isMainMenu || g_pBridge->isLoadingScreen || AFWMenuBlocksWorld()) return false;
+		return afw_probe::nativeSceneDepth.Try(ctx,g_pBridge->afwControlSequence,
+			g_afwMainDepthIdentity.load(std::memory_order_acquire),draw);
+	}
 
 	static void SampleDrawIndexedTopology(ID3D11DeviceContext* ctx)
 	{
@@ -7422,6 +8408,11 @@ uint main() : SV_Target { return 255; }
 	void STDMETHODCALLTYPE Hook_DrawIndexed_SKSE(
 		ID3D11DeviceContext* ctx, UINT indexCount, UINT startIndex, INT baseVertex)
 	{
+		if(afw_draw_detail::ForwardNested<0>(g_origDI,ctx,indexCount,startIndex,baseVertex))return;
+		afw_engine::Controller::ObserveDraw(true);
+		if(afw_engine::IsolationClient::Mode()){afw_engine::Controller::ObserveEarlyDraw(ctx,uint32_t(afw_probe::ObservedDraw::Kind::Indexed),indexCount,1);afw_probe::DrawObserverGuard guard;afw_draw_detail::Issue<0>(g_origDI,ctx,indexCount,startIndex,baseVertex);return;}
+		if (afw_native_mirror::issuing || afw_gpu_replay::internal || afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing) { afw_draw_detail::Issue<0>(g_origDI,ctx,indexCount,startIndex,baseVertex); return; }
+        if(afw_direct::Requested()){DirectDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::Indexed,.original=reinterpret_cast<uintptr_t>(g_origDI),.count=indexCount,.start=startIndex,.base=baseVertex});return;}
 		if (ctx == g_setupGeomCtx) {
 			g_topoDI.fetch_add(1, std::memory_order_relaxed);
 			g_diag_diCalls++;
@@ -7430,8 +8421,16 @@ uint main() : SV_Target { return 255; }
 			SampleDrawIndexedTopology(ctx);
 		}
 
-		// Call original draw first — never modify the game's draw
-		g_origDI(ctx, indexCount, startIndex, baseVertex);
+		if (!TryNativeSceneDepthDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::Indexed,
+		    .original=reinterpret_cast<uintptr_t>(g_origDI),.count=indexCount,.start=startIndex,.base=baseVertex}))
+			afw_draw_detail::Issue<0>(g_origDI,ctx, indexCount, startIndex, baseVertex);
+        ObserveLateColorDraw(ctx,indexCount,startIndex,baseVertex);
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing) { afw_probe::finishedEyeGeometry.AfterDraw(ctx); afw_probe::handGeometryCapture.AfterDraw(ctx); afw_probe::materialOracle.AfterDraw(ctx); afw_probe::menuBoundaryCapture.AfterDraw(ctx); }
+		afw_probe::nativePlayerProbe.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire),
+			afw_probe::body.PlayerScope(), [&] { afw_draw_detail::Issue<0>(g_origDI,ctx,indexCount,startIndex,baseVertex); }, {.kind=afw_probe::ObservedDraw::Kind::Indexed, .count=indexCount, .start=startIndex, .base=baseVertex}, afw_probe::body.GeometryIdentity());
+		afw_probe::body.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire), [&] {
+			afw_draw_detail::Issue<0>(g_origDI,ctx, indexCount, startIndex, baseVertex);
+		});
 
 		// FP classification: check if current IB matches a known FP IB (by size)
 		bool isFPDraw = g_inFPDraw; // frame 1: SetupGeometry flag
@@ -7488,7 +8487,7 @@ uint main() : SV_Target { return 255; }
 		ctx->OMSetDepthStencilState(g_fpNoDepthDSS, 0);
 
 		// Re-draw
-		g_origDI(ctx, indexCount, startIndex, baseVertex);
+		afw_draw_detail::Issue<0>(g_origDI,ctx, indexCount, startIndex, baseVertex);
 
 		// Restore
 		ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, savedDSV);
@@ -7511,15 +8510,31 @@ uint main() : SV_Target { return 255; }
 	void STDMETHODCALLTYPE Hook_Draw_SKSE(
 		ID3D11DeviceContext* ctx, UINT vertexCount, UINT startVertex)
 	{
+		if(afw_draw_detail::ForwardNested<1>(g_origDraw,ctx,vertexCount,startVertex))return;
+		if(afw_engine::IsolationClient::Mode()){afw_engine::Controller::ObserveEarlyDraw(ctx,uint32_t(afw_probe::ObservedDraw::Kind::Vertices),vertexCount,1);afw_probe::DrawObserverGuard guard;afw_draw_detail::Issue<1>(g_origDraw,ctx,vertexCount,startVertex);return;}
+		if (afw_native_mirror::issuing || afw_gpu_replay::internal || afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing) { afw_draw_detail::Issue<1>(g_origDraw,ctx,vertexCount,startVertex); return; }
+        if(afw_direct::Requested()){DirectDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::Vertices,.original=reinterpret_cast<uintptr_t>(g_origDraw),.count=vertexCount,.start=startVertex});return;}
 		if (ctx == g_setupGeomCtx)
 			g_topoDraw.fetch_add(1, std::memory_order_relaxed);
-		g_origDraw(ctx, vertexCount, startVertex);
+		if (!TryNativeSceneDepthDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::Vertices,
+		    .original=reinterpret_cast<uintptr_t>(g_origDraw),.count=vertexCount,.start=startVertex}))
+			afw_draw_detail::Issue<1>(g_origDraw,ctx, vertexCount, startVertex);
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing) { afw_probe::finishedEyeGeometry.AfterDraw(ctx); afw_probe::handGeometryCapture.AfterDraw(ctx); afw_probe::materialOracle.AfterDraw(ctx); afw_probe::menuBoundaryCapture.AfterDraw(ctx); }
+		afw_probe::nativePlayerProbe.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire),
+			afw_probe::body.PlayerScope(), [&] { afw_draw_detail::Issue<1>(g_origDraw,ctx,vertexCount,startVertex); }, {.kind=afw_probe::ObservedDraw::Kind::Vertices, .count=vertexCount, .start=startVertex}, afw_probe::body.GeometryIdentity());
+		afw_probe::body.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire), [&] {
+			afw_draw_detail::Issue<1>(g_origDraw,ctx, vertexCount, startVertex);
+		});
 	}
 
 	void STDMETHODCALLTYPE Hook_DrawInstanced_SKSE(
 		ID3D11DeviceContext* ctx, UINT vertexCountPerInstance, UINT instanceCount,
 		UINT startVertex, UINT startInstance)
 	{
+		if(afw_draw_detail::ForwardNested<3>(g_origDrawInstanced,ctx,vertexCountPerInstance,instanceCount,startVertex,startInstance))return;
+		if(afw_engine::IsolationClient::Mode()){afw_engine::Controller::ObserveEarlyDraw(ctx,uint32_t(afw_probe::ObservedDraw::Kind::Instanced),vertexCountPerInstance,instanceCount);afw_probe::DrawObserverGuard guard;afw_draw_detail::Issue<3>(g_origDrawInstanced,ctx,vertexCountPerInstance,instanceCount,startVertex,startInstance);return;}
+		if (afw_native_mirror::issuing || afw_gpu_replay::internal || afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing) { afw_draw_detail::Issue<3>(g_origDrawInstanced,ctx,vertexCountPerInstance,instanceCount,startVertex,startInstance); return; }
+        if(afw_direct::Requested()){DirectDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::Instanced,.original=reinterpret_cast<uintptr_t>(g_origDrawInstanced),.count=vertexCountPerInstance,.instances=instanceCount,.start=startVertex,.firstInstance=startInstance});return;}
 		if (ctx == g_setupGeomCtx) {
 			if (instanceCount == 1)
 				g_topoDrawInst1.fetch_add(1, std::memory_order_relaxed);
@@ -7528,24 +8543,56 @@ uint main() : SV_Target { return 255; }
 			else
 				g_topoDrawInstOther.fetch_add(1, std::memory_order_relaxed);
 		}
-		g_origDrawInstanced(ctx, vertexCountPerInstance, instanceCount,
-			startVertex, startInstance);
+		if (!TryNativeSceneDepthDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::Instanced,
+		    .original=reinterpret_cast<uintptr_t>(g_origDrawInstanced),.count=vertexCountPerInstance,
+		    .instances=instanceCount,.start=startVertex,.firstInstance=startInstance}))
+			afw_draw_detail::Issue<3>(g_origDrawInstanced,ctx, vertexCountPerInstance, instanceCount,startVertex, startInstance);
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing) { afw_probe::finishedEyeGeometry.AfterDraw(ctx); afw_probe::handGeometryCapture.AfterDraw(ctx); afw_probe::materialOracle.AfterDraw(ctx); afw_probe::menuBoundaryCapture.AfterDraw(ctx); }
+		afw_probe::nativePlayerProbe.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire),
+			afw_probe::body.PlayerScope(), [&] { afw_draw_detail::Issue<3>(g_origDrawInstanced,ctx,vertexCountPerInstance,instanceCount,startVertex,startInstance); }, {.kind=afw_probe::ObservedDraw::Kind::Instanced, .count=vertexCountPerInstance, .instances=instanceCount, .start=startVertex, .firstInstance=startInstance}, afw_probe::body.GeometryIdentity());
+		afw_probe::body.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire), [&] {
+			afw_draw_detail::Issue<3>(g_origDrawInstanced,ctx, vertexCountPerInstance, instanceCount, startVertex, startInstance);
+		});
 	}
 
 	void STDMETHODCALLTYPE Hook_DrawIndexedInstancedIndirect_SKSE(
 		ID3D11DeviceContext* ctx, ID3D11Buffer* argumentBuffer, UINT alignedByteOffset)
 	{
+		if(afw_draw_detail::ForwardNested<4>(g_origDIIIndirect,ctx,argumentBuffer,alignedByteOffset))return;
+		if(afw_engine::IsolationClient::Mode()){afw_engine::Controller::ObserveEarlyDraw(ctx,uint32_t(afw_probe::ObservedDraw::Kind::IndexedIndirect));afw_probe::DrawObserverGuard guard;afw_draw_detail::Issue<4>(g_origDIIIndirect,ctx,argumentBuffer,alignedByteOffset);return;}
+		if (afw_native_mirror::issuing || afw_gpu_replay::internal || afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing) { afw_draw_detail::Issue<4>(g_origDIIIndirect,ctx,argumentBuffer,alignedByteOffset); return; }
+        if(afw_direct::Requested()){DirectDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::IndexedIndirect,.original=reinterpret_cast<uintptr_t>(g_origDIIIndirect),.offset=alignedByteOffset,.arguments=argumentBuffer});return;}
 		if (ctx == g_setupGeomCtx)
 			g_topoDIIIndirect.fetch_add(1, std::memory_order_relaxed);
-		g_origDIIIndirect(ctx, argumentBuffer, alignedByteOffset);
+		if (!TryNativeSceneDepthDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::IndexedIndirect,
+		    .original=reinterpret_cast<uintptr_t>(g_origDIIIndirect),.offset=alignedByteOffset,.arguments=argumentBuffer}))
+			afw_draw_detail::Issue<4>(g_origDIIIndirect,ctx, argumentBuffer, alignedByteOffset);
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing) { afw_probe::finishedEyeGeometry.AfterDraw(ctx); afw_probe::handGeometryCapture.AfterDraw(ctx); afw_probe::materialOracle.AfterDraw(ctx); afw_probe::menuBoundaryCapture.AfterDraw(ctx); }
+		afw_probe::nativePlayerProbe.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire),
+			afw_probe::body.PlayerScope(), [&] { afw_draw_detail::Issue<4>(g_origDIIIndirect,ctx,argumentBuffer,alignedByteOffset); }, {.kind=afw_probe::ObservedDraw::Kind::IndexedIndirect, .offset=alignedByteOffset, .arguments=argumentBuffer}, afw_probe::body.GeometryIdentity());
+		afw_probe::body.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire), [&] {
+			afw_draw_detail::Issue<4>(g_origDIIIndirect,ctx, argumentBuffer, alignedByteOffset);
+		});
 	}
 
 	void STDMETHODCALLTYPE Hook_DrawInstancedIndirect_SKSE(
 		ID3D11DeviceContext* ctx, ID3D11Buffer* argumentBuffer, UINT alignedByteOffset)
 	{
+		if(afw_draw_detail::ForwardNested<5>(g_origDrawIndirect,ctx,argumentBuffer,alignedByteOffset))return;
+		if(afw_engine::IsolationClient::Mode()){afw_engine::Controller::ObserveEarlyDraw(ctx,uint32_t(afw_probe::ObservedDraw::Kind::Indirect));afw_probe::DrawObserverGuard guard;afw_draw_detail::Issue<5>(g_origDrawIndirect,ctx,argumentBuffer,alignedByteOffset);return;}
+		if (afw_native_mirror::issuing || afw_gpu_replay::internal || afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing) { afw_draw_detail::Issue<5>(g_origDrawIndirect,ctx,argumentBuffer,alignedByteOffset); return; }
+        if(afw_direct::Requested()){DirectDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::Indirect,.original=reinterpret_cast<uintptr_t>(g_origDrawIndirect),.offset=alignedByteOffset,.arguments=argumentBuffer});return;}
 		if (ctx == g_setupGeomCtx)
 			g_topoDrawIndirect.fetch_add(1, std::memory_order_relaxed);
-		g_origDrawIndirect(ctx, argumentBuffer, alignedByteOffset);
+		if (!TryNativeSceneDepthDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::Indirect,
+		    .original=reinterpret_cast<uintptr_t>(g_origDrawIndirect),.offset=alignedByteOffset,.arguments=argumentBuffer}))
+			afw_draw_detail::Issue<5>(g_origDrawIndirect,ctx, argumentBuffer, alignedByteOffset);
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing) { afw_probe::finishedEyeGeometry.AfterDraw(ctx); afw_probe::handGeometryCapture.AfterDraw(ctx); afw_probe::materialOracle.AfterDraw(ctx); afw_probe::menuBoundaryCapture.AfterDraw(ctx); }
+		afw_probe::nativePlayerProbe.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire),
+			afw_probe::body.PlayerScope(), [&] { afw_draw_detail::Issue<5>(g_origDrawIndirect,ctx,argumentBuffer,alignedByteOffset); }, {.kind=afw_probe::ObservedDraw::Kind::Indirect, .offset=alignedByteOffset, .arguments=argumentBuffer}, afw_probe::body.GeometryIdentity());
+		afw_probe::body.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire), [&] {
+			afw_draw_detail::Issue<5>(g_origDrawIndirect,ctx, argumentBuffer, alignedByteOffset);
+		});
 	}
 
 	// AFW render suppression must be restricted to Skyrim's main scene target.
@@ -7576,7 +8623,7 @@ uint main() : SV_Target { return 255; }
 			g_pBridge->magic != OCRenderTargetBridge::MAGIC ||
 			g_pBridge->version != OCRenderTargetBridge::VERSION ||
 			g_pBridge->status != 1 ||
-			g_pBridge->isMainMenu || g_pBridge->isLoadingScreen || g_pBridge->isMenuOpen) {
+			g_pBridge->isMainMenu || g_pBridge->isLoadingScreen || AFWMenuBlocksWorld()) {
 			return false;
 		}
 
@@ -7587,15 +8634,92 @@ uint main() : SV_Target { return 255; }
 		if (enabled == 0 || eye < 0 || eye > 1 || !IsAFWMainDepthTargetBound(ctx)) {
 			return false;
 		}
+		// Projected UI shares kMAIN depth, but writes the separately qualified UI
+		// color layer. Preserve both original instances as well as OC's full raster.
+		static afw_ui::ProducerFn stereoUI=nullptr;
+		if(!stereoUI)if(auto module=GetModuleHandleW(L"openvr_api.dll"))
+			stereoUI=reinterpret_cast<afw_ui::ProducerFn>(GetProcAddress(module,afw_ui::ProducerExport));
+		if(stereoUI && stereoUI(ctx,g_pBridge->afwControlSequence))return false;
 
 		renderEye = static_cast<uint32_t>(eye);
 		return true;
+	}
+
+	static bool QueryFinishedScene(bool live,ID3D11DeviceContext*& context,uint32_t& eye,uint32_t& sequence)
+	{
+		context=g_setupGeomCtx;
+		const bool bridge=g_pBridge&&g_pBridge->magic==OCRenderTargetBridge::MAGIC&&g_pBridge->version==OCRenderTargetBridge::VERSION;
+		const auto state=afw_finished_scene::Classify(context&&context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE,bridge,
+			bridge?g_pBridge->status:0,bridge&&g_pBridge->isMainMenu,bridge&&g_pBridge->isLoadingScreen,bridge&&g_pBridge->isMenuOpen);
+		sequence=bridge?g_pBridge->afwControlSequence:0;eye=sequence&1u;
+		return state==(live?afw_finished_scene::State::Live:afw_finished_scene::State::Suspended);
+	}
+	static bool QueryEngineEye(bool frameOnly,ID3D11DeviceContext*& context,uint32_t& eye,uint32_t& sequence)
+	{
+		context=g_setupGeomCtx;
+		if(afw_engine::Controller::FinishedPipelineRequested()){
+			if(!context||!g_pBridge||g_pBridge->magic!=OCRenderTargetBridge::MAGIC||g_pBridge->version!=OCRenderTargetBridge::VERSION||
+				g_pBridge->status!=1||g_pBridge->isMainMenu||g_pBridge->isLoadingScreen||AFWMenuBlocksWorld()||
+				!afw_probe::finishedEyeGeometry.ReadFrame(context,g_pBridge->afwControlSequence,eye,sequence))return false;
+			if(frameOnly)return true;
+			// Player Utility/Lighting have their own original-instance/SO producer.
+			// Never let the engine's mono input layout alter those original draws.
+			if(g_inFPDraw||afw_probe::body.PlayerScope()||finishedEyeUtility.player||afw_probe::nativePlayerReplayDepth||
+				afw_probe::nativeSceneDepthIssuing||!IsAFWMainDepthTargetBound(context))return false;
+			static afw_ui::ProducerFn currentUI=nullptr;
+			if(!currentUI)if(auto module=GetModuleHandleW(L"openvr_api.dll"))currentUI=reinterpret_cast<afw_ui::ProducerFn>(GetProcAddress(module,afw_ui::ProducerExport));
+			return !currentUI||!currentUI(context,g_pBridge->afwControlSequence);
+		}
+		if(afw_engine::IsolationClient::Mode()){
+			afw_isolation::Frame f;
+			if(!context||!g_pBridge||g_pBridge->magic!=OCRenderTargetBridge::MAGIC||
+				g_pBridge->version!=OCRenderTargetBridge::VERSION||g_pBridge->status!=1||
+				g_pBridge->isMainMenu||g_pBridge->isLoadingScreen||g_pBridge->isMenuOpen||
+				!afw_engine::IsolationClient::Read(f))return false;
+			eye=f.eye;sequence=f.sequence;
+			return frameOnly||IsAFWMainDepthTargetBound(context);
+		}
+		if(!context||!g_pBridge||g_pBridge->magic!=OCRenderTargetBridge::MAGIC||
+			g_pBridge->version!=OCRenderTargetBridge::VERSION||g_pBridge->status!=1||
+			g_pBridge->isMainMenu||g_pBridge->isLoadingScreen||AFWMenuBlocksWorld()||
+			!g_pBridge->afwRenderSkipEnabled||g_pBridge->afwRenderEye>1)return false;
+		eye=g_pBridge->afwRenderEye;sequence=g_pBridge->afwControlSequence;
+		if(frameOnly)return true;
+		if(g_inFPDraw||afw_probe::body.PlayerScope()||afw_probe::nativeSceneDepth.utility||
+			afw_probe::nativePlayerReplayDepth||afw_probe::nativeSceneDepthIssuing)return false;
+		return TryGetAFWRenderEye(context,eye);
+	}
+	static void ReportEngineEyeGpu(bool enabled)
+	{
+		static afw_scene_depth::PerfFn read=nullptr;
+		static afw_scene_depth::PerfControlFn control=nullptr;
+		if(!read||!control)if(auto module=GetModuleHandleW(L"openvr_api.dll")) {
+			read=reinterpret_cast<afw_scene_depth::PerfFn>(GetProcAddress(module,afw_scene_depth::PerfExport));
+			control=reinterpret_cast<afw_scene_depth::PerfControlFn>(GetProcAddress(module,afw_scene_depth::PerfControlExport));
+		}
+		// The completed-query reader alone does not start timestamp queries.
+		// Lease only the bounded comparison; rendering readiness is independent.
+		static bool leased=false;
+		if(control&&(enabled||leased))control(enabled);
+		leased=enabled&&control;
+		static uint64_t lastSerial=0;
+		afw_scene_depth::PerformanceV1 sample;
+		if(read&&read(&sample)&&sample.serial!=lastSerial){
+			lastSerial=sample.serial;
+			SKSE::log::info("AFW EngineEye appGpu serial={} beginTickMs={} gpuMs={:.5f}",sample.serial,sample.beginTickMs,sample.gpuElapsedMs);
+		}
 	}
 
 	void STDMETHODCALLTYPE Hook_DrawIndexedInstanced_SKSE(
 		ID3D11DeviceContext* ctx, UINT indexCountPerInstance, UINT instanceCount,
 		UINT startIndex, INT baseVertex, UINT startInstance)
 	{
+		if(afw_draw_detail::ForwardNested<2>(g_origDII,ctx,indexCountPerInstance,instanceCount,startIndex,baseVertex,startInstance))return;
+		struct FinishSelectedEye {ID3D11DeviceContext* context;~FinishSelectedEye(){afw_probe::finishedEyeGeometry.FinishDraw(context);}} finishSelectedEye{ctx};
+		afw_engine::Controller::ObserveDraw(false);
+		if(afw_engine::IsolationClient::Mode()){afw_engine::Controller::ObserveEarlyDraw(ctx,uint32_t(afw_probe::ObservedDraw::Kind::IndexedInstanced),indexCountPerInstance,instanceCount);afw_probe::DrawObserverGuard guard;afw_draw_detail::Issue<2>(g_origDII,ctx,indexCountPerInstance,instanceCount,startIndex,baseVertex,startInstance);return;}
+		if (afw_native_mirror::issuing || afw_gpu_replay::internal || afw_probe::nativePlayerReplayDepth || afw_probe::nativeSceneDepthIssuing) { afw_draw_detail::Issue<2>(g_origDII,ctx,indexCountPerInstance,instanceCount,startIndex,baseVertex,startInstance); return; }
+        if(afw_direct::Requested()){DirectDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::IndexedInstanced,.original=reinterpret_cast<uintptr_t>(g_origDII),.count=indexCountPerInstance,.instances=instanceCount,.start=startIndex,.firstInstance=startInstance,.base=baseVertex});return;}
 		if (ctx == g_setupGeomCtx) {
 			g_diag_diiCalls++;
 			if (g_inFPDraw)
@@ -7609,6 +8733,11 @@ uint main() : SV_Target { return 255; }
 		}
 
 		UINT issuedInstanceCount = instanceCount;
+		const bool nativeDepthIssued=TryNativeSceneDepthDraw(ctx,{.kind=afw_probe::ObservedDraw::Kind::IndexedInstanced,
+		    .original=reinterpret_cast<uintptr_t>(g_origDII),.count=indexCountPerInstance,.instances=instanceCount,
+		    .start=startIndex,.firstInstance=startInstance,.base=baseVertex});
+		issuedInstanceCount=afw_probe::finishedEyeGeometry.IssuedInstances(ctx,issuedInstanceCount);
+		const bool selectedDepth=afw_probe::finishedEyeGeometry.DepthLease();
 		uint32_t afwRenderEye = 0;
 		const bool isStereoPair = instanceCount == 2 && startInstance == 0;
 		const bool isAFWMainDraw = isStereoPair && TryGetAFWRenderEye(ctx, afwRenderEye);
@@ -7620,7 +8749,7 @@ uint main() : SV_Target { return 255; }
 		// does not bias SV_InstanceID, so right-eye AFW frames deliberately retain
 		// both instances for now. Selecting only the right eye needs a shader-side
 		// mechanism; per-draw scissor state changes cost more than they save here.
-		if (isAFWMainDraw && afwRenderEye == 0) {
+		if (isAFWMainDraw && afwRenderEye == 0 && !nativeDepthIssued) {
 			issuedInstanceCount = 1;
 			InterlockedIncrement(
 				reinterpret_cast<volatile LONG*>(&g_pBridge->afwStereoDrawsReduced));
@@ -7632,8 +8761,21 @@ uint main() : SV_Target { return 255; }
 			}
 		}
 
-		g_origDII(ctx, indexCountPerInstance, issuedInstanceCount,
-			startIndex, baseVertex, startInstance);
+		if (!nativeDepthIssued) {
+			if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing)
+				afw_probe::materialOracle.FinalIssuedDraw(ctx,indexCountPerInstance,issuedInstanceCount,startIndex,baseVertex,startInstance);
+			afw_draw_detail::Issue<2>(g_origDII,ctx, indexCountPerInstance, issuedInstanceCount,startIndex, baseVertex, startInstance);
+			afw_probe::finishedEyeGeometry.ConfirmIssued(ctx,issuedInstanceCount);
+		}
+		// Diagnostic replay uses the ORIGINAL stereo count in private targets;
+		// the native game draw and runtime ownership mask retain issued count.
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing) { afw_probe::finishedEyeGeometry.AfterDraw(ctx); afw_probe::handGeometryCapture.AfterDraw(ctx); afw_probe::materialOracle.AfterDraw(ctx); afw_probe::menuBoundaryCapture.AfterDraw(ctx); }
+		if(selectedDepth)return; // A Utility prepass is not player Lighting/mask work.
+		afw_probe::nativePlayerProbe.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire),
+			afw_probe::body.PlayerScope(), [&] { afw_draw_detail::Issue<2>(g_origDII,ctx,indexCountPerInstance,instanceCount,startIndex,baseVertex,startInstance); }, {.kind=afw_probe::ObservedDraw::Kind::IndexedInstanced, .count=indexCountPerInstance, .instances=instanceCount, .start=startIndex, .firstInstance=startInstance, .base=baseVertex}, afw_probe::body.GeometryIdentity());
+		afw_probe::body.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire), [&] {
+			afw_draw_detail::Issue<2>(g_origDII,ctx, indexCountPerInstance, issuedInstanceCount, startIndex, baseVertex, startInstance);
+		});
 
 		// FP classification: same IB size matching as DrawIndexed hook
 		bool isFPDraw = g_inFPDraw;
@@ -7681,7 +8823,7 @@ uint main() : SV_Target { return 255; }
 		ctx->OMSetDepthStencilState(g_fpNoDepthDSS, 0);
 
 		// Re-draw (same instanced call)
-		g_origDII(ctx, indexCountPerInstance, instanceCount,
+		afw_draw_detail::Issue<2>(g_origDII,ctx, indexCountPerInstance, issuedInstanceCount,
 			startIndex, baseVertex, startInstance);
 
 		// Restore
@@ -7715,8 +8857,258 @@ uint main() : SV_Target { return 255; }
 	static int g_fpIBCount = 0;
 	static bool g_fpIBsCaptured = false;  // true after first frame FP detection complete
 
+	static void ObserveBodyDraw(ID3D11DeviceContext* ctx, const afw_probe::ObservedDraw& draw)
+	{
+		struct FinishSelectedEye {ID3D11DeviceContext* context;~FinishSelectedEye(){afw_probe::finishedEyeGeometry.FinishDraw(context);}} finishSelectedEye{ctx};
+		auto issued=draw;issued.instances=afw_probe::finishedEyeGeometry.IssuedInstances(ctx,draw.instances);
+		const bool selectedDepth=afw_probe::finishedEyeGeometry.DepthLease();
+		// D3D11 swaps its public draw entrypoints after IA state changes. The
+		// bounded observer sees variants that the initial MinHook target misses.
+		afw_engine::Controller::ObserveEarlyDraw(ctx,uint32_t(draw.kind),draw.count,(draw.kind==afw_probe::ObservedDraw::Kind::IndexedInstanced||draw.kind==afw_probe::ObservedDraw::Kind::Instanced)?draw.instances:1);
+		if(draw.kind==afw_probe::ObservedDraw::Kind::Indexed)afw_engine::Controller::ObserveDraw(true);
+		else if(draw.kind==afw_probe::ObservedDraw::Kind::IndexedInstanced)afw_engine::Controller::ObserveDraw(false);
+		if(afw_engine::IsolationClient::Mode())return;
+        ObserveLateColorDraw(ctx,draw.count,draw.start,draw.base,draw.kind==afw_probe::ObservedDraw::Kind::Indexed);
+		if (!afw_probe::nativePlayerReplayDepth && !afw_probe::nativeSceneDepthIssuing) { afw_probe::finishedEyeGeometry.AfterDraw(ctx); afw_probe::handGeometryCapture.AfterDraw(ctx); afw_probe::materialOracle.AfterDraw(ctx); afw_probe::menuBoundaryCapture.AfterDraw(ctx); }
+		if(selectedDepth)return;
+		afw_probe::nativePlayerProbe.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire),
+			afw_probe::body.PlayerScope(), [&] { draw.Replay(ctx); }, draw, afw_probe::body.GeometryIdentity());
+		afw_probe::body.AfterDraw(ctx, g_afwMainDepthIdentity.load(std::memory_order_acquire), [&] {
+			issued.Replay(ctx);
+		});
+	}
+
+	static void BeginNativePlayerProbeFrame()
+	{
+		if (g_pBridge)
+			afw_probe::nativePlayerProbe.Begin(g_setupGeomCtx, g_pBridge->afwControlSequence,
+				g_pBridge->status == 1 && g_pBridge->afwRenderSkipEnabled &&
+				!g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen && !AFWMenuBlocksWorld(),
+				g_pBridge->afwRenderEye);
+	}
+
+	static SetupGeometry_fn g_origNativeUtilitySetup = nullptr;
+	static SetupGeometry_fn g_origNativeUtilityRestore = nullptr;
+	static void InstallNativeUtilityProbeHooks();
+	static void NativeSceneDepthObserverFailure()
+	{
+		if (!afw_probe::nativeSceneDepth.observerFailed)
+			SKSE::log::warn("AFW NativeSceneDepth: draw observer failed; depth exceptions disabled for this process; scene visibility remains uncertified");
+		afw_probe::nativeSceneDepth.observerFailed=true;
+	}
+
+	static void __fastcall Hook_NativeUtilitySetup(void* shader, void* renderPass, uint32_t flags)
+	{
+        if(afw_engine::IsolationClient::Mode()){
+            const auto technique=renderPass?*reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(renderPass)+0x18):0;
+            afw_engine::Controller::UtilityScope(true,technique,flags);
+            g_origNativeUtilitySetup(shader,renderPass,flags);
+            if(afw_engine::Controller::EarlyDepthActive()&&!afw_probe::DrawObserver::Attach(g_setupGeomCtx,ObserveBodyDraw))afw_engine::Controller::ObserverFailed("early_utility_setup_attach");
+            return;
+        }
+		finishedEyeUtility={};
+		if(afw_probe::finishedEyeGeometry.WantsDepth(g_setupGeomCtx)){
+			afw_probe::body.EndScope();g_inFPDraw=false;
+			auto* player=RE::PlayerCharacter::GetSingleton();
+			auto* geometry=renderPass?*reinterpret_cast<RE::NiAVObject**>(reinterpret_cast<uintptr_t>(renderPass)+0x10):nullptr;
+			const auto technique=renderPass?*reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(renderPass)+0x18):0;
+			finishedEyeUtility.Enter(geometry,player?player->Get3D(true):nullptr,player?player->Get3D(false):nullptr,technique,flags);
+		}
+		UpdateNativeDepthTrial(g_setupGeomCtx);
+		afw_probe::nativeSceneDepth.utility=afw_probe::nativeSceneDepth.enabled &&
+		    (afw_probe::depthTrial.Retain() || (g_pBridge &&
+		        afw_probe::nativeMaterialTrial.RetainSceneDepth(g_setupGeomCtx,g_pBridge->afwControlSequence)));
+		BeginNativePlayerProbeFrame(); // Before the first depth draw, not first lighting draw.
+		if (afw_probe::nativePlayerProbe.WantsGeometry()) {
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* geometry = renderPass ? *reinterpret_cast<RE::NiAVObject**>(
+				reinterpret_cast<uintptr_t>(renderPass) + 0x10) : nullptr;
+			const auto technique = renderPass ? *reinterpret_cast<uint32_t*>(
+				reinterpret_cast<uintptr_t>(renderPass) + 0x18) : 0;
+			afw_probe::nativePlayerProbe.BeginUtility(geometry,
+				player ? player->Get3D(true) : nullptr, player ? player->Get3D(false) : nullptr, technique, flags);
+		}
+		g_origNativeUtilitySetup(shader, renderPass, flags);
+		if(finishedEyeUtility.active){
+			afw_probe::DrawObserver::SetBeforeCallback(TryNativeSceneDepthDraw);
+			if(!afw_probe::DrawObserver::Attach(g_setupGeomCtx,ObserveBodyDraw))
+				afw_probe::finishedEyeGeometry.ObserverFailure();
+		}
+		AttachNativeDepthClearObserver(g_setupGeomCtx);
+		if (g_drawHooksInstalled && afw_probe::nativeSceneDepth.enabled) {
+			afw_probe::DrawObserver::SetBeforeCallback(TryNativeSceneDepthDraw);
+			if (!afw_probe::DrawObserver::Attach(g_setupGeomCtx,ObserveBodyDraw))
+				NativeSceneDepthObserverFailure();
+		}
+		if (g_drawHooksInstalled && afw_probe::nativePlayerProbe.UtilityPlayerScope() &&
+			!afw_probe::DrawObserver::Attach(g_setupGeomCtx, ObserveBodyDraw))
+			afw_probe::nativePlayerProbe.ObserverFailure();
+	}
+
+	static void __fastcall Hook_NativeUtilityRestore(void* shader, void* renderPass, uint32_t flags)
+	{
+        if(afw_engine::IsolationClient::Mode()){
+            if(afw_engine::Controller::EarlyDepthActive()&&!afw_probe::DrawObserver::Attach(g_setupGeomCtx,ObserveBodyDraw))afw_engine::Controller::ObserverFailed("early_utility_restore_attach");
+            g_origNativeUtilityRestore(shader,renderPass,flags);
+            afw_engine::Controller::UtilityScope(false);return;
+        }
+		AttachNativeDepthClearObserver(g_setupGeomCtx);
+		if (g_drawHooksInstalled && afw_probe::nativeSceneDepth.enabled &&
+		    !afw_probe::DrawObserver::Attach(g_setupGeomCtx,ObserveBodyDraw))
+			NativeSceneDepthObserverFailure();
+		afw_probe::nativeSceneDepth.utility=false;
+		if (g_drawHooksInstalled && afw_probe::nativePlayerProbe.UtilityPlayerScope() &&
+			!afw_probe::DrawObserver::Attach(g_setupGeomCtx, ObserveBodyDraw))
+			afw_probe::nativePlayerProbe.ObserverFailure();
+		afw_probe::nativePlayerProbe.EndUtility();
+		finishedEyeUtility={};
+		afw_probe::finishedEyeGeometry.FinishDraw(g_setupGeomCtx);
+		g_origNativeUtilityRestore(shader, renderPass, flags);
+	}
+
+	static void InstallNativeUtilityProbeHooks()
+	{
+		// Opt-in Utility hooks shared by the private player probe and the separate
+		// native-scene-depth experiment. Neither changes BodyProbe's lighting contract.
+		std::error_code ec;
+		const auto directory = std::filesystem::current_path(ec);
+		afw_probe::nativeSceneDepth.Refresh();
+		const bool capture=!ec && std::filesystem::exists(directory / "AFWNativePlayerProbe.request", ec) && !ec;
+		const bool selectedDepth=!ec&&std::filesystem::exists(directory / "FinishedEyeMonoDepth.request",ec)&&!ec;
+		if (!capture && !selectedDepth && !afw_probe::nativeSceneDepth.enabled && !afw_engine::Controller::AttributionRequested() && !afw_engine::Controller::EarlyEyeRequested()) return;
+		auto* table = reinterpret_cast<uintptr_t*>(RE::VTABLE_BSUtilityShader[0].address());
+		if (!table || g_origNativeUtilitySetup) return;
+		DWORD oldProtect = 0;
+		if (!VirtualProtect(table + 6, sizeof(uintptr_t) * 2, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+			SKSE::log::warn("AFW NativePlayerProbe: could not install Utility geometry hooks");
+			return;
+		}
+		g_origNativeUtilitySetup = reinterpret_cast<SetupGeometry_fn>(table[6]);
+		g_origNativeUtilityRestore = reinterpret_cast<SetupGeometry_fn>(table[7]);
+		table[6] = reinterpret_cast<uintptr_t>(&Hook_NativeUtilitySetup);
+		table[7] = reinterpret_cast<uintptr_t>(&Hook_NativeUtilityRestore);
+		VirtualProtect(table + 6, sizeof(uintptr_t) * 2, oldProtect, &oldProtect);
+		afw_probe::nativePlayerProbe.UtilityHooksInstalled();
+		SKSE::log::info("AFW Utility hooks installed; native-player capture={} native-scene-depth experiment={}; prior hooks preserved",
+			capture,afw_probe::nativeSceneDepth.enabled);
+	}
+
+    static bool InstallEarlyDepthHooks(ID3D11DeviceContext*){
+        if(!g_origNativeUtilitySetup)InstallNativeUtilityProbeHooks();
+        auto* table=reinterpret_cast<uintptr_t*>(RE::VTABLE_BSUtilityShader[0].address());
+        return g_origNativeUtilitySetup&&g_origNativeUtilityRestore&&table&&
+            table[6]==reinterpret_cast<uintptr_t>(&Hook_NativeUtilitySetup)&&
+            table[7]==reinterpret_cast<uintptr_t>(&Hook_NativeUtilityRestore);
+    }
+    static thread_local uint32_t isolationComputeShader=0;
+    static thread_local bool isolationComputeActive=false;
+    static void IsolationComputeBefore(ID3D11DeviceContext* context,const afw_probe::ObservedDispatch&){
+        isolationComputeActive=afw_engine::IsolationClient::Tracing();
+        if(!isolationComputeActive)return;
+        isolationComputeShader=afw_compute_catalog::Catalog::Bound(context);
+        afw_engine::IsolationClient::ComputeScope(isolationComputeShader,true);
+    }
+    static void IsolationComputeAfter(ID3D11DeviceContext*,const afw_probe::ObservedDispatch&){
+        if(isolationComputeActive)afw_engine::IsolationClient::ComputeScope(isolationComputeShader,false);
+        isolationComputeActive=false;
+    }
+    static void IsolationFinalScope(ID3D11DeviceContext*,const char* label,bool before){
+        uint32_t stage=afw_isolation::OtherFinal;
+        if(std::strstr(label,"Copy"))stage=afw_isolation::FinalCopy;
+        else if(std::strstr(label,"Tonemap"))stage=afw_isolation::Tonemap;
+        else if(std::strstr(label,"Fog"))stage=afw_isolation::Fog;
+        afw_engine::IsolationClient::Scope(stage,before);
+    }
+    static bool IsolationTraceHealth(ID3D11DeviceContext* context){
+        return afw_probe::ComputeReadObserver::ProfilerActiveFor(context,IsolationComputeBefore,IsolationComputeAfter)&&
+            afw_probe::FinalColorHooks::ProfilerActiveFor(context,IsolationFinalScope);
+    }
+    static bool InstallIsolationTraceHooks(ID3D11DeviceContext* context)
+    {
+        InstallNativeUtilityProbeHooks();
+        const bool compute=afw_probe::ComputeReadObserver::AttachProfiler(context,IsolationComputeBefore,IsolationComputeAfter);
+        const bool finals=afw_probe::FinalColorHooks::AttachProfiler(true,context,IsolationFinalScope);
+        SKSE::log::info("AFW Attribution boundaries utility={} compute={} finals={} namedStages={}; exclusive scope intervals, unobserved work remains residual",
+            bool(g_origNativeUtilitySetup&&g_origNativeUtilityRestore),compute,finals,afw_probe::FinalColorHooks::InstalledCount());
+        return compute&&finals&&g_origNativeUtilitySetup&&g_origNativeUtilityRestore&&IsolationTraceHealth(context);
+    }
+
 	void __fastcall Hook_SetupGeometry(void* shader, void* renderPass, uint32_t flags)
 	{
+        if(afw_direct::Requested()){
+            auto* player=RE::PlayerCharacter::GetSingleton();
+            auto* geometry=renderPass?*reinterpret_cast<RE::NiAVObject**>(reinterpret_cast<uintptr_t>(renderPass)+0x10):nullptr;
+            finishedPlayerScope.Enter(geometry,player?player->Get3D(true):nullptr,player?player->Get3D(false):nullptr);
+            g_origSetupGeometry(shader,renderPass,flags);
+            afw_probe::DrawObserver::Attach(g_setupGeomCtx,DirectDrawAfter);return;
+        }
+        finishedPlayerScope.Reset();
+        if(afw_native_execution::capture.Active()&&afw_native_execution::capture.OnOwnerThread()){
+            auto* player=RE::PlayerCharacter::GetSingleton();
+            auto* geometry=renderPass?*reinterpret_cast<RE::NiAVObject**>(reinterpret_cast<uintptr_t>(renderPass)+0x10):nullptr;
+            finishedPlayerScope.Enter(geometry,player?player->Get3D(true):nullptr,player?player->Get3D(false):nullptr);
+        }
+		if(afw_engine::IsolationClient::Mode()){
+			g_inFPDraw=false;
+			if(g_pBridge)g_pBridge->fpStencilInjectNow=0;
+			g_origSetupGeometry(shader,renderPass,flags);
+			if(!afw_probe::DrawObserver::Attach(g_setupGeomCtx,ObserveBodyDraw)){
+				afw_engine::Controller::ObserverFailed("draw_setup_attach");
+			}
+			return;
+		}
+		// A worker can visit SetupGeometry before the gameplay thread in a new
+		// frame. It must not consume the capture observer's frame update attempt.
+		static thread_local uint32_t captureControl=UINT32_MAX;
+		if(g_pBridge && afw_probe::menuBoundaryCapture.rendererWitness.Observed() && captureControl!=g_pBridge->afwControlSequence) {
+			captureControl=g_pBridge->afwControlSequence;
+			UpdateMenuBoundaryHooks(g_setupGeomCtx);
+		}
+		// Module/config may become available after initial hook installation.
+		// Retry once per control frame, never infer a depth pass from Lighting.
+		static uint32_t sceneDepthControl=UINT32_MAX;
+		if (g_pBridge && sceneDepthControl != g_pBridge->afwControlSequence) {
+			sceneDepthControl=g_pBridge->afwControlSequence;
+			afw_probe::nativeSceneDepth.Refresh();
+			UpdateNativeDepthTrial(g_setupGeomCtx);
+			if (afw_probe::nativeSceneDepth.enabled && !g_origNativeUtilitySetup) InstallNativeUtilityProbeHooks();
+			const auto& depth=afw_probe::nativeSceneDepth;
+			if (depth.enabled && depth.requests && sceneDepthControl % 600 == 0)
+				SKSE::log::info("AFW NativeSceneDepth totals: requests={} issued={} rejected={} missingClear={} observerFailed={} depthClears={} matchingClears={} clearEntries={} drawKinds=[{},{},{},{},{},{}]; coverage NOT certified",
+					depth.requests,depth.issued,depth.rejected,depth.missingClear,depth.observerFailed,
+					depth.observedDepthClears,depth.matchedDepthClears,afw_probe::DepthClearObserver<>::Count(),
+					depth.kinds[0],depth.kinds[1],depth.kinds[2],depth.kinds[3],depth.kinds[4],depth.kinds[5]);
+		}
+		afw_probe::nativeSceneDepth.utility=false;
+		finishedEyeUtility={};
+		// Never carry a previous draw's shared classification into this setup.
+		g_inFPDraw = false;
+		afw_probe::body.EndScope();
+		if (g_pBridge) {
+			g_pBridge->fpStencilInjectNow = 0;
+			BeginNativePlayerProbeFrame();
+			afw_probe::nativePlayerProbe.LightingPass(renderPass ? *reinterpret_cast<uint32_t*>(
+				reinterpret_cast<uintptr_t>(renderPass) + 0x18) : 0, flags);
+			const uint32_t legacyEyes = g_pBridge->afwRenderSkipEnabled && g_pBridge->afwRenderEye < 2
+				? (1u << g_pBridge->afwRenderEye) : 0u;
+			afw_probe::body.SetRuntimeEnabled(afw_probe::body.RuntimeEyesFor(
+				g_pBridge->afwControlSequence, legacyEyes) != 0 &&
+				g_pBridge->status == 1 && !g_pBridge->isMainMenu &&
+				!g_pBridge->isLoadingScreen && !AFWMenuBlocksWorld());
+			if (afw_probe::body.NeedsFrame(g_pBridge->afwControlSequence)) {
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				afw_probe::body.Begin(g_setupGeomCtx, g_pBridge->afwControlSequence,
+					g_pBridge->status == 1 && !g_pBridge->isMainMenu &&
+					!g_pBridge->isLoadingScreen && !AFWMenuBlocksWorld(),
+					g_pBridge->afwRenderEye,
+					player ? player->Get3D(true) : nullptr,
+					player ? player->Get3D(false) : nullptr);
+			}
+			// BSRenderPass::geometry is already used by the existing hook below.
+			if (afw_probe::body.WantsGeometry())
+				afw_probe::body.Geometry(renderPass ? *reinterpret_cast<RE::NiAVObject**>(
+					reinterpret_cast<uintptr_t>(renderPass) + 0x10) : nullptr);
+		}
 		if (!g_diagDone) DiagnoseRenderTargets();
 		g_totalSetupCalls++;
 
@@ -7855,6 +9247,24 @@ uint main() : SV_Target { return 255; }
 		}
 
 		g_origSetupGeometry(shader, renderPass, flags);
+		if(afw_native_execution::capture.Active()&&afw_native_execution::capture.OnOwnerThread())
+			RefreshNativeExecutionHooks(g_setupGeomCtx,NativeExecutionFrame().engine,true);
+		// Observe the public table currently used by this context,
+		// not just the function bodies present when the plugin started. Wait until
+		// legacy hook installation finishes and keep its forwarding chain intact.
+		if (g_drawHooksInstalled && afw_probe::body.PlayerScope()) {
+			const auto oldCount = afw_probe::DrawObserver::TableCount();
+			afw_probe::body.ObserverAttached(afw_probe::DrawObserver::Attach(g_setupGeomCtx, ObserveBodyDraw));
+			if (afw_probe::DrawObserver::TableCount() != oldCount) {
+				SKSE::log::info("AFW BodyProbe: observing live draw table {} DI={:p} DII={:p}",
+					oldCount, reinterpret_cast<void*>(afw_probe::DrawObserver::Original(oldCount, 0)),
+					reinterpret_cast<void*>(afw_probe::DrawObserver::Original(oldCount, 2)));
+			}
+		}
+		// Keep observers installed but inert between enabled frames. One-shot
+		// Detach at capture completion prevented later AFW re-enables from observing.
+		afw_probe::body.AfterSetup(g_setupGeomCtx,
+			g_afwMainDepthIdentity.load(std::memory_order_acquire));
 
 		// Log BSRenderPass fields for FP and non-FP draws to find classifiers
 		if (g_fpSetupGeomLogCount < 30) {
@@ -7905,6 +9315,26 @@ uint main() : SV_Target { return 255; }
 
 	void __fastcall Hook_RestoreGeometry(void* shader, void* renderPass, uint32_t flags)
 	{
+        if(afw_direct::Requested()){
+            finishedPlayerScope.Reset();
+            afw_probe::DrawObserver::Attach(g_setupGeomCtx,DirectDrawAfter);
+            g_origRestoreGeometry(shader,renderPass,flags);return;
+        }
+        finishedPlayerScope.Reset();
+		if(afw_engine::IsolationClient::Mode()){
+			if(!afw_probe::DrawObserver::Attach(g_setupGeomCtx,ObserveBodyDraw)){
+				afw_engine::Controller::ObserverFailed("draw_restore_attach");
+			}
+			g_origRestoreGeometry(shader,renderPass,flags);return;
+		}
+		// The renderer binds IA buffers after SetupGeometry. Learn the resulting
+		// public draw entry points here so future identical draws are observed;
+		// never guess a draw count or replay the whole index buffer at restore.
+		if (g_drawHooksInstalled && afw_probe::body.PlayerScope())
+			afw_probe::body.ObserverAttached(afw_probe::DrawObserver::Attach(g_setupGeomCtx, ObserveBodyDraw));
+		// Restore-time legacy replays are not original draw calls and must never
+		// contribute to the independent identity probe.
+		afw_probe::body.EndScope();
 		if (g_inFPDraw) {
 			g_diag_restoreFP++;
 			g_totalRestoreFP++;
@@ -8014,7 +9444,7 @@ uint main() : SV_Target { return 255; }
 			// Re-draw FP geometry to mask texture.
 			// D3D11 state (VBs, IBs, VS, input layout) is still bound from the game's draw.
 			// We swap PS/RTV/DSS, re-issue DrawIndexed, then restore.
-			if (g_fpMaskRTV && g_fpConstPS && g_fpNoDepthDSS && g_setupGeomCtx) {
+			if (g_fpMaskRTV && g_fpConstPS && g_fpNoDepthDSS && g_setupGeomCtx && g_origDI) {
 				// Get index count from the currently bound IB
 				ID3D11Buffer* boundIB = nullptr;
 				DXGI_FORMAT ibFormat = DXGI_FORMAT_UNKNOWN;
@@ -8052,7 +9482,7 @@ uint main() : SV_Target { return 255; }
 					g_setupGeomCtx->OMSetDepthStencilState(g_fpNoDepthDSS, 0);
 
 					// Re-draw using original D3D11 function (bypasses vtable)
-					g_origDI(g_setupGeomCtx, indexCount, 0, 0);
+					afw_draw_detail::Issue<0>(g_origDI,g_setupGeomCtx, indexCount, 0, 0);
 
 					// Restore
 					g_setupGeomCtx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRTVs, savedDSV);
@@ -8178,7 +9608,10 @@ uint main() : SV_Target { return 255; }
 			}
 		}
 		g_inFPDraw = false;
+		if (g_pBridge) g_pBridge->fpStencilInjectNow = 0;
 		g_origRestoreGeometry(shader, renderPass, flags);
+		if(afw_native_execution::capture.Active()&&afw_native_execution::capture.OnOwnerThread())
+			RefreshNativeExecutionHooks(g_setupGeomCtx,NativeExecutionFrame().engine,true);
 	}
 
 	void InstallSetupGeometryHook()
@@ -8232,6 +9665,8 @@ uint main() : SV_Target { return 255; }
 		} else {
 			SKSE::log::error("FPStencil: VirtualProtect BSLightingShader failed (error: {})", GetLastError());
 		}
+
+		InstallNativeUtilityProbeHooks();
 
 		// Create re-draw FP mask infrastructure
 		{
@@ -8823,6 +10258,18 @@ uint main() : SV_Target { return 255; }
 			CreateStencilStagingTexture();
 			InstallClearDSVHook();
 			InstallSetupGeometryHook();
+			afw_engine::Controller::Install(QueryEngineEye,g_setupGeomCtx,ReportEngineEyeGpu,
+				[]()->uint32_t{return static_cast<uint32_t>(afw_probe::DrawObserver::TableCount()+afw_probe::ComputeReadObserver::Counters().entries);},InstallIsolationTraceHooks,IsolationTraceHealth,InstallEarlyDepthHooks,
+				[](ID3D11Resource*& main,ID3D11Resource*& motion)->bool{
+					auto* renderer=RE::BSGraphics::Renderer::GetSingleton();
+					if(!renderer)return false;
+					auto& targets=renderer->GetRuntimeData().renderTargets;
+					main=targets[RE::RENDER_TARGETS::kMAIN].texture;
+					motion=targets[RE::RENDER_TARGETS::kMOTION_VECTOR].texture;
+					return main&&motion;
+				},[](ID3D11DeviceContext* context)->bool{return afw_probe::DrawObserver::Attach(context,ObserveBodyDraw);},QueryFinishedScene);
+			InstallNativeExecutionCapture();
+            InstallDirectStereo();
 			FindAndStoreNiCamera();  // Try immediately (may need retry after save/new game)
 
 			// Register menu state watcher for MCM laser pointer system
@@ -8889,8 +10336,12 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
 	SetupLogging();
+	// Observe newly created shader objects before CS loads its disk cache.
+	// The optional engine experiment only accepts its reflected VS+PS contract.
+	afw_engine::Controller::EarlyInstall();
 
 	SKSE::log::info("OpenCompositeInput v3.2.0 loaded");
+	SKSE::log::info("AFW DrawDispatch V104: shared nested-original guard; fixed and discovered hooks observe each original once");
 	SKSE::log::info("  VR keyboard bridge + Scaleform char injection + menu state tracking");
 	SKSE::log::info("  + Render target bridge (MV + depth) for FSR 2/3 integration");
 	SKSE::log::info("  + Laser cursor pump v2 (Scaleform-free: uiNode plane + BSInputEventQueue)");

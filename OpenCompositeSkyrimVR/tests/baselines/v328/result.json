@@ -1,0 +1,96 @@
+{
+  "version": 328,
+  "visualResult": "User: looked much better; quality issues mostly resolved. Approved as baseline.",
+  "automatedCompletionAccepted": false,
+  "reason": [
+    "Six-phase comparison did not finish"
+  ],
+  "runtimeSHA256": "8be0981b3a578fcd42750dd28fdd6e0f4e2aa58935cb58d4822c73e48de67bf3",
+  "resolution": [
+    [
+      7294,
+      3647
+    ]
+  ],
+  "phaseMediansMs": [
+    25.5232,
+    16.04096,
+    19.723264,
+    19.769344,
+    15.726592,
+    24.259072
+  ],
+  "provisional": {
+    "nativeMs": 24.891136,
+    "renderOnlyMs": 15.883776,
+    "renderPlusWarpMs": 19.746304000000002
+  },
+  "meaning": "GPU queue elapsed from player entry; WithSubmit includes reconstruction and both eye submissions. Pre-player work excluded; not GPU busy.",
+  "warpStages": [
+    {
+      "seal_source": {
+        "median": 0.18875199999999998,
+        "p10": 0.184416,
+        "p90": 0.19519999999999998
+      },
+      "player_mask": {
+        "median": 0.03328,
+        "p10": 0.02992,
+        "p90": 0.039327999999999995
+      },
+      "world_and_water": {
+        "median": 2.699776,
+        "p10": 2.419712,
+        "p90": 3.50208
+      },
+      "player_reconstruction": {
+        "median": 0.535552,
+        "p10": 0.526336,
+        "p90": 0.748544
+      },
+      "ui_composition": {
+        "median": 0.10239999999999999,
+        "p10": 0.101376,
+        "p90": 0.103424
+      },
+      "pack_output": {
+        "median": 0.0,
+        "p10": 0.0,
+        "p90": 0.0
+      }
+    },
+    {
+      "seal_source": {
+        "median": 0.187744,
+        "p10": 0.181024,
+        "p90": 0.19372799999999998
+      },
+      "player_mask": {
+        "median": 0.033696,
+        "p10": 0.028672,
+        "p90": 0.043519999999999996
+      },
+      "world_and_water": {
+        "median": 2.6408959999999997,
+        "p10": 2.4104959999999997,
+        "p90": 3.43552
+      },
+      "player_reconstruction": {
+        "median": 0.534528,
+        "p10": 0.515072,
+        "p90": 0.753664
+      },
+      "ui_composition": {
+        "median": 0.10239999999999999,
+        "p10": 0.101376,
+        "p90": 0.103424
+      },
+      "pack_output": {
+        "median": 0.0,
+        "p10": 0.0,
+        "p90": 0.0
+      }
+    }
+  ],
+  "validation": "V328 focused hardware + WARP checks passed; see retained local validation/verification.json."
+}

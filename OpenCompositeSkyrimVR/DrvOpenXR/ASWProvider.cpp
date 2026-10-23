@@ -1,4 +1,10 @@
 #include "ASWProvider.h"
+#include "AFWCaptureBudget.h"
+#include "AFWHandTrailCapture.h"
+#include "AFWProjectionDepth.h"
+#include "AFWCurrentEyeCopy.h"
+#include "../OpenOVR/Compositor/AFWRuntimeProfile.h"
+#include "../OpenOVR/Compositor/AFWPerformanceCompare.h"
 
 #include "../OpenOVR/Misc/xr_ext.h"
 #include "../OpenOVR/Misc/Config.h"
@@ -9,6 +15,9 @@
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#ifndef _DEBUG
+#include "AFWPrecompiledShaders.h"
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -23,6 +32,54 @@
 // Global instance — accessed from XrBackend for frame injection
 ASWProvider* g_aswProvider = nullptr;
 
+// Shared only so an opted-in edge sample can follow the world through UI.
+// No marker: no texture allocation/copy or recurring filesystem checks.
+static afw_hand_trail::Capture& AFWStageCapture() {
+	static afw_hand_trail::Capture capture;
+	return capture;
+}
+
+bool ASWProvider::CompositeCurrentUI(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* ui,bool measure)
+{
+	auto& capture=AFWStageCapture();
+	const bool edge=capture.Active()&&capture.FullEye();
+	const unsigned eye=capture.Eye();
+	if(edge) {
+		const D3D11_BOX rect{eye*m_eyeWidth,0,0,(eye+1)*m_eyeWidth,m_eyeHeight,1};
+		capture.Texture(ctx,"current-ui",ui,&rect);
+		capture.Texture(ctx,"rendered-eye-output",m_pendingIdentityColorEye==int(eye^1)
+		    ?ColorTexture(m_publishedSlot,eye^1):m_warpedOutput[eye^1]);
+	}
+	const auto samples=m_uiComposer.timingSamples;
+	ID3D11ShaderResourceView* initial[2]{};
+	const int fusedEye=m_pendingIdentityColorEye;
+	if(fusedEye>=0){
+		if(m_publishedSlot<0 || !m_worldSnapshot[m_publishedSlot][fusedEye])return false;
+		initial[fusedEye]=ColorView(m_publishedSlot,fusedEye);
+	}
+	const bool ok=m_uiComposer.Apply(ctx,ui,m_warpedOutput,m_srvWarpedOutput,m_eyeWidth,m_eyeHeight,measure,true,initial);
+	if(ok)m_pendingIdentityColorEye=-1;
+	static uint32_t worldUILogs=0,lastWorldPhase=UINT32_MAX;static int lastFused=-2;
+	const uint32_t worldPhase=afw_runtime::repairBenchmarkPhase.load();
+	if(ok && (++worldUILogs<=4 || worldUILogs%600==0 || lastWorldPhase!=worldPhase || (lastFused>=0)!=(fusedEye>=0)))
+		OOVR_LOGF("AFW WorldUI V92 phase=%u fused=%u eye=%d",worldPhase,unsigned(fusedEye>=0),fusedEye);
+	lastWorldPhase=worldPhase;lastFused=fusedEye;
+	static uint32_t directUILogs=0;
+	if(ok && (++directUILogs<=2 || directUILogs%600==0))
+		OOVR_LOGF("AFW UI V71 direct=%d scratchCopies=%d",m_uiComposer.LastDirect()?1:0,m_uiComposer.LastDirect()?0:2);
+	if(edge) {
+		if(ok) {
+			capture.Texture(ctx,"after-ui",m_warpedOutput[eye]);
+			const uint32_t complete=1;capture.Bytes("ui-complete",&complete,sizeof(complete));
+			capture.End(ctx);
+		} else capture.Abort("UI composition failed",ctx);
+	}
+	if(m_uiComposer.timingSamples!=samples && m_uiComposer.timingSamples%20u==0)
+		OOVR_LOGF("AFW UI layer v29: GPU composition samples=%u meanMs=%.4f",m_uiComposer.timingSamples,
+		    m_uiComposer.compositeMs/m_uiComposer.timingSamples);
+	return ok;
+}
+
 // ============================================================================
 // Embedded HLSL compute shader for frame warping
 // ============================================================================
@@ -36,6 +93,11 @@ Texture2D<float2> historyMotionVectors : register(t4);
 Texture2D<float2> cameraMotionVectors : register(t5);
 Texture2D<float4> currentOtherEyeColor : register(t6);
 Texture2D<float> currentOtherEyeDepth : register(t7);
+Texture2D<uint> historyPlayerMask : register(t8);
+Texture2D<uint> otherPlayerMask : register(t9);
+Texture2D<uint> nativeHandsMask : register(t10);
+Texture2D<float> nativeHandsDepth : register(t11);
+Texture2D<float2> nativeHandsMotion : register(t12);
 RWTexture2D<float4> output     : register(u0);
 RWStructuredBuffer<uint> alignmentStats : register(u1);
 RWTexture2D<float2> warpMotionOutput : register(u2);
@@ -65,7 +127,7 @@ cbuffer WarpParams : register(b0) {
     float yawMvScale;           // steady thumbstick-yaw history extrapolation
     float yawMode;              // >0.5 selects history instead of cross-eye guidance
     float cameraMode;           // >0.5 uses exact RSS clip-to-clip camera motion
-    float cameraMvAvailable;    // >0.5 when cameraMotionVectors is bound
+    float cameraMvAvailable;    // 0: absent; 1: camera only; 2: camera AND game history MV
     column_major float4x4 currentClipToClip;
     column_major float4x4 sourceClipToClip;
     row_major float4x4 targetToOtherMatrix;
@@ -74,12 +136,204 @@ cbuffer WarpParams : register(b0) {
     float2 otherFlip;
     float stereoMode;
     float stereoNearThreshold;
+    float historyPlayerMaskAvailable;
+    float otherPlayerMaskAvailable;
+    float2 playerMaskPadding;
 };
+
+bool IsHistoryPlayer(float2 canonicalUV) {
+    if (historyPlayerMaskAvailable < 0.5
+        || any(canonicalUV < 0.0) || any(canonicalUV >= 1.0))
+        return false;
+    float2 textureUV = lerp(canonicalUV, 1.0 - canonicalUV, sourceFlip);
+    int2 pixel = clamp((int2)(textureUV * depthResolution), int2(0,0),
+        int2(depthResolution) - 1);
+    return historyPlayerMask[pixel] != 0;
+}
+
+// A mask labels its own source texel, not a ray in the other eye. The
+// dedicated body pass projects that labeled texel together with its depth.
+bool IsOtherPlayer(int2 depthPixel) {
+    return otherPlayerMaskAvailable > 0.5 && otherPlayerMask[depthPixel] != 0;
+}
+
+// Exact coverage removes original hand texels from BOTH world-history taps
+// and the bilinear footprint. It never treats the other eye's UV as this eye.
+int NativeHistoryBorder() {
+    // Native-history v68 aliases guideFovTanUp to a source-color guard band.
+    // The older game-projection mode (-1), legacy paths and depth stay intact.
+    float inset=guideMode<-1.5?guideFovTanUp:0;
+    return int(clamp(inset,0,min(resolution.x,resolution.y)/4));
+}
+
+// V93 guards both reprojected color sources. The native eye, depth and UI
+// retain their full extent. Legacy captures/modes keep their original policy.
+int NativeCurrentColorBorder() {
+    return guideMode<-2.5?NativeHistoryBorder():0;
+}
+float NativeColorConfidence(float2 textureUV) {
+    float2 distance=min(textureUV,1-textureUV)*resolution;
+    float edge=min(distance.x,distance.y)-float(NativeHistoryBorder())-.5;
+    return smoothstep(0,max(guideFovTanDown,1),edge);
+}
+
+bool SampleHandFreeHistory(float2 canonicalUV, out float4 color, float minimumDepth) {
+    color=0;
+    if(any(canonicalUV<0)||any(canonicalUV>=1))return false;
+    float2 p=lerp(canonicalUV,1-canonicalUV,sourceFlip)*resolution-.5;
+    int2 base=(int2)floor(p);float2 f=frac(p);float weight=0;
+    int inset=NativeHistoryBorder();
+    [unroll]for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
+        int2 q=base+int2(x,y);
+        if(any(q<inset)||any(q>=int2(resolution)-inset)||historyPlayerMask[q]!=0)continue;
+        // A spatial fill may approximate missing background, but must not
+        // resurrect a nearer foreground surface rejected by current depth.
+        // Filter individual taps, including a fractional silhouette footprint.
+        if(minimumDepth>=0){
+            float z=depthTex[q];
+            if(!isfinite(z)||z<minimumDepth||z>1||!all(isfinite(prevColor[q])))continue;
+        }
+        float w=(x?f.x:1-f.x)*(y?f.y:1-f.y);
+        color+=prevColor[q]*w;weight+=w;
+    }
+    if(weight<.0001)return false;color/=weight;color.a=1;return true;
+}
 
 // Linearize the sampled depth value; the view-space Z sign is applied below.
 float LinearizeDepth(float d, float zNear, float zFar) {
     float denom = zFar - d * (zFar - zNear);
     return (abs(denom) > 0.0001) ? (zNear * zFar / denom) : zFar;
+}
+
+// v10: current retained scene depth supplies the target surface. Pull its
+// background from the PREVIOUS SAME EYE using the actual current->previous
+// render-camera matrix (head + thumbstick + locomotion), not another eye's MV
+// at a merely matching ray. Exact native hands are still composed last.
+// Alpha is internal ownership: one = validated history, zero = genuine gap.
+bool ProjectNativeHistory(float2 uv, float d, out float2 historyUV, out float expectedDepth) {
+    historyUV=uv;expectedDepth=2;
+    if(!isfinite(d)||d<0||d>1)return false;
+    float4 clip=mul(currentClipToClip,float4(uv.x*2-1,1-uv.y*2,d,1));
+    if(!all(isfinite(clip))||clip.w<=.000001)return false;
+    if(d==1){
+        // Clear depth labels sky, not geometry at the finite far plane. The
+        // clip-space depth of an infinite ray is A=far/(far-near). This cancels
+        // camera translation and preserves rotation even when yaw moves the
+        // finite far plane several ulps away from one at the viewport edge.
+        // Native history aliases the unused guide fields when guideMode<0.
+        // These coefficients come from the actual current/previous game VPs;
+        // the XR near/far defaults need not describe the submitted game depth.
+        float a=guideMode<-.5?guideFovTanLeft:farZ/(farZ-nearZ);
+        float previousA=guideMode<-.5?guideFovTanRight:a;
+        float4 ray=mul(currentClipToClip,float4(uv.x*2-1,1-uv.y*2,a,1));
+        bool infiniteRay=nearZ>0&&farZ>nearZ&&all(isfinite(ray))&&ray.w>.000001
+            && abs(ray.z/ray.w-previousA)<=4*1.1920928955078125e-7*max(1,abs(previousA));
+        if(infiniteRay)clip=ray;
+        else if(abs(clip.z/clip.w-1)>4*1.1920928955078125e-7)return false;
+        expectedDepth=1; // only exact clear-depth history may supply sky
+    }else{
+        expectedDepth=clip.z/clip.w;
+        if(expectedDepth<0||expectedDepth>1)return false;
+    }
+    historyUV=float2(clip.x/clip.w*.5+.5,.5-clip.y/clip.w*.5);
+    return all(isfinite(historyUV));
+}
+
+)"
+R"(
+bool SampleValidatedNativeWorld(uint2 pixel, out float4 color, out float2 historyUV) {
+    color=0;
+    float2 uv=(float2(pixel)+.5)/resolution;
+    historyUV=uv;
+    float d=nativeHandsDepth[pixel];
+    if(nativeHandsMask[pixel]!=0 || !isfinite(d) || d<0 || d>1)return false;
+    float expectedDepth;
+    if(!ProjectNativeHistory(uv,d,historyUV,expectedDepth)||any(historyUV<0)||any(historyUV>=1))return false;
+    const bool clearDepthSky=d==1;
+    float2 p=historyUV*resolution-.5, f=frac(p);
+    int2 base=int2(floor(p));float weight=0;
+    int inset=NativeHistoryBorder();
+    // Standard-Z depth quantization plus 1% relative view-depth tolerance.
+    // Never compare linear distances using a fixed raw-depth cutoff.
+    const float quantization=1.1920928955078125e-7;
+    float tolerance=quantization+.01*max(1-expectedDepth,0);
+    [unroll]for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
+        int2 q=base+int2(x,y);
+        if(any(q<inset)||any(q>=int2(resolution)-inset)||historyPlayerMask[q]!=0)continue;
+        float z=depthTex[q];float4 c=prevColor[q];
+        if(!isfinite(z)||z<0||z>1||(clearDepthSky ? z != 1.0 : abs(z-expectedDepth)>tolerance)||!all(isfinite(c)))continue;
+        float w=(x?f.x:1-f.x)*(y?f.y:1-f.y);
+        color+=float4(c.rgb,1)*w;weight+=w;
+    }
+    if(weight<.5){color=0;return false;}
+    color/=weight;color.a=1;return true;
+}
+
+// Current target depth survives world-color suppression. When temporal depth
+// validation fails (e.g. an animated silhouette), pull the CURRENT surface
+// from the other eye rather than relying only on sparse forward-projected
+// source pixel centers. A magnified surface otherwise leaves scatter holes.
+// Also used for depth-consistent animated surfaces: old color can still pass
+// depth validation after an actor moves tangentially across the image.
+bool SampleCurrentWorldGapWeighted(uint2 pixel, out float4 color, out float confidence) {
+    color=0;
+    confidence=0;
+    if(stereoMode<.5 || otherPlayerMaskAvailable<.5 || nativeHandsMask[pixel]!=0)return false;
+    float d=nativeHandsDepth[pixel];
+    if(!isfinite(d)||d<0||d>1)return false;
+    const bool sky=d==1;
+    float z=sky?1:LinearizeDepth(d,nearZ,farZ)*depthScale;
+    float2 uv=(float2(pixel)+.5)/resolution;
+    float3 p=mul(targetToOtherMatrix,float4(
+        lerp(targetFovTanLeft,targetFovTanRight,uv.x)*z,
+        lerp(targetFovTanUp,targetFovTanDown,uv.y)*z,-z,sky?0:1)).xyz;
+    float expectedZ=-p.z;
+    if(!all(isfinite(p))||expectedZ<=.001)return false;
+    float2 otherUV=float2(
+        (p.x/expectedZ-otherFovTanLeft)/(otherFovTanRight-otherFovTanLeft),
+        (p.y/expectedZ-otherFovTanUp)/(otherFovTanDown-otherFovTanUp));
+    if(!all(isfinite(otherUV))||any(otherUV<0)||any(otherUV>=1))return false;
+    float2 textureUV=lerp(otherUV,1-otherUV,otherFlip);
+    float2 samplePixel=textureUV*resolution-.5;
+    int2 base=int2(floor(samplePixel));float2 f=frac(samplePixel);float weight=0;
+    int inset=NativeCurrentColorBorder();
+    [unroll]for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
+        int2 q=base+int2(x,y);
+        if(any(q<inset)||any(q>=int2(resolution)-inset)||otherPlayerMask[q]!=0)continue;
+        float raw=currentOtherEyeDepth[q];float4 c=currentOtherEyeColor[q];
+        if(!isfinite(raw)||raw<0||raw>1||!all(isfinite(c)))continue;
+        // Never blend across an NPC/background or world/hand boundary, or
+        // accept a nearest-color fallback from an unrelated depth layer.
+        if(sky){if(raw!=1)continue;}
+        else{if(raw==1||abs(LinearizeDepth(raw,nearZ,farZ)*depthScale-expectedZ)>.01*expectedZ)continue;}
+        float w=(x?f.x:1-f.x)*(y?f.y:1-f.y);
+        color+=float4(c.rgb,1)*w;weight+=w;
+    }
+    if(weight<.5){color=0;return false;}
+    color/=weight;color.a=1;
+    confidence=guideMode<-2.5?NativeColorConfidence(textureUV):1;
+    return true;
+}
+bool SampleCurrentWorldGap(uint2 pixel, out float4 color) {
+    float confidence;
+    return SampleCurrentWorldGapWeighted(pixel,color,confidence);
+}
+
+bool NativeHistorySurfaceMoved(float2 historyUV) {
+    // Both fields describe the SAME cached eye/frame in texture UV units.
+    // Subtract camera motion so locomotion/rotation alone does not replace
+    // stationary history with stereo color. A missing game field is not zero MV.
+    if(temporalMode<.5 || mvScale<=0 || cameraMvAvailable<1.5)return false;
+    int2 q=clamp(int2(historyUV*resolution),int2(0,0),int2(resolution)-1);
+    float2 game=historyMotionVectors[q], camera=cameraMotionVectors[q];
+    if(!all(isfinite(game))||!all(isfinite(camera)))return false;
+    float2 motionPixels=(game-camera)*resolution;
+    // The bridge and reconstructed camera fields differ slightly under large
+    // camera motion. Use the camera-relative noise floor already used by the
+    // camera-MV producer, plus the existing half-pixel absolute floor. Otherwise
+    // stationary ground selects other-eye post-processing at its viewport edge.
+    float2 cameraPixels=camera*resolution;
+    return dot(motionPixels,motionPixels)>max(.25,.0025*dot(cameraPixels,cameraPixels));
 }
 
 float2 ProjectTargetRayToSource(float tanX, float tanY, float linearDepth) {
@@ -150,7 +404,64 @@ bool IsStableLocalBody(float2 canonicalUV) {
 )"
 R"(
 
-[numthreads(8, 8, 1)]
+// Shared by the general warp and the specialized native-world entry.
+// Keep the accepted reconstruction and all its validation in one place.
+bool WriteNativeWorld(uint3 tid, float2 uv) {
+    float4 world;float2 historyUV;
+    bool valid=SampleValidatedNativeWorld(tid.xy,world,historyUV);
+    // A sky shader's game MV need not encode the camera field. Only finite
+    // surfaces use the actor-motion preference; sky uses static confidence.
+    bool moving=valid && nativeHandsDepth[tid.xy]<1 && NativeHistorySurfaceMoved(historyUV);
+    if(moving){
+        float4 currentWorld;
+        // Current target depth owns the correspondence. Keep validated
+        // history if this surface is hidden/offscreen in the current eye;
+        // never borrow a hand or unrelated foreground/background color.
+        if(SampleCurrentWorldGap(tid.xy,currentWorld))world=currentWorld;
+    }
+    else if(valid && guideMode<-2.5){
+        // Only depth-validated static-world samples can cross-fade. Moving
+        // actors retain the current-color preference above without blending.
+        // Normalize confidence so the historical cutoff meets current color
+        // continuously, including when the current source is near its edge.
+        float historyConfidence=NativeColorConfidence(historyUV);
+        if(historyConfidence<1){
+            float4 currentWorld;float currentConfidence;
+            if(SampleCurrentWorldGapWeighted(tid.xy,currentWorld,currentConfidence)){
+                float currentWeight=(1-historyConfidence)*currentConfidence;
+                float total=historyConfidence+currentWeight;
+                if(total>.0001)world=lerp(world,currentWorld,currentWeight/total);
+            }
+        }
+    }
+    if(!valid)valid=SampleCurrentWorldGap(tid.xy,world);
+    output[tid.xy]=valid?world:float4(0,0,0,0);
+    warpMotionOutput[tid.xy]=historyUV-uv;
+    warpedDepthOutput[tid.xy]=nativeHandsDepth[tid.xy];
+    return valid;
+}
+
+RWTexture2D<uint> repairDemandOut : register(u4);
+groupshared uint demandBits;
+[numthreads(8,16,1)]
+void CSNativeWorldDemand(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    if(lane==0)demandBits=0;
+    GroupMemoryBarrierWithGroupSync();
+    if(all(tid.xy<uint2(resolution))) {
+        bool valid=WriteNativeWorld(tid,(float2(tid.xy)+.5)/resolution);
+        if(!valid)InterlockedOr(demandBits,1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0)repairDemandOut[group.xy]=demandBits;
+}
+
+[numthreads(8,16,1)]
+void CSNativeWorld(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= (uint)resolution.x || tid.y >= (uint)resolution.y) return;
+    WriteNativeWorld(tid, ((float2)tid.xy + 0.5) / resolution);
+}
+
+[numthreads(8,16,1)]
 void CSMain(uint3 tid : SV_DispatchThreadID,
     uint groupIndex : SV_GroupIndex, uint3 groupId : SV_GroupID) {
     if (tid.x >= (uint)resolution.x || tid.y >= (uint)resolution.y)
@@ -160,6 +471,11 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
 
     // Output pixel UV in the NEW (warped) view
     float2 uv = ((float2)tid.xy + 0.5) / resolution;
+
+    if(playerMaskPadding.x>.5 && playerMaskPadding.y>.5 && debugMode<.5){
+        WriteNativeWorld(tid, uv);
+        return;
+    }
 
     // Target ray in tangent space. OpenXR's asymmetric eye FOVs can put the two
     // projection centers far apart, so target UV is not source UV even before
@@ -213,6 +529,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
 	// prior frame's vector to extrapolate its motion into the target frame.
 	// Pose/depth reprojection remains the stable camera-motion base; the reduced
 	// scale avoids applying all of the camera component twice.
+    bool usedPlayerMotion = false;
     if (temporalMode > 0.5 && abs(mvScale) > 0.0001) {
         if (cameraMode > 0.5) {
             // Thumbstick yaw is an exact render-camera reprojection. The RSS
@@ -272,13 +589,27 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
 						if (sourceFlip.y > 0.5)
 							cameraMV.y = -cameraMV.y;
 					}
-					bool firstPerson = d < 0.87;
+					bool firstPerson = historyPlayerMaskAvailable > 0.5
+					    ? IsHistoryPlayer(historyCanonicalUV) : d < 0.87;
 					mv = (cameraMvAvailable > 0.5 && !firstPerson)
 					    ? cameraMV : historyMV;
 					selectedMvScale *= yawMvScale;
 				} else if (guideOOB || length(mv - historyMV) > guideReject) {
 					mv = historyMV;
 				}
+			}
+			// Never borrow a different eye's camera/world MV for a confirmed
+			// local-player pixel. Raw same-eye motion also covers hand-only
+			// animation, independent of the locomotion/turn state.
+			if (IsHistoryPlayer(historyCanonicalUV)) {
+				float2 playerTextureUV = lerp(historyCanonicalUV,
+				    1.0 - historyCanonicalUV, sourceFlip);
+				int2 playerPixel = clamp((int2)(playerTextureUV * resolution),
+				    int2(0,0), int2(resolution) - 1);
+				mv = historyMotionVectors[playerPixel];
+				if (sourceFlip.y > 0.5) mv.y = -mv.y;
+				selectedMvScale = mvScale;
+				usedPlayerMotion = true;
 			}
 			parallaxUV += mv * selectedMvScale;
 		}
@@ -318,7 +649,14 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
     float warpConfidence = edgeFade * iterationConfidence * depthFade;
     bool sourceOOB = any(parallaxUV < -0.01) || any(parallaxUV > 1.01);
     bool rejectedDisplacedBody = temporalMode > 0.5
-        && cameraMvAvailable > 0.5 && IsStableLocalBody(parallaxUV);
+        && (historyPlayerMaskAvailable > 0.5
+            ? (!usedPlayerMotion && IsHistoryPlayer(parallaxUV)
+                && !IsHistoryPlayer(sourceRayUV))
+            : (cameraMvAvailable > 0.5 && IsStableLocalBody(parallaxUV)));
+    // A rejected history hand must not survive through the fallback lerp
+    // with confidence=1. Keep legacy no-mask replay behavior unchanged.
+    if (historyPlayerMaskAvailable > 0.5 && rejectedDisplacedBody)
+        warpConfidence = 0.0;
     float2 sourceUV = saturate(parallaxUV);
     float2 colorUV = lerp(sourceUV, 1.0 - sourceUV, sourceFlip);
     float2 fallbackSourceUV = saturate(sourceRayUV);
@@ -438,7 +776,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
 				int2 candidatePixel = clamp(finalOtherDepthPixel
 				    + int2(gatherX, gatherY), int2(0,0), dmax);
 				float candidateRawDepth = currentOtherEyeDepth[candidatePixel];
-				if (candidateRawDepth < stereoNearThreshold)
+				if (candidateRawDepth < stereoNearThreshold
+				    || IsOtherPlayer(candidatePixel))
 					continue;
 				float candidateDepth = max(LinearizeDepth(candidateRawDepth,
 				    nearZ, farZ) * depthScale, 0.001);
@@ -501,6 +840,17 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
 	    ? stereoRawDepth
 	    : ((sourceOOB || rejectedDisplacedBody) ? d : depthTex[finalDPix]);
 
+    if(playerMaskPadding.x>.5){
+        // No historical hand, even a stationary hand, is world background.
+        // Current-world stereo coverage runs next; alpha=0 marks an unknown
+        // only inside this experimental pipeline, not a displayed transparency.
+        float4 world;
+        bool valid=SampleHandFreeHistory(parallaxUV,world,-1);
+        if(!valid)valid=SampleHandFreeHistory(sourceRayUV,world,-1);
+        if(!stereoSampleUsed)color=valid?world:float4(0,0,0,0);
+        warpMotionOutput[tid.xy]=parallaxUV-uv;
+    }
+
     if (debugMode > 11.5 && debugMode < 12.5)
         color = nativeTargetColor;
     if (debugMode > 12.5 && debugMode < 13.5)
@@ -514,6 +864,94 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
     }
 
     output[tid.xy] = color;
+}
+
+)"
+R"(// Runs AFTER world reprojection. Replaces the tuple from this very eye/frame;
+// no splat, interpolation, mask dilation, reprojection or eye-to-eye copying.
+[numthreads(8,16,1)]void CSNativeHands(uint3 tid:SV_DispatchThreadID){
+    if(any(tid.xy>=uint2(resolution)))return;
+    uint2 p=tid.xy; // v9 contract rejects flipped/mixed-resolution input
+    if(nativeHandsMask[p]==255){
+        float4 c=targetColor[p];float z=nativeHandsDepth[p];float2 mv=nativeHandsMotion[p];
+        if(all(isfinite(c))&&isfinite(z)&&all(isfinite(mv))&&z>=0&&z<1){
+            output[p]=float4(c.rgb,1);warpedDepthOutput[p]=z;warpMotionOutput[p]=mv;return;
+        }
+    }
+    if(output[p].a>.5)return;
+    // Background invisible in both usable views is not recoverable exactly.
+    // Use a bounded hand-free history fill ONLY after current-world coverage
+    // failed. This is explicitly a spatial approximation, never native truth.
+    float2 uv=(float2(p)+.5)/resolution;
+    // Excluding only validated history would let the gap filler reintroduce
+    // the same post-processed border. Start at the nearest safe color texel;
+    // SampleHandFreeHistory excludes the band from every later search tap too.
+    int colorBorder=NativeHistoryBorder();
+    float2 safeEdge=(float(colorBorder)+.5)/resolution;
+    float2 center=saturate(uv+warpMotionOutput[p]);
+    bool excludedBorder=colorBorder>0 && (any(center<safeEdge)||any(center>1-safeEdge));
+    if(colorBorder>0)center=clamp(center,safeEdge,1-safeEdge);
+    float minimumDepth=-1;
+    if(playerMaskPadding.y>.5 && nativeHandsMask[p]==0){
+        // Compare in the history depth domain, not current raw depth. This
+        // matters when strafing translates the camera relative to the NPC.
+        float d=nativeHandsDepth[p];
+        minimumDepth=2; // invalid correspondence cannot authorize old color
+        float expected;float2 projected;
+        if(ProjectNativeHistory(uv,d,projected,expected)){
+            if(d==1)minimumDepth=1;
+            else minimumDepth=max(0,expected-(1.1920928955078125e-7+.01*(1-expected)));
+        }
+    }
+    // Try the closest border texel before the directional search. Starting at
+    // radius one skipped a valid edge and shifted rows/columns at the seam.
+    // This remains an approximation outside both views, with the same depth
+    // and hand exclusions as all later fallback taps.
+    float2 nearest=clamp(center,safeEdge,1-safeEdge);float4 border;
+    if(SampleHandFreeHistory(nearest,border,minimumDepth)){
+        output[p]=border;warpMotionOutput[p]=nearest-uv;
+        warpedDepthOutput[p]=depthTex[clamp(int2(nearest*depthResolution),int2(0,0),int2(depthResolution)-1)];return;
+    }
+    const int2 directions[8]={int2(-1,0),int2(1,0),int2(0,-1),int2(0,1),
+        int2(-1,-1),int2(1,-1),int2(-1,1),int2(1,1)};
+    // Clear-depth sky may be exposed behind a wide tree at the viewport edge.
+    // Their wider search still requires hand-free, exactly clear-depth taps.
+    // This is spatial fill, not newly rendered detail.
+    // A border exclusion can remove the last small view of background beside
+    // a foreground object. Search farther into safe history only for these
+    // remaining border gaps; keep the depth/hand filters and interior NPC
+    // repair footprint unchanged. This still supplies approximate background.
+    float2 repairEdge=(float(colorBorder)+max(guideFovTanDown,0)+.5)/resolution;
+    bool peripheralGap=guideMode<-2.5 && (any(uv<repairEdge)||any(uv>1-repairEdge)
+        ||any(center<repairEdge)||any(center>1-repairEdge));
+    int maximumRadius=(minimumDepth==1||excludedBorder||peripheralGap)?max(128,min(512,int(max(resolution.x,resolution.y)/4))):128;
+    [loop]for(int radius=1;radius<=maximumRadius;radius*=2){
+        [unroll]for(int i=0;i<8;++i){
+            float2 q=center+float2(directions[i]*radius)/resolution;float4 world;
+            if(SampleHandFreeHistory(q,world,minimumDepth)){
+                output[p]=world;warpMotionOutput[p]=q-uv;
+                int2 d=clamp(int2(q*depthResolution),int2(0,0),int2(depthResolution)-1);
+                warpedDepthOutput[p]=depthTex[d];return;
+            }
+        }
+    }
+    if(guideMode<-2.5 && minimumDepth>=0 && minimumDepth<=1){
+        // Sparse probes can miss a narrow safe donor beside a branch or edge.
+        // Only still-unresolved pixels get this bounded denser search, with
+        // the original depth/hand/border filters and maximum search radius.
+        int step=max(1,min(8,int(min(resolution.x,resolution.y)/64)));
+        [loop]for(int radius=step;radius<=maximumRadius;radius+=step){
+            [unroll]for(int i=0;i<8;++i){
+                float2 q=center+float2(directions[i]*radius)/resolution;float4 world;
+                if(SampleHandFreeHistory(q,world,minimumDepth)){
+                    output[p]=world;warpMotionOutput[p]=q-uv;
+                    int2 d=clamp(int2(q*depthResolution),int2(0,0),int2(depthResolution)-1);
+                    warpedDepthOutput[p]=depthTex[d];return;
+                }
+            }
+        }
+    }
+    output[p]=float4(0,0,0,1); // explicitly unknown, never resurrect an old hand
 }
 )";
 
@@ -553,7 +991,12 @@ cbuffer WarpParams : register(b0) {
     float2 targetHistoryFlip;
     float sourceBodyMvAvailable;
     float targetBodyMvAvailable;
+    float currentColorBorder; // V93: guideFovTanLeft alias, color only
 };
+
+int StereoColorBorder() {
+    return debugMode>.5?int(clamp(currentColorBorder,0,min(resolution.x,resolution.y)/4)):0;
+}
 
 float LinearizeDepth(float d) {
     float denom = farZ - d * (farZ - nearZ);
@@ -574,13 +1017,16 @@ bool IsSourceBodyCore(int2 pixel) {
 }
 
 bool IsSourceBody(int2 pixel) {
-    // nearFadeDepth is repurposed by this compact shader as the body-motion
-    // gate. At rest, keep the stable same-eye body. During motion, prefer the
-    // renderer's explicit mask (mode 2) and use MV residuals only as fallback
-    // (mode 1).
+    // Semantic ownership is independent of motion. In particular, do NOT
+    // dilate it before projection: a neighbouring scenery texel has scenery
+    // depth and would project somewhere else, creating a detached hand halo.
+    if (sourceBodyMvAvailable > 1.5)
+        return IsSourceBodyCore(pixel);
     if (sourceBodyMvAvailable < 0.5 || nearFadeDepth < 0.5)
         return false;
-    int radius = sourceBodyMvAvailable > 1.5 ? 1 : 2;
+    // Preserve the previous motion-gated classifier only when no semantic
+    // coverage was published. It is not a substitute for player identity.
+    const int radius = 2;
     [loop] for (int oy = -radius; oy <= radius; ++oy) {
         [loop] for (int ox = -radius; ox <= radius; ++ox) {
             if (IsSourceBodyCore(pixel + int2(ox, oy)))
@@ -650,10 +1096,6 @@ bool ProjectSource(uint2 sourcePixel, out int2 targetPixel,
     // classifier noise cannot flash isolated hand fragments into the output.
     if (!bodyMotionActive && rawDepth < 0.95)
         return false;
-    // The current rendered eye contains its own eye-space hand. It must not be
-    // stereo-projected into the missing eye on top of that eye's fixed body.
-    if (IsSourceBody(int2(sourcePixel)))
-        return false;
     // Keep the already validated same-eye history for hands/body and other
     // extreme near-field geometry whose stereo disparity is least reliable.
     if (rawDepth < 0.87)
@@ -712,7 +1154,7 @@ bool ProjectBodySource(uint2 sourcePixel, out float2 targetUV,
             / (targetFovTanDown - targetFovTanUp));
     return !any(targetUV < 0.0) && !any(targetUV >= 1.0);
 }
-
+)" R"(
 [numthreads(8,8,1)]
 void CSBodyDepth(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= (uint)resolution.x || tid.y >= (uint)resolution.y)
@@ -795,16 +1237,43 @@ void CSBodyResolve(uint3 tid : SV_DispatchThreadID) {
     if (any(sourceUV < 0.0) || any(sourceUV >= 1.0))
         return;
     float2 sourceTextureUV = lerp(sourceUV, 1.0 - sourceUV, sourceFlip);
-    output[tid.xy] = sourceColor.SampleLevel(linearClamp,
-        sourceTextureUV, 0);
+    if (sourceBodyMvAvailable > 1.5) {
+        // Filter color only over actual player samples. Forward coverage
+        // alone does not guarantee that all four backward bilinear taps
+        // belong to the hand, especially at fingers and sleeve silhouettes.
+        float2 samplePosition = sourceTextureUV * resolution - 0.5;
+        int2 basePixel = int2(floor(samplePosition));
+        float2 fraction = frac(samplePosition);
+        float4 colorSum = 0;
+        float weightSum = 0;
+        [unroll] for (int y = 0; y < 2; ++y) {
+            [unroll] for (int x = 0; x < 2; ++x) {
+                int2 pixel = basePixel + int2(x,y);
+                if (any(pixel < 0) || any(pixel >= int2(resolution))
+                    || !IsSourceBodyCore(pixel))
+                    continue;
+                float weight = (x ? fraction.x : 1.0 - fraction.x)
+                    * (y ? fraction.y : 1.0 - fraction.y);
+                colorSum += sourceColor[pixel] * weight;
+                weightSum += weight;
+            }
+        }
+        if (weightSum <= 0.00001)
+            return;
+        output[tid.xy] = colorSum / weightSum;
+    } else {
+        output[tid.xy] = sourceColor.SampleLevel(linearClamp,
+            sourceTextureUV, 0);
+    }
     if (edgeFadeWidth > 0.5)
         InterlockedOr(ownershipMask[tid.xy], 8u);
 }
 
-[numthreads(8,8,1)]
-void CSDepth(uint3 tid : SV_DispatchThreadID) {
+void OriginalDepth(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= (uint)resolution.x || tid.y >= (uint)resolution.y)
         return;
+    int inset=StereoColorBorder();
+    if(any(int2(tid.xy)<inset)||any(int2(tid.xy)>=int2(resolution)-inset))return;
     if (edgeFadeWidth > 0.5 && IsTargetHistoryBody(int2(tid.xy)))
         InterlockedOr(ownershipMask[tid.xy], 16u);
     if (edgeFadeWidth > 0.5 && IsStableTargetNear(int2(tid.xy)))
@@ -813,26 +1282,163 @@ void CSDepth(uint3 tid : SV_DispatchThreadID) {
     float targetDepth, rawDepth;
     if (!ProjectSource(tid.xy, targetPixel, targetDepth, rawDepth))
         return;
+    // v10 native world: do not overwrite known same-eye background. This
+    // pass only READS output, so the decision cannot race a color writer.
+    // Leaving UINT_MAX prevents CSColor from writing that pixel next pass.
+    if (debugMode > .5 && output[targetPixel].a > .5)
+        return;
+    // Only uncovered destinations need the source hand/body neighbourhood.
+    // Both predicates are read-only; all acceptance rules stay unchanged.
+    if (IsSourceBody(int2(tid.xy)))
+        return;
     if (edgeFadeWidth > 0.5)
         InterlockedOr(ownershipMask[targetPixel], 1u);
     InterlockedMin(atomicTargetDepth[targetPixel],
         asuint(max(targetDepth, 0.001)));
 }
 
-[numthreads(8,8,1)]
+[numthreads(8,16,1)]
+void CSDepth(uint3 tid : SV_DispatchThreadID) { OriginalDepth(tid); }
+
+// Exact conservative source-frustum culling against unresolved target tiles.
+// The retained groups still execute OriginalDepth and its original atomic winners.
+Texture2D<uint> repairDemand : register(t10);
+bool SourceGroupNeedsRepair(uint2 group){
+    float2 first=float2(group*uint2(8,16))+.5;
+    float2 last=min(first+float2(7,15),resolution-.5);
+    float2 lower=resolution,upper=-1;
+    float minimumZ=max(LinearizeDepth(.87)*depthScale,.001);
+    float maximumZ=max(LinearizeDepth(1)*depthScale,.001);
+    // A perspective projection of this positive-Z truncated source frustum
+    // attains its screen-coordinate extrema at the eight corners. If it crosses
+    // the target near plane, keep the original work instead of making a bound.
+    [unroll]for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
+        float2 textureUV=float2(x?last.x:first.x,y?last.y:first.y)/resolution;
+        float2 uv=lerp(textureUV,1-textureUV,sourceFlip);
+        [unroll]for(int farEnd=0;farEnd<2;++farEnd){
+            float z=farEnd?maximumZ:minimumZ;
+            float3 p=mul(poseDeltaMatrix,float4(
+                lerp(sourceFovTanLeft,sourceFovTanRight,uv.x)*z,
+                lerp(sourceFovTanUp,sourceFovTanDown,uv.y)*z,-z,1)).xyz;
+            if(!all(isfinite(p))||p.z>=-.001)return true;
+            float2 targetUV=float2(
+                (p.x/-p.z-targetFovTanLeft)/(targetFovTanRight-targetFovTanLeft),
+                (p.y/-p.z-targetFovTanUp)/(targetFovTanDown-targetFovTanUp));
+            if(!all(isfinite(targetUV)))return true;
+            lower=min(lower,targetUV*resolution);upper=max(upper,targetUV*resolution);
+        }
+    }
+    // One target-pixel numerical guard plus the containing demand tile.
+    lower=max(floor(lower)-1,0);upper=min(floor(upper)+1,resolution-1);
+    if(any(lower>upper))return false;
+    uint2 begin=uint2(lower)/uint2(8,16),end=uint2(upper)/uint2(8,16);
+    // Large/ill-conditioned bounds cannot save useful work; retain the dense source group.
+    if((end.x-begin.x+1)*(end.y-begin.y+1)>64)return true;
+    [loop]for(uint y=begin.y;y<=end.y;++y)[loop]for(uint x=begin.x;x<=end.x;++x)
+        if(repairDemand[uint2(x,y)]!=0)return true;
+    return false;
+}
+
+AppendStructuredBuffer<uint> repairQueueOut : register(u4);
+StructuredBuffer<uint> repairQueue : register(t11);
+[numthreads(64,1,1)]
+void CSBuildRepairQueue(uint3 tid:SV_DispatchThreadID){
+    uint columns=((uint)resolution.x+7)/8,rows=((uint)resolution.y+15)/16;
+    if(tid.x>=columns*rows)return;
+    uint2 group=uint2(tid.x%columns,tid.x/columns);
+    if(SourceGroupNeedsRepair(group))repairQueueOut.Append(tid.x);
+}
+[numthreads(8,16,1)]
+void CSQueuedDepth(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID){
+    uint columns=((uint)resolution.x+7)/8,index=repairQueue[group.x];
+    uint2 sourceGroup=uint2(index%columns,index/columns);
+    OriginalDepth(uint3(sourceGroup*uint2(8,16)+thread.xy,0));
+}
+
+[numthreads(8,16,1)]
 void CSColor(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= (uint)resolution.x || tid.y >= (uint)resolution.y)
         return;
-    int2 targetPixel;
-    float targetDepth, rawDepth;
-    if (!ProjectSource(tid.xy, targetPixel, targetDepth, rawDepth))
+    uint packedDepth = atomicTargetDepth[tid.xy];
+    if (packedDepth == 0xffffffffu)
         return;
-    uint packedDepth = asuint(max(targetDepth, 0.001));
-    if (atomicTargetDepth[targetPixel] == packedDepth) {
-        output[targetPixel] = sourceColor[tid.xy];
-        if (edgeFadeWidth > 0.5)
-            InterlockedOr(ownershipMask[targetPixel], 2u);
+
+    // Resolve once per TARGET pixel. Source-centered point writes quantize
+    // texture motion to whole pixels and repeat the costly body classification.
+    // The depth pass already selected the frontmost accepted world surface.
+    float targetDepth = asfloat(packedDepth);
+    float2 targetUV = ((float2)tid.xy + 0.5) / resolution;
+    float3 targetPosition = float3(
+        lerp(targetFovTanLeft, targetFovTanRight, targetUV.x) * targetDepth,
+        lerp(targetFovTanUp, targetFovTanDown, targetUV.y) * targetDepth,
+        -targetDepth);
+    // poseDeltaMatrix is a rigid source -> target transform; invert its
+    // rotation/translation without changing the depth-pass constant buffer.
+    float3 translation = float3(poseDeltaMatrix[0][3],
+        poseDeltaMatrix[1][3], poseDeltaMatrix[2][3]);
+    float3 sourcePosition = mul(transpose((float3x3)poseDeltaMatrix),
+        targetPosition - translation);
+    float sourceLinearDepth = -sourcePosition.z;
+    if (sourceLinearDepth <= 0.001)
+        return;
+    float2 sourceUV = float2(
+        (sourcePosition.x / sourceLinearDepth - sourceFovTanLeft)
+            / (sourceFovTanRight - sourceFovTanLeft),
+        (sourcePosition.y / sourceLinearDepth - sourceFovTanUp)
+            / (sourceFovTanDown - sourceFovTanUp));
+    if (any(sourceUV < 0.0) || any(sourceUV >= 1.0))
+        return;
+    float2 textureUV = lerp(sourceUV, 1.0 - sourceUV, sourceFlip);
+    // Filter within the selected depth layer, not across a silhouette. A
+    // regular bilinear lookup would mix the newly revealed background with
+    // the foreground that occluded it in the source eye.
+    float2 samplePixel = textureUV * resolution - 0.5;
+    int2 basePixel = int2(floor(samplePixel));
+    float2 fraction = frac(samplePixel);
+    float4 colorSum = 0;
+    float weightSum = 0;
+    float bestError = 1e30;
+    float4 bestColor = 0;
+    int inset=StereoColorBorder();
+    [unroll] for (int y = 0; y < 2; ++y) {
+        [unroll] for (int x = 0; x < 2; ++x) {
+            int2 pixel = clamp(basePixel + int2(x,y), int2(0,0),
+                int2(resolution) - 1);
+            if(any(pixel<inset)||any(pixel>=int2(resolution)-inset))continue;
+            if (nearFadeDepth > 0.5 && sourceBodyMvAvailable > 0.5
+                && IsSourceBodyCore(pixel))
+                continue;
+            int2 depthPixel = clamp(int2(((float2)pixel + 0.5)
+                / resolution * depthResolution), int2(0,0),
+                int2(depthResolution) - 1);
+            float sampleDepth = max(LinearizeDepth(sourceDepth[depthPixel])
+                * depthScale, 0.001);
+            float error = abs(sampleDepth - sourceLinearDepth)
+                / max(sourceLinearDepth, 0.001);
+            float4 sampleColor = sourceColor[pixel];
+            if (error < bestError) {
+                bestError = error;
+                bestColor = sampleColor;
+            }
+            float weight = (x ? fraction.x : 1.0 - fraction.x)
+                * (y ? fraction.y : 1.0 - fraction.y);
+            // One-percent layer tolerance allows local depth quantization and
+            // surface slope. Never blend a materially different depth layer.
+            if (error <= 0.01) {
+                colorSum += sampleColor * weight;
+                weightSum += weight;
+            }
+        }
     }
+    if (bestError == 1e30)
+        return;
+    float4 color = weightSum > 0.00001 ? colorSum / weightSum : bestColor;
+    // Native history-first alpha is internal coverage, not game opacity.
+    // Mark a successful stereo fill so CSNativeHands cannot refill it.
+    if (debugMode > .5) color.a = 1;
+    output[tid.xy] = color;
+    if (edgeFadeWidth > 0.5)
+        InterlockedOr(ownershipMask[tid.xy], 2u);
 }
 )";
 
@@ -914,7 +1520,10 @@ uint32_t AFWBytesPerPixel(DXGI_FORMAT format)
 {
 	switch (format) {
 	case DXGI_FORMAT_R8_UINT:
+	case DXGI_FORMAT_R8_UNORM:
 		return 1;
+	case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		return 8;
 	case DXGI_FORMAT_R8G8B8A8_UNORM:
 	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
 	case DXGI_FORMAT_R16G16_FLOAT:
@@ -1210,17 +1819,29 @@ bool ASWProvider::ShouldRenderNativeCaptureFrame(const XrPosef targetPoses[2])
 	    || !oovr_global_configuration.ASWCaptureEnabled()
 	    || m_publishedSlot < 0 || !targetPoses)
 		return false;
-
-	// Once armed, leave native stereo enabled for the complete transition. The
-	// missing eye is still reconstructed and recorded, but the real render gives
-	// us a per-frame oracle to compare against without changing capture timing.
-	if (m_afwCaptureNativeFrameArmed)
-		return true;
+	if (oovr_global_configuration.ASWDebugMode() != 0) {
+		OOVR_LOG("AFW CAPTURE v9: disable aswDebugMode before recording an oracle comparison");
+		m_afwCaptureComplete = true;
+		return false;
+	}
+	if (!oovr_global_configuration.DlssEnabled() && (oovr_global_configuration.DlaaEnabled()
+	    || oovr_global_configuration.FsrEnabled() || oovr_global_configuration.FsrNativeAA())) {
+		OOVR_LOG("AFW CAPTURE v9: supported capture modes are AFW-only or AFW+DLSS; not recording this upscaler");
+		m_afwCaptureComplete = true; return false;
+	}
 
 	constexpr uint64_t kCaptureWarmupNs = 10'000'000'000ull;
 	const uint64_t nowNs = static_cast<uint64_t>(
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(
 	        std::chrono::steady_clock::now().time_since_epoch()).count());
+	if (m_afwCaptureNativeFrameArmed) {
+		if (nowNs > m_afwCaptureEligibleAtNs + 60'000'000'000ull) {
+			OOVR_LOG("AFW CAPTURE v9: timed out without a complete burst; not saved");
+			m_afwCaptureComplete = true; m_afwCaptureNativeFrameArmed = false;
+			ReleaseAFWCaptureResources(); return false;
+		}
+		return true;
+	}
 	if (m_afwCaptureEligibleAtNs == 0) {
 		m_afwCaptureEligibleAtNs = nowNs + kCaptureWarmupNs;
 		OOVR_LOG("AFW CAPTURE: gameplay resumed; warming up for 10 seconds before motion capture");
@@ -1231,65 +1852,60 @@ bool ASWProvider::ShouldRenderNativeCaptureFrame(const XrPosef targetPoses[2])
 
 	m_afwCaptureNativeFrameArmed = true;
 	m_afwSequenceState = 1;
-	OOVR_LOG("AFW CAPTURE: oracle transition recorder armed; remain still for eight frames, then strafe and come to a complete stop");
+	OOVR_LOG("AFW CAPTURE v9: full temporal recorder armed after ten-second warmup; remain still briefly, then strafe");
 	return true;
 }
 
 bool ASWProvider::CreateAFWCaptureResources(ID3D11Device* device)
 {
 	static_assert(kAFWFullTextureCount == AFW_FULL_TEXTURE_COUNT);
-	if (!device || !m_afwCaptureAtlasCS || !m_afwCaptureAtlasConstants
-	    || !m_stereoOwnership)
-		return false;
-	if (m_afwCaptureAtlas)
-		return true;
-
-	m_afwCaptureTileWidth = (m_eyeWidth + 7) / 8;
-	m_afwCaptureTileHeight = (m_eyeHeight + 7) / 8;
-	D3D11_TEXTURE2D_DESC desc = {};
-	desc.Width = m_afwCaptureTileWidth * 2;
-	desc.Height = m_afwCaptureTileHeight * 2;
-	desc.MipLevels = 1;
-	desc.ArraySize = 1;
-	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-	desc.SampleDesc.Count = 1;
-	desc.Usage = D3D11_USAGE_DEFAULT;
-	desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-	HRESULT hr = device->CreateTexture2D(&desc, nullptr, &m_afwCaptureAtlas);
-	if (SUCCEEDED(hr)) {
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
-		uavDesc.Format = desc.Format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-		hr = device->CreateUnorderedAccessView(m_afwCaptureAtlas, &uavDesc,
-		    &m_uavAFWCaptureAtlas);
-	}
-	if (FAILED(hr)) {
-		OOVR_LOGF("AFW CAPTURE: atlas allocation failed hr=0x%08x",
-		    static_cast<unsigned>(hr));
-		ReleaseAFWCaptureResources();
-		return false;
-	}
-
-	for (uint32_t i = 0; i < kAFWSequenceFrameCount; ++i) {
-		if (!EnsureAFWReadbackTexture(device, m_afwCaptureAtlas,
-		        &m_afwSequenceFrames[i].atlasReadback)) {
-			OOVR_LOGF("AFW CAPTURE: atlas readback allocation %u failed", i);
-			ReleaseAFWCaptureResources();
-			return false;
-		}
-	}
+	if (!device || !m_stereoOwnership) return false;
+	if (m_afwTemporalCapacity) return true;
 
 	ID3D11Texture2D* prototypes[kAFWFullTextureCount] = {
-		m_cachedColor[0][0], m_cachedDepth[0][0], m_cachedMV[0][0],
+		ColorTexture(0,0), m_cachedDepth[0][0], m_cachedMV[0][0],
 		m_cachedCameraMV[0][0], m_cachedFPMask[0][0],
-		m_cachedColor[0][0],
+		ColorTexture(0,0),
 		m_cachedDepth[0][0], m_cachedMV[0][0], m_cachedCameraMV[0][0],
-		m_cachedFPMask[0][0], m_cachedColor[0][0], m_cachedDepth[0][0],
+		m_cachedFPMask[0][0], ColorTexture(0,0), m_cachedDepth[0][0],
 		m_cachedMV[0][0], m_cachedCameraMV[0][0], m_cachedFPMask[0][0],
 		m_warpedOutput[0],
 		m_warpMotionOutput[0], m_warpDepthOutput[0], m_stereoOwnership
 	};
-	for (uint32_t snapshot = 0; snapshot < kAFWFullSnapshotCount; ++snapshot) {
+	uint64_t bytesPerFrame = 0;
+	for (auto* texture : prototypes) {
+		D3D11_TEXTURE2D_DESC d = {};
+		if (!texture) { ReleaseAFWCaptureResources(); return false; }
+		texture->GetDesc(&d);
+		bytesPerFrame += uint64_t(d.Width) * d.Height * AFWBytesPerPixel(d.Format);
+	}
+	// Conservatively include two actual upscaler input/output sets, driver row
+	// padding and allocation overhead. Never allocate an unbounded movie in RAM.
+	const bool upscalerExpected = oovr_global_configuration.DlssEnabled();
+	if (upscalerExpected)
+		bytesPerFrame += uint64_t(m_eyeWidth) * m_eyeHeight * 32
+		    + uint64_t(m_outputWidth) * m_outputHeight * 16;
+	bytesPerFrame = bytesPerFrame * 5 / 4;
+	MEMORYSTATUSEX memory = {}; memory.dwLength = sizeof(memory);
+	if (!GlobalMemoryStatusEx(&memory)) return false;
+	std::error_code spaceError;
+	const auto space = std::filesystem::space(AFWCaptureRoot().parent_path(), spaceError);
+	const auto plan = afw_capture::PlanBuffers(bytesPerFrame, memory.ullAvailPhys,
+	    spaceError ? 0 : space.available, upscalerExpected ? kAFWFullSnapshotCount : 8u);
+	m_afwTemporalCapacity = plan.capacity;
+	m_afwTemporalPreFrames = plan.preFrames;
+	OOVR_LOGF("AFW CAPTURE v9: budget render=%ux%u output=%ux%u frame=%.1f MiB availableRAM=%.2f GiB RAMbudget=%.2f GiB diskBudget=%.2f GiB diskError=%d capacity=%u pre=%u",
+	    m_eyeWidth, m_eyeHeight, m_outputWidth, m_outputHeight,
+	    double(bytesPerFrame) / (1ull << 20), double(memory.ullAvailPhys) / (1ull << 30),
+	    double(plan.memoryBudget) / (1ull << 30), double(plan.diskBudget) / (1ull << 30),
+	    spaceError.value(), plan.capacity, plan.preFrames);
+	if (!m_afwTemporalCapacity || spaceError) {
+		OOVR_LOG("AFW CAPTURE: insufficient memory/disk for 8 full frames (4 stationary + 4 motion); not recording");
+		ReleaseAFWCaptureResources(); return false;
+	}
+	const auto& upPrototype = m_captureUpscaleLatest[0].valid
+	    ? m_captureUpscaleLatest[0] : m_captureUpscaleLatest[1];
+	for (uint32_t snapshot = 0; snapshot < m_afwTemporalCapacity; ++snapshot) {
 		for (uint32_t texture = 0; texture < kAFWFullTextureCount; ++texture) {
 			if (!EnsureAFWReadbackTexture(device, prototypes[texture],
 			        &m_afwFullSnapshots[snapshot].textures[texture])) {
@@ -1299,8 +1915,16 @@ bool ASWProvider::CreateAFWCaptureResources(ID3D11Device* device)
 				return false;
 			}
 		}
+		for (auto& up : m_afwFullSnapshots[snapshot].upscale)
+			for (uint32_t t = 0; t < 5; ++t)
+				if (upPrototype.textures[t] && !EnsureAFWReadbackTexture(device,
+				        upPrototype.textures[t], &up.textures[t])) {
+					ReleaseAFWCaptureResources(); return false;
+				}
 	}
-	OOVR_LOG("AFW CAPTURE: transition readback ring ready; begin strafing now");
+	OOVR_LOGF("AFW CAPTURE v9: ready, %u consecutive full frames (%u stationary + %u motion), estimated %.2f GiB; strafe after a short stationary pause",
+	    m_afwTemporalCapacity, m_afwTemporalPreFrames, m_afwTemporalCapacity - m_afwTemporalPreFrames,
+	    double(bytesPerFrame * m_afwTemporalCapacity) / (1ull << 30));
 	return true;
 }
 
@@ -1321,7 +1945,26 @@ void ASWProvider::ReleaseAFWCaptureResources()
 			}
 		}
 		m_afwFullSnapshots[snapshot].valid = false;
+		for (auto& up : m_afwFullSnapshots[snapshot].upscale) {
+			for (auto*& texture : up.textures) {
+				if (texture) texture->Release();
+				texture = nullptr;
+			}
+			up.valid = false;
+		}
 	}
+	for (auto& up : m_captureUpscaleLatest) {
+		for (auto*& texture : up.textures) {
+			if (texture) texture->Release();
+			texture = nullptr;
+		}
+		up.valid = false;
+	}
+	m_afwPendingSnapshot = -1;
+	m_afwTemporalCapacity = m_afwTemporalWrite = m_afwTemporalCount = 0;
+	m_afwTemporalPreFrames = 0;
+	m_afwTemporalPost = 0;
+	m_afwTemporalTriggered = m_afwTemporalDumpPending = false;
 	if (m_uavAFWCaptureAtlas) {
 		m_uavAFWCaptureAtlas->Release();
 		m_uavAFWCaptureAtlas = nullptr;
@@ -1364,8 +2007,8 @@ bool ASWProvider::QueueAFWSequenceAtlas(uint32_t slot, uint32_t phase,
 
 	const int currentOtherEye = 1 - outputEye;
 	ID3D11ShaderResourceView* srvs[4] = {
-		m_srvColor[nativeTargetSlot][outputEye], m_srvWarpedOutput[outputEye],
-		m_srvColor[nativeTargetSlot][currentOtherEye], m_srvStereoOwnership
+		ColorView(nativeTargetSlot,outputEye), m_srvWarpedOutput[outputEye],
+		ColorView(nativeTargetSlot,currentOtherEye), m_srvStereoOwnership
 	};
 	context->CSSetShader(m_afwCaptureAtlasCS, nullptr, 0);
 	context->CSSetShaderResources(0, 4, srvs);
@@ -1409,15 +2052,15 @@ bool ASWProvider::QueueAFWFullSnapshot(uint32_t snapshotIndex, uint32_t phase,
 		return false;
 	const int otherEye = 1 - outputEye;
 	ID3D11Texture2D* sources[kAFWFullTextureCount] = {
-		m_cachedColor[sourceSlot][sourceEye], m_cachedDepth[sourceSlot][sourceEye],
+		ColorTexture(sourceSlot,sourceEye), m_cachedDepth[sourceSlot][sourceEye],
 		m_cachedMV[sourceSlot][sourceEye], m_cachedCameraMV[sourceSlot][sourceEye],
 		m_cachedFPMask[sourceSlot][sourceEye],
-		m_cachedColor[nativeTargetSlot][outputEye],
+		ColorTexture(nativeTargetSlot,outputEye),
 		m_cachedDepth[nativeTargetSlot][outputEye],
 		m_cachedMV[nativeTargetSlot][outputEye],
 		m_cachedCameraMV[nativeTargetSlot][outputEye],
 		m_cachedFPMask[nativeTargetSlot][outputEye],
-		m_cachedColor[nativeTargetSlot][otherEye],
+		ColorTexture(nativeTargetSlot,otherEye),
 		m_cachedDepth[nativeTargetSlot][otherEye],
 		m_cachedMV[nativeTargetSlot][otherEye],
 		m_cachedCameraMV[nativeTargetSlot][otherEye],
@@ -1457,9 +2100,33 @@ bool ASWProvider::QueueAFWFullSnapshot(uint32_t snapshotIndex, uint32_t phase,
 	    m_slotHasFPMask[nativeTargetSlot][outputEye];
 	snapshot.currentOtherHasFirstPersonMask =
 	    m_slotHasFPMask[nativeTargetSlot][otherEye];
+	// Allocated/stale textures are not evidence that this frame has masks.
+	snapshot.valid = snapshot.valid && snapshot.sourceHasFirstPersonMask
+	    && snapshot.nativeTargetHasFirstPersonMask && snapshot.currentOtherHasFirstPersonMask;
+	snapshot.upscalerExpected = oovr_global_configuration.DlssEnabled();
 	snapshot.bodyMotionActive = motionActive;
 	snapshot.sourceDisplayTime = m_slotDisplayTime[sourceSlot];
 	snapshot.nativeTargetDisplayTime = m_slotDisplayTime[nativeTargetSlot];
+	snapshot.sourceGeneration = m_slotGeneration[sourceSlot];
+	snapshot.targetGeneration = m_slotGeneration[nativeTargetSlot];
+	memcpy(snapshot.jitter[0], m_slotJitter[sourceSlot][sourceEye], sizeof(snapshot.jitter[0]));
+	memcpy(snapshot.jitter[1], m_slotJitter[nativeTargetSlot][outputEye], sizeof(snapshot.jitter[1]));
+	memcpy(snapshot.jitter[2], m_slotJitter[nativeTargetSlot][otherEye], sizeof(snapshot.jitter[2]));
+	snapshot.cameras[0] = m_captureCamera[sourceSlot][sourceEye];
+	snapshot.cameras[1] = m_captureCamera[nativeTargetSlot][outputEye];
+	snapshot.cameras[2] = m_captureCamera[nativeTargetSlot][otherEye];
+	for (auto& up : snapshot.upscale) {
+		up.valid = false; up.present = 0; up.params = {}; up.generation = 0;
+	}
+	const auto& nativeUp = m_captureUpscaleLatest[otherEye];
+	if (snapshot.upscalerExpected && nativeUp.valid && nativeUp.generation == snapshot.targetGeneration) {
+		auto& up = snapshot.upscale[otherEye];
+		up.params = nativeUp.params; up.generation = nativeUp.generation;
+		up.present = nativeUp.present; up.valid = true;
+		for (uint32_t i = 0; i < 5; ++i)
+			if ((up.present & (1u << i)) && !QueueAFWReadbackTexture(m_device,
+			        context, nativeUp.textures[i], &up.textures[i])) up.valid = false;
+	}
 	snapshot.sourcePose = m_slotPose[sourceSlot][sourceEye];
 	snapshot.nativeTargetPose = m_slotPose[nativeTargetSlot][outputEye];
 	snapshot.currentOtherPose = m_slotPose[nativeTargetSlot][otherEye];
@@ -1477,6 +2144,154 @@ bool ASWProvider::QueueAFWFullSnapshot(uint32_t snapshotIndex, uint32_t phase,
 		snapshot.stereoWorldConstants = m_lastStereoWorldConstants[outputEye];
 		snapshot.stereoBodyConstants = m_lastStereoBodyConstants[outputEye];
 	}
+	return ok;
+}
+
+bool ASWProvider::DumpAFWFullSnapshot(ID3D11DeviceContext* context, uint32_t index,
+    const std::filesystem::path& folder, const std::string& phase, bool writeBitmaps)
+{
+	if (index >= kAFWFullSnapshotCount || !m_afwFullSnapshots[index].valid) return false;
+	auto& snapshot = m_afwFullSnapshots[index];
+	std::error_code error;
+	std::filesystem::create_directories(folder, error);
+	if (error) return false;
+	bool ok = true;
+	for (uint32_t i = 0; i < kAFWFullTextureCount; ++i) {
+		const bool bitmap = writeBitmaps && (i == AFW_SOURCE_COLOR || i == AFW_NATIVE_COLOR
+		    || i == AFW_OTHER_COLOR || i == AFW_WARP_COLOR);
+		ok = SaveAFWReadbackTexture(context, snapshot.textures[i],
+		    folder, kAFWFullTextureNames[i], bitmap) && ok;
+	}
+	auto writeBinary = [&](const char* name, const WarpConstants& value) {
+		std::ofstream file(folder / name, std::ios::binary);
+		if (file)
+			file.write(reinterpret_cast<const char*>(&value), sizeof(value));
+		return file.good();
+	};
+	ok = writeBinary("warp_constants.bin", snapshot.warpConstants) && ok;
+	ok = writeBinary("stereo_world_constants.bin",
+	    snapshot.stereoWorldConstants) && ok;
+	ok = writeBinary("stereo_body_constants.bin",
+	    snapshot.stereoBodyConstants) && ok;
+
+	std::ofstream manifest(folder / "manifest.json");
+	if (!manifest) {
+		return false;
+	}
+	manifest << std::setprecision(10);
+	auto pose = [&manifest](const XrPosef& p) {
+		manifest << "{\"orientation\":[" << p.orientation.x << ','
+		    << p.orientation.y << ',' << p.orientation.z << ','
+		    << p.orientation.w << "],\"position\":[" << p.position.x
+		    << ',' << p.position.y << ',' << p.position.z << "]}";
+	};
+	auto fov = [&manifest](const XrFovf& f) {
+		manifest << '[' << f.angleLeft << ',' << f.angleRight << ','
+		    << f.angleUp << ',' << f.angleDown << ']';
+	};
+	manifest << "{\n  \"formatVersion\": 9,\n"
+	    << "  \"playerMaskContract\": \"lighting-player-v1\",\n"
+	    << "  \"upscalerExpected\": " << (snapshot.upscalerExpected ? "true" : "false") << ",\n"
+	    << "  \"captureTrigger\": \"locomotionTransitionNativeOracle\",\n"
+	    << "  \"nativeTargetFreshlyRendered\": true,\n"
+	    << "  \"phase\": \"" << phase << "\",\n"
+	    << "  \"serial\": " << snapshot.serial << ",\n"
+	    << "  \"sourceEye\": " << snapshot.sourceEye << ",\n"
+	    << "  \"outputEye\": " << snapshot.outputEye << ",\n"
+	    << "  \"currentOtherEye\": " << snapshot.currentOtherEye << ",\n"
+	    << "  \"sourceDisplayTime\": " << snapshot.sourceDisplayTime << ",\n"
+	    << "  \"nativeTargetDisplayTime\": " << snapshot.nativeTargetDisplayTime << ",\n"
+	    << "  \"sourceHasMotionVectors\": " << (snapshot.sourceHasMotionVectors ? "true" : "false") << ",\n"
+	    << "  \"sourceHasCameraMotionVectors\": " << (snapshot.sourceHasCameraMotionVectors ? "true" : "false") << ",\n"
+	    << "  \"nativeTargetHasMotionVectors\": " << (snapshot.nativeTargetHasMotionVectors ? "true" : "false") << ",\n"
+	    << "  \"nativeTargetHasCameraMotionVectors\": " << (snapshot.nativeTargetHasCameraMotionVectors ? "true" : "false") << ",\n"
+	    << "  \"currentOtherEyeHasMotionVectors\": " << (snapshot.currentOtherHasMotionVectors ? "true" : "false") << ",\n"
+	    << "  \"currentOtherEyeHasCameraMotionVectors\": " << (snapshot.currentOtherHasCameraMotionVectors ? "true" : "false") << ",\n"
+	    << "  \"sourceHasFirstPersonMask\": " << (snapshot.sourceHasFirstPersonMask ? "true" : "false") << ",\n"
+	    << "  \"nativeTargetHasFirstPersonMask\": " << (snapshot.nativeTargetHasFirstPersonMask ? "true" : "false") << ",\n"
+	    << "  \"currentOtherEyeHasFirstPersonMask\": " << (snapshot.currentOtherHasFirstPersonMask ? "true" : "false") << ",\n"
+	    << "  \"sourceFlipV\": " << (snapshot.sourceFlipV ? "true" : "false") << ",\n"
+	    << "  \"nativeTargetFlipV\": " << (snapshot.nativeTargetFlipV ? "true" : "false") << ",\n"
+	    << "  \"currentOtherEyeFlipV\": " << (snapshot.currentOtherFlipV ? "true" : "false") << ",\n"
+	    << "  \"bodyMotionActive\": " << (snapshot.bodyMotionActive ? "true" : "false") << ",\n"
+	    << "  \"sourcePose\": ";
+	pose(snapshot.sourcePose);
+	manifest << ",\n  \"sourceFovRadians\": ";
+	fov(snapshot.sourceFov);
+	manifest << ",\n  \"nativeTargetRenderPose\": ";
+	pose(snapshot.nativeTargetPose);
+	manifest << ",\n  \"nativeTargetRenderFovRadians\": ";
+	fov(snapshot.nativeTargetFov);
+	manifest << ",\n  \"currentOtherEyeRenderPose\": ";
+	pose(snapshot.currentOtherPose);
+	manifest << ",\n  \"currentOtherEyeRenderFovRadians\": ";
+	fov(snapshot.currentOtherFov);
+	manifest << ",\n  \"warpTargetPose\": ";
+	pose(snapshot.warpTargetPose);
+	manifest << ",\n  \"warpTargetFovRadians\": ";
+	fov(snapshot.warpTargetFov);
+
+	auto array = [&manifest](const float* values, uint32_t count) {
+		manifest << '[';
+		for (uint32_t i = 0; i < count; ++i) { if (i) manifest << ','; manifest << values[i]; }
+		manifest << ']';
+	};
+	manifest << ",\n  \"sourceGeneration\": " << snapshot.sourceGeneration
+	    << ",\n  \"targetGeneration\": " << snapshot.targetGeneration
+	    << ",\n  \"sourceJitterPixels\": "; array(snapshot.jitter[0], 2);
+	manifest << ",\n  \"nativeTargetJitterPixels\": "; array(snapshot.jitter[1], 2);
+	manifest << ",\n  \"currentOtherEyeJitterPixels\": "; array(snapshot.jitter[2], 2);
+	manifest << ",\n  \"rendererCameras\": [";
+	for (uint32_t i = 0; i < 3; ++i) {
+		if (i) manifest << ',';
+		const auto& c = snapshot.cameras[i];
+		manifest << "{\"validBits\":" << c.valid << ",\"currentVP\":";
+		array(c.currentVP, 16);
+		manifest << ",\"previousVP\":"; array(c.previousVP, 16);
+		manifest << ",\"cameraClipToClip\":"; array(c.cameraClipToClip, 16);
+		manifest << ",\"geometryValidBits\":" << c.geometryValid << ",\"view\":";
+		array(c.view, 16);
+		manifest << ",\"actorPosition\":"; array(c.actorPosition, 3);
+		manifest << ",\"cameraPosition\":"; array(c.cameraPosition, 3);
+		manifest << ",\"originDelta\":"; array(c.originDelta, 3);
+		manifest << '}';
+	}
+	manifest << ']';
+	manifest << ",\n  \"upscalerDispatches\": [";
+	const char* upNames[5] = { "color", "motion", "depth", "bias", "output" };
+	for (uint32_t eye = 0; eye < 2; ++eye) {
+		if (eye) manifest << ',';
+		const auto& up = snapshot.upscale[eye]; const auto& p = up.params;
+		manifest << "{\"eye\":" << eye << ",\"valid\":" << (up.valid ? "true" : "false")
+		    << ",\"generation\":" << up.generation << ",\"presentBits\":" << up.present
+		    << ",\"kind\":" << p.kind << ",\"temporalAFW\":" << p.temporalAFW
+		    << ",\"featureFlags\":" << p.featureFlags << ",\"handleIndex\":" << p.handleIndex
+		    << ",\"preset\":" << p.preset << ",\"model\":" << p.model
+		    << ",\"dispatchOK\":" << p.dispatchOK << ",\"reset\":" << p.reset
+		    << ",\"jitterPixels\":"; array(p.jitter, 2);
+		manifest << ",\"mvScale\":"; array(p.mvScale, 2);
+		manifest << ",\"deltaTimeMs\":" << p.deltaTimeMs
+		    << ",\"renderSize\":[" << p.renderW << ',' << p.renderH << ']'
+		    << ",\"outputSize\":[" << p.outputW << ',' << p.outputH << ']'
+		    << ",\"nearZ\":" << p.nearZ << ",\"farZ\":" << p.farZ
+		    << ",\"sharpness\":" << p.sharpness << '}';
+		for (uint32_t t = 0; t < 5; ++t) {
+			if (!(up.present & (1u << t))) continue;
+			const std::string name = "upscale_eye" + std::to_string(eye) + "_" + upNames[t];
+			ok = SaveAFWReadbackTexture(context, up.textures[t], folder, name.c_str(),
+			    writeBitmaps && (t == 0 || t == 4)) && ok;
+		}
+	}
+	manifest << ']';
+
+	manifest << ",\n  \"locomotionDeltaGameUnits\": ["
+	    << snapshot.locomotion[0] << ',' << snapshot.locomotion[1] << ','
+	    << snapshot.locomotion[2] << "],\n"
+	    << "  \"locomotionYawRadians\": " << snapshot.locomotionYaw << ",\n"
+	    << "  \"warpSlotFraction\": " << m_slotFraction << ",\n"
+	    << "  \"constantsFile\": \"warp_constants.bin\",\n"
+	    << "  \"shaderFile\": \"../warp_shader.hlsl\"\n}\n";
+	ok = manifest.good() && ok;
 	return ok;
 }
 
@@ -1521,99 +2336,10 @@ bool ASWProvider::DumpAFWSequenceCapture(ID3D11DeviceContext* context)
 		    frame.atlasReadback, folder, name.str().c_str(), true) && ok;
 	}
 
-	const char* snapshotFolders[kAFWFullSnapshotCount] = {
-		"motion-onset", "motion-stop"
-	};
-	for (uint32_t s = 0; s < kAFWFullSnapshotCount; ++s) {
-		AFWFullSnapshot& snapshot = m_afwFullSnapshots[s];
-		const std::filesystem::path snapshotFolder = folder / snapshotFolders[s];
-		std::filesystem::create_directories(snapshotFolder, error);
-		if (error || !snapshot.valid) {
-			ok = false;
-			continue;
-		}
-		for (uint32_t i = 0; i < kAFWFullTextureCount; ++i) {
-			const bool bitmap = i == AFW_SOURCE_COLOR || i == AFW_NATIVE_COLOR
-			    || i == AFW_OTHER_COLOR || i == AFW_WARP_COLOR;
-			ok = SaveAFWReadbackTexture(context, snapshot.textures[i],
-			    snapshotFolder, kAFWFullTextureNames[i], bitmap) && ok;
-		}
-		auto writeBinary = [&](const char* name, const WarpConstants& value) {
-			std::ofstream file(snapshotFolder / name, std::ios::binary);
-			if (file)
-				file.write(reinterpret_cast<const char*>(&value), sizeof(value));
-			return file.good();
-		};
-		ok = writeBinary("warp_constants.bin", snapshot.warpConstants) && ok;
-		ok = writeBinary("stereo_world_constants.bin",
-		    snapshot.stereoWorldConstants) && ok;
-		ok = writeBinary("stereo_body_constants.bin",
-		    snapshot.stereoBodyConstants) && ok;
+	const char* snapshotFolders[2] = { "motion-onset", "motion-stop" };
+	for (uint32_t s = 0; s < 2; ++s)
+		ok = DumpAFWFullSnapshot(context, s, folder / snapshotFolders[s], snapshotFolders[s], true) && ok;
 
-		std::ofstream manifest(snapshotFolder / "manifest.json");
-		if (!manifest) {
-			ok = false;
-			continue;
-		}
-		manifest << std::setprecision(10);
-		auto pose = [&manifest](const XrPosef& p) {
-			manifest << "{\"orientation\":[" << p.orientation.x << ','
-			    << p.orientation.y << ',' << p.orientation.z << ','
-			    << p.orientation.w << "],\"position\":[" << p.position.x
-			    << ',' << p.position.y << ',' << p.position.z << "]}";
-		};
-		auto fov = [&manifest](const XrFovf& f) {
-			manifest << '[' << f.angleLeft << ',' << f.angleRight << ','
-			    << f.angleUp << ',' << f.angleDown << ']';
-		};
-		manifest << "{\n  \"formatVersion\": 8,\n"
-		    << "  \"captureTrigger\": \"locomotionTransitionNativeOracle\",\n"
-		    << "  \"nativeTargetFreshlyRendered\": true,\n"
-		    << "  \"phase\": \"" << snapshotFolders[s] << "\",\n"
-		    << "  \"serial\": " << snapshot.serial << ",\n"
-		    << "  \"sourceEye\": " << snapshot.sourceEye << ",\n"
-		    << "  \"outputEye\": " << snapshot.outputEye << ",\n"
-		    << "  \"currentOtherEye\": " << snapshot.currentOtherEye << ",\n"
-		    << "  \"sourceDisplayTime\": " << snapshot.sourceDisplayTime << ",\n"
-		    << "  \"nativeTargetDisplayTime\": " << snapshot.nativeTargetDisplayTime << ",\n"
-		    << "  \"sourceHasMotionVectors\": " << (snapshot.sourceHasMotionVectors ? "true" : "false") << ",\n"
-		    << "  \"sourceHasCameraMotionVectors\": " << (snapshot.sourceHasCameraMotionVectors ? "true" : "false") << ",\n"
-		    << "  \"nativeTargetHasMotionVectors\": " << (snapshot.nativeTargetHasMotionVectors ? "true" : "false") << ",\n"
-		    << "  \"nativeTargetHasCameraMotionVectors\": " << (snapshot.nativeTargetHasCameraMotionVectors ? "true" : "false") << ",\n"
-		    << "  \"currentOtherEyeHasMotionVectors\": " << (snapshot.currentOtherHasMotionVectors ? "true" : "false") << ",\n"
-		    << "  \"currentOtherEyeHasCameraMotionVectors\": " << (snapshot.currentOtherHasCameraMotionVectors ? "true" : "false") << ",\n"
-		    << "  \"sourceHasFirstPersonMask\": " << (snapshot.sourceHasFirstPersonMask ? "true" : "false") << ",\n"
-		    << "  \"nativeTargetHasFirstPersonMask\": " << (snapshot.nativeTargetHasFirstPersonMask ? "true" : "false") << ",\n"
-		    << "  \"currentOtherEyeHasFirstPersonMask\": " << (snapshot.currentOtherHasFirstPersonMask ? "true" : "false") << ",\n"
-		    << "  \"sourceFlipV\": " << (snapshot.sourceFlipV ? "true" : "false") << ",\n"
-		    << "  \"nativeTargetFlipV\": " << (snapshot.nativeTargetFlipV ? "true" : "false") << ",\n"
-		    << "  \"currentOtherEyeFlipV\": " << (snapshot.currentOtherFlipV ? "true" : "false") << ",\n"
-		    << "  \"bodyMotionActive\": " << (snapshot.bodyMotionActive ? "true" : "false") << ",\n"
-		    << "  \"sourcePose\": ";
-		pose(snapshot.sourcePose);
-		manifest << ",\n  \"sourceFovRadians\": ";
-		fov(snapshot.sourceFov);
-		manifest << ",\n  \"nativeTargetRenderPose\": ";
-		pose(snapshot.nativeTargetPose);
-		manifest << ",\n  \"nativeTargetRenderFovRadians\": ";
-		fov(snapshot.nativeTargetFov);
-		manifest << ",\n  \"currentOtherEyeRenderPose\": ";
-		pose(snapshot.currentOtherPose);
-		manifest << ",\n  \"currentOtherEyeRenderFovRadians\": ";
-		fov(snapshot.currentOtherFov);
-		manifest << ",\n  \"warpTargetPose\": ";
-		pose(snapshot.warpTargetPose);
-		manifest << ",\n  \"warpTargetFovRadians\": ";
-		fov(snapshot.warpTargetFov);
-		manifest << ",\n  \"locomotionDeltaGameUnits\": ["
-		    << snapshot.locomotion[0] << ',' << snapshot.locomotion[1] << ','
-		    << snapshot.locomotion[2] << "],\n"
-		    << "  \"locomotionYawRadians\": " << snapshot.locomotionYaw << ",\n"
-		    << "  \"warpSlotFraction\": " << m_slotFraction << ",\n"
-		    << "  \"constantsFile\": \"warp_constants.bin\",\n"
-		    << "  \"shaderFile\": \"warp_shader.hlsl\"\n}\n";
-		ok = manifest.good() && ok;
-	}
 
 	auto writeShader = [&](const char* name, const char* source) {
 		std::ofstream file(folder / name, std::ios::binary);
@@ -1662,126 +2388,146 @@ bool ASWProvider::DumpAFWSequenceCapture(ID3D11DeviceContext* context)
 }
 
 void ASWProvider::CaptureAFWDiagnostics(int sourceSlot, int sourceEye, int outputEye,
-	int nativeTargetSlot, ID3D11DeviceContext* context,
-	const XrPosef& targetPose, const XrFovf& targetFov,
-	const WarpConstants& constants)
+    int nativeTargetSlot, ID3D11DeviceContext* context,
+    const XrPosef& targetPose, const XrFovf& targetFov, const WarpConstants& constants)
 {
-	if (m_afwCaptureComplete || !m_afwCaptureNativeFrameArmed
-	    || !context || !m_device
-	    || !oovr_global_configuration.ASWCaptureEnabled()
-	    || sourceSlot < 0 || sourceSlot >= static_cast<int>(kCacheSlotCount)
-	    || nativeTargetSlot < 0
-	    || nativeTargetSlot >= static_cast<int>(kCacheSlotCount))
-		return;
+	if (m_afwCaptureComplete || !m_afwCaptureNativeFrameArmed || !context
+	    || m_afwTemporalDumpPending) return;
 	if (!CreateAFWCaptureResources(m_device)) {
-		OOVR_LOG("AFW CAPTURE: transition resources unavailable; capture disabled");
-		m_afwCaptureComplete = true;
-		m_afwCaptureNativeFrameArmed = false;
-		return;
+		OOVR_LOG("AFW CAPTURE v9: resources unavailable; capture disabled");
+		m_afwCaptureComplete = true; m_afwCaptureNativeFrameArmed = false; return;
 	}
-
-	const float locomotionMagnitude = sqrtf(m_locoX * m_locoX
-	    + m_locoY * m_locoY + m_locoZ * m_locoZ);
-	const bool locomotionActive = locomotionMagnitude >= 0.05f;
-	const bool bodyMotionActive = m_lastStereoConstantsValid[outputEye]
-	    && m_lastStereoWorldConstants[outputEye].temporalMode > 1.5f;
-
-	if (m_afwSequenceState == 1) {
-		if (!locomotionActive) {
-			const uint32_t slot = m_afwSequencePreWrite;
-			QueueAFWSequenceAtlas(slot, 0, sourceSlot, sourceEye, outputEye,
-			    nativeTargetSlot, context, bodyMotionActive);
-			m_afwSequencePreWrite = (m_afwSequencePreWrite + 1)
-			    % kAFWSequencePreFrames;
-			m_afwSequencePreCount = std::min(m_afwSequencePreCount + 1,
-			    kAFWSequencePreFrames);
+	const float magnitude = sqrtf(m_locoX * m_locoX + m_locoY * m_locoY + m_locoZ * m_locoZ);
+	const bool moving = magnitude >= 0.05f;
+	const bool bodyActive = m_lastStereoConstantsValid[outputEye]
+	    && m_lastStereoWorldConstants[outputEye].nearFadeDepth > 0.5f;
+	if (!m_afwTemporalTriggered && moving) {
+		if (m_afwTemporalCount < m_afwTemporalPreFrames) {
+			m_afwTemporalCount = m_afwTemporalWrite = 0; // discard interrupted pre-roll
 			return;
 		}
-		if (m_afwSequencePreCount < kAFWSequencePreFrames) {
-			static uint32_t s_earlyMotionLogs = 0;
-			if (s_earlyMotionLogs++ < 4)
-				OOVR_LOG("AFW CAPTURE: motion began before stationary pre-roll completed; stop briefly and try again");
-			return;
-		}
-		m_afwSequenceState = 2;
-		QueueAFWFullSnapshot(0, 1, sourceSlot, sourceEye, outputEye,
-		    nativeTargetSlot, context, targetPose, targetFov, constants,
-		    bodyMotionActive);
-		QueueAFWSequenceAtlas(kAFWSequencePreFrames, 1, sourceSlot,
-		    sourceEye, outputEye, nativeTargetSlot, context, bodyMotionActive);
-		m_afwSequenceOnsetCount = 1;
-		OOVR_LOG("AFW CAPTURE: locomotion onset captured; continue strafing, then release the stick and remain still");
-		return;
+		m_afwTemporalTriggered = true;
+		OOVR_LOG("AFW CAPTURE v9: locomotion onset; recording consecutive full frames");
 	}
+	const uint32_t index = m_afwTemporalTriggered
+	    ? m_afwTemporalPreFrames + m_afwTemporalPost : m_afwTemporalWrite;
+	if (!QueueAFWFullSnapshot(index, m_afwTemporalTriggered ? 1 : 0,
+	        sourceSlot, sourceEye, outputEye, nativeTargetSlot, context,
+	        targetPose, targetFov, constants, bodyActive)) {
+		OOVR_LOG("AFW CAPTURE v9: input copy failed; burst rejected");
+		m_afwCaptureComplete = true; m_afwCaptureNativeFrameArmed = false;
+		ReleaseAFWCaptureResources(); return;
+	}
+	m_afwPendingSnapshot = static_cast<int>(index);
+	if (m_afwTemporalTriggered) {
+		++m_afwTemporalPost; ++m_afwTemporalCount;
+		m_afwTemporalDumpPending = m_afwTemporalCount == m_afwTemporalCapacity;
+	} else {
+		m_afwTemporalWrite = (m_afwTemporalWrite + 1) % m_afwTemporalPreFrames;
+		m_afwTemporalCount = std::min(m_afwTemporalCount + 1, m_afwTemporalPreFrames);
+	}
+}
 
-	if (m_afwSequenceState == 2) {
-		if (!locomotionActive) {
-			m_afwSequenceState = 3;
-			m_afwSequenceInactiveFrames = 1;
-			m_afwSequencePostCount = 1;
-			QueueAFWFullSnapshot(1, 3, sourceSlot, sourceEye, outputEye,
-			    nativeTargetSlot, context, targetPose, targetFov, constants,
-			    bodyMotionActive);
-			const uint32_t postBase = kAFWSequencePreFrames
-			    + kAFWSequenceOnsetFrames + kAFWSequenceTailFrames;
-			QueueAFWSequenceAtlas(postBase, 3, sourceSlot, sourceEye,
-			    outputEye, nativeTargetSlot, context, bodyMotionActive);
-			OOVR_LOG("AFW CAPTURE: possible locomotion stop captured; remain still");
-			return;
-		}
-		if (m_afwSequenceOnsetCount < kAFWSequenceOnsetFrames) {
-			QueueAFWSequenceAtlas(kAFWSequencePreFrames
-			    + m_afwSequenceOnsetCount, 1, sourceSlot, sourceEye,
-			    outputEye, nativeTargetSlot, context, bodyMotionActive);
-			++m_afwSequenceOnsetCount;
-		} else {
-			const uint32_t tailBase = kAFWSequencePreFrames
-			    + kAFWSequenceOnsetFrames;
-			QueueAFWSequenceAtlas(tailBase + m_afwSequenceTailWrite, 2,
-			    sourceSlot, sourceEye, outputEye, nativeTargetSlot, context,
-			    bodyMotionActive);
-			m_afwSequenceTailWrite = (m_afwSequenceTailWrite + 1)
-			    % kAFWSequenceTailFrames;
-			m_afwSequenceTailCount = std::min(m_afwSequenceTailCount + 1,
-			    kAFWSequenceTailFrames);
-		}
-		return;
-	}
+void ASWProvider::SetCaptureCamera(int eye, const float* currentVP,
+    const float* previousVP, const float* cameraClipToClip)
+{
+	if (eye < 0 || eye > 1) return;
+	auto& c = m_captureCamera[m_buildSlot][eye];
+	if (!currentVP && !previousVP && !cameraClipToClip) { c = {}; return; }
+	if (currentVP) { memcpy(c.currentVP, currentVP, sizeof(c.currentVP)); c.valid |= 1; }
+	if (previousVP) { memcpy(c.previousVP, previousVP, sizeof(c.previousVP)); c.valid |= 2; }
+	if (cameraClipToClip) { memcpy(c.cameraClipToClip, cameraClipToClip, sizeof(c.cameraClipToClip)); c.valid |= 4; }
+}
 
-	if (m_afwSequenceState == 3) {
-		if (locomotionActive) {
-			m_afwSequenceState = 2;
-			m_afwSequenceInactiveFrames = 0;
-			m_afwSequencePostCount = 0;
-			m_afwFullSnapshots[1].valid = false;
-			const uint32_t tailBase = kAFWSequencePreFrames
-			    + kAFWSequenceOnsetFrames;
-			QueueAFWSequenceAtlas(tailBase + m_afwSequenceTailWrite, 2,
-			    sourceSlot, sourceEye, outputEye, nativeTargetSlot, context,
-			    bodyMotionActive);
-			m_afwSequenceTailWrite = (m_afwSequenceTailWrite + 1)
-			    % kAFWSequenceTailFrames;
-			m_afwSequenceTailCount = std::min(m_afwSequenceTailCount + 1,
-			    kAFWSequenceTailFrames);
-			OOVR_LOG("AFW CAPTURE: locomotion resumed; discarded false stop");
-			return;
-		}
-		const uint32_t postBase = kAFWSequencePreFrames
-		    + kAFWSequenceOnsetFrames + kAFWSequenceTailFrames;
-		if (m_afwSequencePostCount < kAFWSequencePostFrames) {
-			QueueAFWSequenceAtlas(postBase + m_afwSequencePostCount, 3,
-			    sourceSlot, sourceEye, outputEye, nativeTargetSlot, context,
-			    bodyMotionActive);
-			++m_afwSequencePostCount;
-			++m_afwSequenceInactiveFrames;
-		}
-		if (m_afwSequenceInactiveFrames >= kAFWSequencePostFrames) {
-			m_afwCaptureComplete = true;
-			m_afwCaptureNativeFrameArmed = false;
-			DumpAFWSequenceCapture(context);
-			ReleaseAFWCaptureResources();
-		}
+void ASWProvider::SetCaptureGeometry(int eye, const float* view, const float* actorPosition,
+    const float* cameraPosition, const float* originDelta)
+{
+	if (eye < 0 || eye > 1) return;
+	auto& c = m_captureCamera[m_buildSlot][eye];
+	if (view) { memcpy(c.view, view, sizeof(c.view)); c.geometryValid |= 1; }
+	if (actorPosition) { memcpy(c.actorPosition, actorPosition, sizeof(c.actorPosition)); c.geometryValid |= 2; }
+	if (cameraPosition) { memcpy(c.cameraPosition, cameraPosition, sizeof(c.cameraPosition)); c.geometryValid |= 4; }
+	if (originDelta) { memcpy(c.originDelta, originDelta, sizeof(c.originDelta)); c.geometryValid |= 8; }
+}
+
+void ASWProvider::CaptureUpscalerDispatch(int eye, ID3D11DeviceContext* context,
+    const CaptureUpscaleParams& params, ID3D11Texture2D* const textures[5])
+{
+	if (!m_afwCaptureNativeFrameArmed || !context || eye < 0 || eye > 1) return;
+	CaptureUpscaleFrame* dest = &m_captureUpscaleLatest[eye];
+	uint64_t generation = m_captureGeneration + 1; // native evaluation precedes CacheFrame
+	if (params.temporalAFW) {
+		if (m_afwPendingSnapshot < 0) return;
+		auto& snapshot = m_afwFullSnapshots[m_afwPendingSnapshot];
+		if (snapshot.outputEye != eye || snapshot.targetGeneration != m_captureGeneration) return;
+		dest = &snapshot.upscale[eye]; generation = m_captureGeneration;
 	}
+	dest->params = params; dest->generation = generation; dest->present = 0;
+	dest->valid = params.dispatchOK != 0 && params.handleIndex == static_cast<uint32_t>(eye);
+	for (uint32_t t = 0; t < 5; ++t) {
+		if (!textures[t]) continue;
+		dest->present |= 1u << t;
+		if (!QueueAFWReadbackTexture(m_device, context, textures[t], &dest->textures[t]))
+			dest->valid = false;
+	}
+	dest->valid = dest->valid && (dest->present & 23u) == 23u; // bias optional
+}
+
+void ASWProvider::FinishAFWTemporalCapture(ID3D11DeviceContext* context)
+{
+	if (m_afwPendingSnapshot < 0) return;
+	auto& last = m_afwFullSnapshots[m_afwPendingSnapshot];
+	if (last.upscalerExpected) {
+		for (int eye = 0; eye < 2; ++eye)
+			last.valid = last.valid && last.upscale[eye].valid
+			    && last.upscale[eye].generation == last.targetGeneration
+			    && last.upscale[eye].params.temporalAFW == uint32_t(eye == last.outputEye);
+	}
+	m_afwPendingSnapshot = -1;
+	if (!m_afwTemporalDumpPending) return;
+	m_afwCaptureComplete = true; m_afwCaptureNativeFrameArmed = false;
+	const auto folder = AFWCaptureRoot() / ("Temporal-" + AFWCaptureTimestamp());
+	std::error_code error; std::filesystem::create_directories(folder, error);
+	if (error) { OOVR_LOG("AFW CAPTURE v9: cannot create output folder"); ReleaseAFWCaptureResources(); return; }
+	OOVR_LOGF("AFW CAPTURE v9: GPU burst complete; saving %u frames to %s",
+	    m_afwTemporalCount, folder.string().c_str());
+	bool ok = true;
+	for (const auto& shader : { std::make_pair("warp_shader.hlsl", s_warpShaderHLSL),
+	         std::make_pair("stereo_shader.hlsl", s_stereoScatterShaderHLSL) }) {
+		std::ofstream file(folder / shader.first, std::ios::binary);
+		file << shader.second; ok = file.good() && ok;
+	}
+	std::ofstream manifest(folder / "sequence_manifest.json");
+	manifest << "{\n  \"formatVersion\":9,\n  \"captureWarmupSeconds\":10,\n"
+	    << "  \"recorderRevision\":3,\n"
+	    << "  \"preMotionFrames\":" << m_afwTemporalPreFrames << ",\n"
+	    << "  \"plannedFrameCount\":" << m_afwTemporalCapacity << ",\n"
+	    << "  \"trigger\":\"stationaryToLocomotion\",\n"
+	    << "  \"opaqueUpscalerInitialHistoryCaptured\":false,\n"
+	    << "  \"performanceRepresentative\":false,\n"
+	    << "  \"nativeTargetUsage\":\"withheld reference only\",\n"
+	    << "  \"frames\":[\n";
+	uint64_t previousGeneration = 0;
+	for (uint32_t i = 0; i < m_afwTemporalCount; ++i) {
+		const uint32_t index = i < m_afwTemporalPreFrames
+		    ? (m_afwTemporalWrite + i) % m_afwTemporalPreFrames : i;
+		const auto& frame = m_afwFullSnapshots[index];
+		std::ostringstream name; name << "frame-" << std::setw(3) << std::setfill('0') << i;
+		const char* phase = i < m_afwTemporalPreFrames ? "pre" : "motion";
+		const bool contiguous = (!i || frame.targetGeneration == previousGeneration + 1)
+		    && frame.sourceGeneration + 1 == frame.targetGeneration;
+		previousGeneration = frame.targetGeneration;
+		const bool saved = DumpAFWFullSnapshot(context, index, folder / name.str(), phase, false);
+		ok = saved && contiguous && ok;
+		manifest << "    {\"folder\":\"" << name.str() << "\",\"phase\":\"" << phase
+		    << "\",\"generation\":" << frame.targetGeneration << ",\"outputEye\":" << frame.outputEye
+		    << ",\"valid\":" << (saved && contiguous ? "true" : "false") << '}';
+		manifest << (i + 1 == m_afwTemporalCount ? "\n" : ",\n");
+	}
+	manifest << "  ],\n  \"complete\":" << (ok ? "true" : "false") << "\n}\n";
+	ok = manifest.good() && ok;
+	OOVR_LOGF("AFW CAPTURE v9: %s (%s)", ok ? "COMPLETE" : "INCOMPLETE - validation failed", folder.string().c_str());
+	ReleaseAFWCaptureResources();
 }
 
 // ============================================================================
@@ -1933,6 +2679,7 @@ bool ASWProvider::Initialize(ID3D11Device* device, uint32_t renderWidth,
 
 bool ASWProvider::CreateComputeShader(ID3D11Device* device)
 {
+#ifdef _DEBUG
 	// Compile HLSL
 	DWORD flags = D3DCOMPILE_PACK_MATRIX_ROW_MAJOR | D3DCOMPILE_ENABLE_STRICTNESS;
 #ifdef _DEBUG
@@ -1961,6 +2708,29 @@ bool ASWProvider::CreateComputeShader(ID3D11Device* device)
 		OOVR_LOGF("ASW: CreateComputeShader failed hr=0x%08x", (unsigned)hr);
 		return false;
 	}
+
+	compiled=nullptr;errors=nullptr;
+	hr=D3DCompile(s_warpShaderHLSL,strlen(s_warpShaderHLSL),"AFWNativeWorld",nullptr,nullptr,
+	    "CSNativeWorld","cs_5_0",flags,0,&compiled,&errors);
+	if(errors){OOVR_LOGF("AFW native world shader: %s",(char*)errors->GetBufferPointer());errors->Release();}
+	if(FAILED(hr))return false;
+	hr=device->CreateComputeShader(compiled->GetBufferPointer(),compiled->GetBufferSize(),nullptr,&m_nativeWorldCS);
+	compiled->Release();if(FAILED(hr))return false;
+
+	// Optional acceleration: any shader/resource failure leaves dense repair available.
+    compiled=nullptr;errors=nullptr;
+    hr=D3DCompile(s_warpShaderHLSL,strlen(s_warpShaderHLSL),"AFWRepairDemand",nullptr,nullptr,
+        "CSNativeWorldDemand","cs_5_0",flags,0,&compiled,&errors);
+    if(errors)errors->Release();
+    if(SUCCEEDED(hr)){device->CreateComputeShader(compiled->GetBufferPointer(),compiled->GetBufferSize(),nullptr,&m_nativeWorldDemandCS);compiled->Release();}
+
+	compiled=nullptr;errors=nullptr;
+	hr=D3DCompile(s_warpShaderHLSL,strlen(s_warpShaderHLSL),"AFWNativeHands",nullptr,nullptr,
+	    "CSNativeHands","cs_5_0",flags,0,&compiled,&errors);
+	if(errors){OOVR_LOGF("AFW native hands shader: %s",(char*)errors->GetBufferPointer());errors->Release();}
+	if(FAILED(hr))return false;
+	hr=device->CreateComputeShader(compiled->GetBufferPointer(),compiled->GetBufferSize(),nullptr,&m_nativeHandsCS);
+	compiled->Release();if(FAILED(hr))return false;
 
 	auto compileStereoEntry = [&](const char* entry,
 	    ID3D11ComputeShader** shader) -> bool {
@@ -1995,6 +2765,8 @@ bool ASWProvider::CreateComputeShader(ID3D11Device* device)
 	    || !compileStereoEntry("CSBodyResolve", &m_stereoBodyResolveCS))
 		return false;
 
+    compileStereoEntry("CSBuildRepairQueue", &m_buildRepairQueueCS);
+    compileStereoEntry("CSQueuedDepth", &m_queuedDepthCS);
 	compiled = nullptr;
 	errors = nullptr;
 	hr = D3DCompile(s_afwCaptureAtlasShaderHLSL,
@@ -2018,6 +2790,28 @@ bool ASWProvider::CreateComputeShader(ID3D11Device* device)
 		    (unsigned)hr);
 		return false;
 	}
+
+#else
+	HRESULT hr = S_OK;
+	auto create = [&](const auto& bytecode, ID3D11ComputeShader** shader, const char* name) {
+		const HRESULT result = device->CreateComputeShader(bytecode, sizeof(bytecode), nullptr, shader);
+		if (FAILED(result)) OOVR_LOGF("AFW: precompiled %s creation failed hr=0x%08x", name, (unsigned)result);
+		return SUCCEEDED(result);
+	};
+	if (!create(afw_precompiled::warp, &m_warpCS, "warp")
+	    || !create(afw_precompiled::native_world, &m_nativeWorldCS, "native world")
+	    || !create(afw_precompiled::hands, &m_nativeHandsCS, "native hands")
+	    || !create(afw_precompiled::stereo_depth, &m_stereoScatterDepthCS, "stereo depth")
+	    || !create(afw_precompiled::stereo_color, &m_stereoScatterColorCS, "stereo color")
+	    || !create(afw_precompiled::body_depth, &m_stereoBodyDepthCS, "body depth")
+	    || !create(afw_precompiled::body_color, &m_stereoBodyResolveCS, "body color")
+	    || !create(afw_precompiled::atlas, &m_afwCaptureAtlasCS, "capture atlas")) return false;
+    create(afw_precompiled::repair_demand, &m_nativeWorldDemandCS, "repair demand");
+    create(afw_precompiled::repair_queue, &m_buildRepairQueueCS, "repair queue");
+    create(afw_precompiled::queued_depth, &m_queuedDepthCS, "queued depth");
+    OOVR_LOGF("AFW V90: loaded build-precompiled shaders; repair queue available=%u; no runtime HLSL compilation",
+        unsigned(m_nativeWorldDemandCS && m_buildRepairQueueCS && m_queuedDepthCS));
+#endif
 
 	// Constant buffer
 	D3D11_BUFFER_DESC cbDesc = {};
@@ -2261,6 +3055,7 @@ bool ASWProvider::CreateStagingTextures(ID3D11Device* device)
 
 void ASWProvider::ReleaseStagingTextures()
 {
+    m_repairQueue.Reset();
 	ReleaseAFWCaptureResources();
 	if (m_srvStereoOwnership) {
 		m_srvStereoOwnership->Release();
@@ -2294,6 +3089,7 @@ void ASWProvider::ReleaseStagingTextures()
 	}
 	for (uint32_t slot = 0; slot < kCacheSlotCount; ++slot) {
 		for (int eye = 0; eye < 2; ++eye) {
+			m_worldSnapshot[slot][eye].reset();
 			if (m_srvFPMask[slot][eye]) { m_srvFPMask[slot][eye]->Release(); m_srvFPMask[slot][eye] = nullptr; }
 			if (m_srvDepth[slot][eye]) { m_srvDepth[slot][eye]->Release(); m_srvDepth[slot][eye] = nullptr; }
 			if (m_srvCameraMV[slot][eye]) { m_srvCameraMV[slot][eye]->Release(); m_srvCameraMV[slot][eye] = nullptr; }
@@ -2580,6 +3376,21 @@ void ASWProvider::CachePreFPDepth(int eye, ID3D11DeviceContext* ctx,
 		    slot, eye, width, height);
 }
 
+bool ASWProvider::CacheNativeHands(int eye,ID3D11DeviceContext* ctx,
+    ID3D11Texture2D* mask,const D3D11_BOX* region)
+{
+	if(eye<0||eye>1)return false;
+	const int slot=eye==1?m_publishedSlot:m_buildSlot;
+	if(slot<0||slot>=int(kCacheSlotCount))return false;
+	m_slotNativeHands[slot][eye]=false;
+	// Narrow v9 domain: no resampling/reversed bounds, no temporal upscaler.
+	if(m_warpUpscaleCallback||m_slotSourceFlipV[slot][eye]||!m_slotHasMV[slot][eye]||
+	   m_eyeWidth!=m_depthWidth||m_eyeHeight!=m_depthHeight)return false;
+	CachePreFPDepth(eye,ctx,mask,region);
+	m_slotNativeHands[slot][eye]=m_slotHasFPMask[slot][eye];
+	return m_slotNativeHands[slot][eye];
+}
+
 bool ASWProvider::CacheFrame(int eye, ID3D11DeviceContext* ctx,
     ID3D11Texture2D* colorTex, const D3D11_BOX* colorRegion,
     bool sourceFlipV,
@@ -2587,10 +3398,14 @@ bool ASWProvider::CacheFrame(int eye, ID3D11DeviceContext* ctx,
     ID3D11Texture2D* cameraMVTex, const D3D11_BOX* cameraMVRegion,
     ID3D11Texture2D* depthTex, const D3D11_BOX* depthRegion,
     const XrPosef& eyePose, const XrFovf& eyeFov,
-    float nearZ, float farZ)
+    float nearZ, float farZ,const afw_world::Lease& worldSnapshot,uint32_t worldSequence)
 {
 	auto failGeneration = [this]() {
 		m_cacheBuildEyeMask = 0;
+		// An aborted left-only adoption must not pin a third generation and
+		// exhaust the bounded producer pool on the following frame.
+		if(m_buildSlot>=0 && m_buildSlot<int(kCacheSlotCount))
+			for(auto& lease:m_worldSnapshot[m_buildSlot])lease.reset();
 		// The build slot normally contains the older generation. Once a failed
 		// write starts, it can no longer be used as coherent temporal history.
 		if (m_previousPublishedSlot == m_buildSlot)
@@ -2609,8 +3424,11 @@ bool ASWProvider::CacheFrame(int eye, ID3D11DeviceContext* ctx,
 		if (m_previousPublishedSlot == m_buildSlot)
 			m_previousPublishedSlot = -1;
 		m_cacheBuildEyeMask = 0;
+		for(auto& lease:m_worldSnapshot[m_buildSlot])lease.reset();
 		m_slotHasFPMask[m_buildSlot][0] = false;
 		m_slotHasFPMask[m_buildSlot][1] = false;
+		m_slotNativeHands[m_buildSlot][0] = false;
+		m_slotNativeHands[m_buildSlot][1] = false;
 	} else if (m_cacheBuildEyeMask != 0x1) {
 		// Never combine a right eye with a left eye from another generation.
 		return failGeneration();
@@ -2654,15 +3472,35 @@ bool ASWProvider::CacheFrame(int eye, ID3D11DeviceContext* ctx,
 		}
 	}
 	const int slot = m_buildSlot;
-	if (!m_cachedColor[slot][eye] || !m_cachedDepth[slot][eye])
+	if (!m_cachedDepth[slot][eye])
 		return failGeneration();
 
 	// The XR depth layer needs depth at the eye size; the parallax warp does not.
 	m_depthLayerValid = (m_depthWidth == m_eyeWidth && m_depthHeight == m_eyeHeight
 	    && m_eyeWidth == m_outputWidth && m_eyeHeight == m_outputHeight);
 
-	// Copy color (game eye texture → cached)
-	if (colorTex && colorRegion) {
+	// Qualified UI-free producer snapshots already own immutable per-eye color.
+	// Keep their lifetime lease instead of copying the same image a second time.
+	if(worldSnapshot){
+		if(!worldSnapshot->Matches(ctx,worldSequence,eye,m_eyeWidth,m_eyeHeight,sourceFlipV) ||
+		    colorTex!=worldSnapshot->Color(eye) || colorRegion->left || colorRegion->top || colorRegion->front || colorRegion->back!=1 ||
+		    (eye==1 && m_worldSnapshot[slot][0]!=worldSnapshot))return failGeneration();
+		m_worldSnapshot[slot][eye]=worldSnapshot;
+		if(m_srvColor[slot][eye]){m_srvColor[slot][eye]->Release();m_srvColor[slot][eye]=nullptr;}
+		if(m_cachedColor[slot][eye]){m_cachedColor[slot][eye]->Release();m_cachedColor[slot][eye]=nullptr;}
+	}else {
+		if(eye==1 && m_worldSnapshot[slot][0])return failGeneration();
+		m_worldSnapshot[slot][eye].reset();
+		if(!m_cachedColor[slot][eye] || !m_srvColor[slot][eye]){
+			afw_world::Ptr<ID3D11Texture2D> color;afw_world::Ptr<ID3D11ShaderResourceView> view;
+			D3D11_TEXTURE2D_DESC desc{};desc.Width=m_eyeWidth;desc.Height=m_eyeHeight;
+			desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+			desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+			if(FAILED(m_device->CreateTexture2D(&desc,nullptr,&color)) || FAILED(m_device->CreateShaderResourceView(color.Get(),nullptr,&view)))return failGeneration();
+			if(m_srvColor[slot][eye])m_srvColor[slot][eye]->Release();
+			if(m_cachedColor[slot][eye])m_cachedColor[slot][eye]->Release();
+			m_cachedColor[slot][eye]=color.Detach();m_srvColor[slot][eye]=view.Detach();
+		}
 		if (!SafeBridgeCopy(ctx, m_cachedColor[slot][eye], 0, 0, 0, 0,
 		    colorTex, 0, colorRegion)) {
 			OOVR_LOG("ASW: TOCTOU — color texture freed during copy");
@@ -2724,8 +3562,14 @@ bool ASWProvider::CacheFrame(int eye, ID3D11DeviceContext* ctx,
 			return failGeneration();
 		m_previousPublishedSlot = m_publishedSlot;
 		m_publishedSlot = slot;
+		m_slotGeneration[slot] = ++m_captureGeneration;
 		m_buildSlot = 1 - slot;
 		m_cacheBuildEyeMask = 0;
+		static uint32_t worldLogs=0,lastPhase=UINT32_MAX;static int lastShared=-1;
+		const uint32_t phase=afw_runtime::repairBenchmarkPhase.load();const int shared=worldSnapshot?1:0;
+		if(++worldLogs<=4 || worldLogs%600==0 || lastPhase!=phase || lastShared!=shared)
+			OOVR_LOGF("AFW WorldCache V92 sequence=%u phase=%u shared=%d bothEyesComplete=1",worldSequence,phase,shared);
+		lastPhase=phase;lastShared=shared;
 		static int s = 0;
 		if (s++ < 6)
 			OOVR_LOGF("AFW: generation published current=%d previous=%d MV=(%d,%d) cameraMV=(%d,%d) near=%.2f far=%.1f",
@@ -2758,6 +3602,7 @@ void ASWProvider::SetClipToClipNoLoco(int eye, const float* matrix)
 bool ASWProvider::WarpFrame(int eye, ID3D11DeviceContext* ctx,
     const XrPosef& newPose)
 {
+	m_pendingIdentityColorEye=-1;m_deferIdentityColor=false;
 	if (eye < 0 || eye > 1 || m_publishedSlot < 0)
 		return false;
 	if (!WarpFrameFromSource(m_publishedSlot, eye, eye, ctx, newPose,
@@ -2774,14 +3619,19 @@ bool ASWProvider::WarpFrame(int eye, ID3D11DeviceContext* ctx,
 bool ASWProvider::PrepareAlternateFrame(int sourceEye, ID3D11DeviceContext* ctx,
     const XrPosef targetPoses[2], const XrFovf targetFovs[2])
 {
+	m_pendingIdentityColorEye=-1;m_deferIdentityColor=false;
 	if (!m_ready || m_publishedSlot < 0 || m_previousPublishedSlot < 0
 	    || !ctx || !targetPoses || !targetFovs
 	    || sourceEye < 0 || sourceEye > 1 || m_paused)
 		return false;
 
 	const int partnerEye = 1 - sourceEye;
-	// The selected eye is current and authoritative. Run it through the identity
-	// path to canonicalize reversed-V OpenVR bounds.
+	// Only snapshot caches come from the qualified current UI boundary. Submit
+	// is prohibited until composition fills this deferred authoritative color.
+	m_deferIdentityColor=bool(m_worldSnapshot[m_publishedSlot][sourceEye]) &&
+	    m_worldSnapshot[m_publishedSlot][sourceEye]==m_worldSnapshot[m_publishedSlot][partnerEye];
+	// The selected eye is current and authoritative. The exact identity case
+	// copies its tuple; other layouts still use the general shader path.
 	if (!WarpFrameFromSource(m_publishedSlot, sourceEye, sourceEye, ctx,
 	        targetPoses[sourceEye], targetFovs[sourceEye], false,
 	        m_publishedSlot))
@@ -2812,7 +3662,7 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
     int currentEye, int historySlot, int historyEye, int outputEye,
     ID3D11DeviceContext* ctx,
     const XrPosef& targetPose, const XrFovf& targetFov,
-    const WarpConstants& warpConstants)
+    const WarpConstants& warpConstants, bool repairDemandReady)
 {
 	if (!ctx || currentSlot < 0
 	    || currentSlot >= static_cast<int>(kCacheSlotCount)
@@ -2826,7 +3676,7 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
 	    || !m_uavStereoScatterDepth || !m_uavStereoOwnership
 	    || !m_uavOutput[outputEye]
 	    || !m_srvWarpDepth[outputEye]
-	    || !m_srvColor[currentSlot][currentEye]
+	    || !ColorView(currentSlot,currentEye)
 	    || !m_srvDepth[currentSlot][currentEye]
 	    || !m_srvDepth[historySlot][historyEye])
 		return false;
@@ -2860,6 +3710,10 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
 	const bool recordOwnership =
 	    oovr_global_configuration.ASWCaptureEnabled();
 	stereo.edgeFadeWidth = recordOwnership ? 1.0f : 0.0f;
+	// Compact shader alias: protect validated native-world history in CSDepth.
+	stereo.debugMode = warpConstants.playerMaskPadding[1];
+	stereo.guideFovTanLeft = warpConstants.guideMode < -2.5f
+	    ? warpConstants.guideFovTanUp : 0.0f;
 	stereo.depthResolution[0] = static_cast<float>(
 	    m_depthWidth ? m_depthWidth : m_eyeWidth);
 	stereo.depthResolution[1] = static_cast<float>(
@@ -2880,21 +3734,33 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
 	    || sourceBodyMvAvailable;
 	const float locomotionMagnitude = sqrtf(m_locoX * m_locoX
 	    + m_locoY * m_locoY + m_locoZ * m_locoZ);
-	const bool bodyMotionActive = sourceBodyDataAvailable
-	    && (locomotionMagnitude >= 0.05f
+	// A valid semantic mask permits current body reconstruction even while
+	// standing still; hand movement does not require joystick input. The old
+	// motion gate is retained only for the unreliable MV-residual fallback.
+	const bool bodyMotionActive = sourceBodyMaskAvailable
+	    || (sourceBodyDataAvailable && (locomotionMagnitude >= 0.05f
 	        || m_turnStickActive
 	        || m_slotTurnStickActive[currentSlot]
 	        || m_slotTurnStickActive[historySlot]
 	        || fabsf(m_locoYaw) >= 0.0005f
-	        || fabsf(m_slotLocoYaw[historySlot]) >= 0.0005f);
+	        || fabsf(m_slotLocoYaw[historySlot]) >= 0.0005f));
 	// The compact stereo shader aliases these ordinary WarpConstants fields:
 	// mode 2 = explicit renderer mask, mode 1 = MV residual fallback, mode 0 =
-	// unavailable. nearFadeDepth is the independent locomotion/turn gate.
+	// unavailable. nearFadeDepth activates current-body reconstruction.
 	stereo.mvScale = sourceBodyMaskAvailable ? 2.0f
 	    : (sourceBodyMvAvailable ? 1.0f : 0.0f);
 	stereo.temporalMode = targetBodyMaskAvailable ? 2.0f
 	    : (targetBodyMvAvailable ? 1.0f : 0.0f);
 	stereo.nearFadeDepth = bodyMotionActive ? 1.0f : 0.0f;
+	static uint32_t s_playerRouteLogs = 0;
+	if (s_playerRouteLogs++ < 8
+	    || (m_slotGeneration[currentSlot] % 300u) == 0) {
+		OOVR_LOGF("AFW PlayerRoute v2: generation=%llu eye=%d masks=(history=%d,current=%d) bodyResolve=%d loco=%.4f turn=%d",
+		    static_cast<unsigned long long>(m_slotGeneration[currentSlot]),
+		    outputEye, targetBodyMaskAvailable ? 1 : 0,
+		    sourceBodyMaskAvailable ? 1 : 0, bodyMotionActive ? 1 : 0,
+		    locomotionMagnitude, m_turnStickActive ? 1 : 0);
+	}
 	m_lastStereoWorldConstants[outputEye] = stereo;
 	m_lastStereoBodyConstants[outputEye] = stereo;
 	m_lastStereoConstantsValid[outputEye] = true;
@@ -2914,7 +3780,7 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
 	if (recordOwnership)
 		ctx->ClearUnorderedAccessViewUint(m_uavStereoOwnership, emptyOwnership);
 	ID3D11ShaderResourceView* srvs[10] = {
-		m_srvColor[currentSlot][currentEye],
+		ColorView(currentSlot,currentEye),
 		m_srvDepth[currentSlot][currentEye],
 		m_srvWarpDepth[outputEye],
 		sourceBodyMvAvailable ? m_srvMV[currentSlot][currentEye] : nullptr,
@@ -2933,20 +3799,38 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
 	ctx->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 	ctx->CSSetConstantBuffers(0, 1, &m_constantBuffer);
 	ctx->CSSetSamplers(0, 1, &m_linearSampler);
+	// V73 changes scheduling only; the legacy body kernels remain 8x8 below.
 	const uint32_t groupsX = (m_eyeWidth + 7) / 8;
-	const uint32_t groupsY = (m_eyeHeight + 7) / 8;
-	ctx->CSSetShader(m_stereoScatterDepthCS, nullptr, 0);
-	ctx->Dispatch(groupsX, groupsY, 1);
+	const uint32_t groupsY = (m_eyeHeight + 15) / 16;
+    // The queue is valid only for this frame's fused native-world output and
+    // standard depth domain. Diagnostics preserve the complete ownership map.
+    bool queued=repairDemandReady && !recordOwnership && stereo.debugMode>.5f
+        && stereo.nearZ>=.001f && stereo.farZ>stereo.nearZ
+        && std::isfinite(stereo.farZ) && stereo.depthScale>0 && std::isfinite(stereo.depthScale);
+    for(float v:stereo.poseDeltaMatrix)queued=queued && std::isfinite(v);
+    const float fovs[]{stereo.sourceFovTanLeft,stereo.sourceFovTanRight,stereo.sourceFovTanUp,stereo.sourceFovTanDown,
+        stereo.targetFovTanLeft,stereo.targetFovTanRight,stereo.targetFovTanUp,stereo.targetFovTanDown};
+    for(float v:fovs)queued=queued && std::isfinite(v);
+    queued=queued && fabsf(stereo.targetFovTanRight-stereo.targetFovTanLeft)>.001f
+        && fabsf(stereo.targetFovTanDown-stereo.targetFovTanUp)>.001f;
+    {afw_runtime::Scope timing(afw_runtime::StereoDepth);
+        if(queued)m_repairQueue.Dispatch(ctx,m_buildRepairQueueCS,m_queuedDepthCS);
+        else {ctx->CSSetShader(m_stereoScatterDepthCS,nullptr,0);ctx->Dispatch(groupsX,groupsY,1);}}
+    static uint32_t queueLogs=0,lastQueuePhase=UINT32_MAX;static int lastQueued=-1;
+    const auto queuePhase=afw_runtime::repairBenchmarkPhase.load();
+    if(++queueLogs<=4 || queueLogs%600==0 || lastQueued!=int(queued) || lastQueuePhase!=queuePhase)
+        OOVR_LOGF("AFW RepairQueue V90 eye=%d active=%u phase=%u groups=%u; exact conservative repair",outputEye,unsigned(queued),queuePhase,groupsX*groupsY);
+    lastQueued=int(queued);lastQueuePhase=queuePhase;
 	ctx->CSSetShader(m_stereoScatterColorCS, nullptr, 0);
-	ctx->Dispatch(groupsX, groupsY, 1);
+	{afw_runtime::Scope timing(afw_runtime::StereoColor);ctx->Dispatch(groupsX, groupsY, 1);}
 
-	if (bodyMotionActive) {
+	if (bodyMotionActive && warpConstants.playerMaskPadding[0] < .5f) {
 		// The moving world pass deliberately clears the stale previous-eye body
 		// silhouette. Rasterize the current rendered eye's body into the missing
 		// eye, then gather current color backward into that new silhouette.
 		ctx->ClearUnorderedAccessViewUint(m_uavStereoScatterDepth, emptyDepth);
 		ctx->CSSetShader(m_stereoBodyDepthCS, nullptr, 0);
-		ctx->Dispatch(groupsX, groupsY, 1);
+		{afw_runtime::Scope timing(afw_runtime::BodyDepth);ctx->Dispatch(groupsX, (m_eyeHeight + 7) / 8, 1);}
 
 		BuildPoseDeltaMatrix(targetPose, m_slotPose[currentSlot][currentEye],
 		    stereo.poseDeltaMatrix);
@@ -2966,7 +3850,7 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
 		memcpy(mapped.pData, &stereo, sizeof(stereo));
 		ctx->Unmap(m_constantBuffer, 0);
 		ctx->CSSetShader(m_stereoBodyResolveCS, nullptr, 0);
-		ctx->Dispatch(groupsX, groupsY, 1);
+		{afw_runtime::Scope timing(afw_runtime::BodyResolve);ctx->Dispatch(groupsX, (m_eyeHeight + 7) / 8, 1);}
 	}
 
 	ID3D11ShaderResourceView* nullSrvs[10] = {};
@@ -2981,12 +3865,23 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
     ID3D11DeviceContext* ctx, const XrPosef& targetPose,
     const XrFovf& targetFov, bool temporalAFW, int nativeTargetSlot)
 {
+	afw_runtime::Scope timing(temporalAFW?afw_runtime::TemporalEye:afw_runtime::CurrentEye);
 	if (!m_ready || !ctx || sourceSlot < 0 || sourceSlot >= (int)kCacheSlotCount
 	    || sourceEye < 0 || sourceEye > 1 || outputEye < 0 || outputEye > 1)
 		return false;
 
 	const bool validTargetSlot = nativeTargetSlot >= 0
 	    && nativeTargetSlot < (int)kCacheSlotCount;
+	// Independent, opt-in provenance recorder. One process-local object keeps
+	// pending copies alive through the automatic return to baseline. No marker
+	// means no resource allocation/readback; this never requests native world color.
+	auto& handTrail=AFWStageCapture();
+	static const auto handTrailRoot = AFWCaptureRoot().parent_path();
+	if (temporalAFW) {
+		// A previous sample must reach UI in its own frame, never borrow a later one.
+		if(handTrail.Active())handTrail.Abort("frame ended without UI composition",ctx);
+		handTrail.Poll(ctx); // at most one plane per game generation
+	}
 	const float sourceYaw = temporalAFW ? m_slotLocoYaw[sourceSlot] : 0.0f;
 	const bool yawActive = temporalAFW && validTargetSlot
 	    && (m_turnStickActive
@@ -3096,6 +3991,24 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	cb.targetFlip[0] = 0.0f;
 	cb.targetFlip[1] = (nativeTargetSlot >= 0
 	    && m_slotSourceFlipV[nativeTargetSlot][outputEye]) ? 1.0f : 0.0f;
+	if (oovr_global_configuration.AFWEnabled() && !temporalAFW
+	    && sourceSlot==m_publishedSlot && nativeTargetSlot==sourceSlot
+	    && sourceEye==outputEye
+	    && afw_current_eye::Identity(cb.poseDeltaMatrix,
+	        {cb.sourceFovTanLeft,cb.sourceFovTanRight,cb.sourceFovTanUp,cb.sourceFovTanDown},
+	        {cb.targetFovTanLeft,cb.targetFovTanRight,cb.targetFovTanUp,cb.targetFovTanDown},
+	        cb.sourceFlip[1]!=0 || cb.targetFlip[1]!=0, m_warpUpscaleCallback!=nullptr,
+	        cb.debugMode,m_eyeWidth,m_eyeHeight,m_depthWidth,m_depthHeight)) {
+		afw_runtime::Scope copyTiming(afw_runtime::CurrentCopy);
+		const bool deferColor=m_deferIdentityColor && !AFWStageCapture().Active() && !oovr_global_configuration.ASWCaptureEnabled();
+		afw_current_eye::Copy(ctx,ColorTexture(sourceSlot,sourceEye),
+		    m_cachedDepth[sourceSlot][sourceEye],m_warpedOutput[outputEye],
+		    m_warpDepthOutput[outputEye],m_uavWarpMotion[outputEye],!deferColor);
+		if(deferColor)m_pendingIdentityColorEye=outputEye;
+		static unsigned logs[2]={};
+		if(logs[outputEye]++<2) OOVR_LOGF("AFW CurrentEye V70 eye=%d identityCopy=1 separateHistory=1",outputEye);
+		return true;
+	}
 	const int guideEye = 1 - outputEye;
 	const bool sourceHasMV = temporalAFW
 	    && m_slotHasMV[sourceSlot][sourceEye];
@@ -3108,7 +4021,7 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	cb.mvScale = (sourceHasMV || sourceHasCameraMV)
 	    ? oovr_global_configuration.AFWMotionVectorScale()
 	    : 0.0f;
-	cb.cameraMvAvailable = sourceHasCameraMV ? 1.0f : 0.0f;
+	cb.cameraMvAvailable = sourceHasCameraMV ? (sourceHasMV ? 2.0f : 1.0f) : 0.0f;
 	cb.temporalMode = temporalAFW ? 1.0f : 0.0f;
 	if (guideAvailable) {
 		const XrFovf& guideFov = m_slotFov[nativeTargetSlot][guideEye];
@@ -3126,7 +4039,7 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	// the captured render/depth space is 27 depth units per metre; this was fitted
 	// against a withheld native target (82.5% of replaced pixels improved).
 	const bool stereoAvailable = temporalAFW && validTargetSlot
-	    && m_srvColor[nativeTargetSlot][guideEye]
+	    && ColorView(nativeTargetSlot,guideEye)
 	    && m_srvDepth[nativeTargetSlot][guideEye];
 	if (stereoAvailable) {
 		BuildPoseDeltaMatrix(targetPose,
@@ -3149,6 +4062,64 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 		    ? 1.0f : 0.0f;
 		cb.stereoMode = 1.0f;
 		cb.stereoNearThreshold = 0.87f;
+	}
+	cb.historyPlayerMaskAvailable = temporalAFW
+	    && m_slotHasFPMask[sourceSlot][sourceEye]
+	    && m_srvFPMask[sourceSlot][sourceEye] ? 1.0f : 0.0f;
+	cb.otherPlayerMaskAvailable = stereoAvailable
+	    && m_slotHasFPMask[nativeTargetSlot][guideEye]
+	    && m_srvFPMask[nativeTargetSlot][guideEye] ? 1.0f : 0.0f;
+	const bool nativeHands = temporalAFW && validTargetSlot && m_nativeHandsCS && !m_warpUpscaleCallback
+	    && m_slotNativeHands[nativeTargetSlot][0] && m_slotNativeHands[nativeTargetSlot][1]
+	    && m_slotNativeHands[sourceSlot][sourceEye]
+	    && cb.historyPlayerMaskAvailable>.5f && cb.otherPlayerMaskAvailable>.5f;
+	cb.playerMaskPadding[0]=nativeHands?1.0f:0.0f;
+	if(nativeHands)cb.stereoNearThreshold=0; // exact masks, not a near-distance guess
+	// Reuse metadata already produced every AFW Submit. A clip-to-clip matrix
+	// spans ONE generation; never apply it to stale or nonadjacent history.
+	if(nativeHands && sourceEye==outputEye
+	    && m_slotGeneration[nativeTargetSlot]==m_slotGeneration[sourceSlot]+1
+	    && !m_slotSourceFlipV[sourceSlot][sourceEye]
+	    && !m_slotSourceFlipV[nativeTargetSlot][outputEye]){
+		const auto& camera=m_captureCamera[nativeTargetSlot][outputEye];
+		const auto& historyCamera=m_captureCamera[sourceSlot][sourceEye];
+		bool finite=(camera.valid&7u)==7u && (historyCamera.valid&1u)!=0
+		    && memcmp(camera.previousVP,historyCamera.currentVP,sizeof(camera.previousVP))==0;
+		for(float v:camera.cameraClipToClip)finite=finite&&std::isfinite(v);
+		if(finite){
+			memcpy(cb.currentClipToClip,camera.cameraClipToClip,sizeof(cb.currentClipToClip));
+			cb.playerMaskPadding[1]=1.0f;
+			float currentSkyDepth,historySkyDepth;
+			if(afw_projection::InfiniteDepth(camera.currentVP,currentSkyDepth)
+			    && afw_projection::InfiniteDepth(historyCamera.currentVP,historySkyDepth)){
+				// Legacy guide fields are unused in the native-history branch.
+				cb.guideFovTanLeft=currentSkyDepth;cb.guideFovTanRight=historySkyDepth;
+				// Exclude two percent of both source color borders; feather
+				// historical preference over the next one percent where a
+				// depth-validated current sample exists. No output crop/pass.
+				cb.guideFovTanUp=ceilf(float(std::min(m_eyeWidth,m_eyeHeight))*.02f);
+				cb.guideFovTanDown=ceilf(float(std::min(m_eyeWidth,m_eyeHeight))*.01f);
+				cb.guideMode=-3.0f;
+			}
+		}
+	}
+
+	if(cb.playerMaskPadding[1]>.5f){
+		static uint32_t s_viewQualityLogs[2]={};
+		if(s_viewQualityLogs[outputEye]++<2){
+			OOVR_LOGF("AFW ViewQuality V93 eye=%d gameProjection=%u skyDepth=(%.9f,%.9f) historyColorBorderPx=%.0f currentColorBorderPx=%.0f featherPx=%.0f cameraRelativeMotion=0.05; world skipping unchanged",
+			    outputEye,unsigned(cb.guideMode<-.5f),cb.guideFovTanLeft,cb.guideFovTanRight,
+			    cb.guideMode<-1.5f?cb.guideFovTanUp:0.0f,
+			    cb.guideMode<-2.5f?cb.guideFovTanUp:0.0f,
+			    cb.guideMode<-2.5f?cb.guideFovTanDown:0.0f);
+		}
+		static uint32_t s_movingHistoryLogs[2]={};
+		if(s_movingHistoryLogs[outputEye]<2){
+			++s_movingHistoryLogs[outputEye];
+			OOVR_LOGF("AFW MovingHistory V61 eye=%d generation=%llu historyFirst=1 gameMV=%u cameraMV=%u motionEnabled=%u currentEye=%u",
+			    outputEye,static_cast<unsigned long long>(m_slotGeneration[nativeTargetSlot]),
+			    unsigned(sourceHasMV),unsigned(sourceHasCameraMV),unsigned(cb.mvScale>0),unsigned(stereoAvailable));
+		}
 	}
 
 	// Thumbstick rotation changes Skyrim's virtual render camera without changing
@@ -3234,7 +4205,20 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	}
 
 	// Dispatch compute shader
-	ctx->CSSetShader(m_warpCS, nullptr, 0);
+	// Match the HLSL native-world predicate exactly. Debug/legacy modes keep
+	// the general kernel; specialization changes neither inputs nor dispatches.
+	const bool nativeWorld = cb.playerMaskPadding[0]>.5f && cb.playerMaskPadding[1]>.5f && cb.debugMode<.5f;
+    const bool repairDemandReady=nativeWorld && stereoAvailable && nativeHands
+        && !afw_runtime::denseRepairBenchmarkOverride.load()
+        && !oovr_global_configuration.ASWCaptureEnabled()
+        && m_depthWidth==m_eyeWidth && m_depthHeight==m_eyeHeight
+        && m_nativeWorldDemandCS && m_buildRepairQueueCS && m_queuedDepthCS
+        && m_repairQueue.Prepare(m_device,m_eyeWidth,m_eyeHeight);
+    ctx->CSSetShader(repairDemandReady?m_nativeWorldDemandCS:nativeWorld?m_nativeWorldCS:m_warpCS,nullptr,0);
+	if (nativeWorld && !(m_nativeWorldLoggedEyes & (1u << outputEye))) {
+		m_nativeWorldLoggedEyes |= 1u << outputEye;
+		OOVR_LOGF("AFW native world V75 eye=%d specialized=1", outputEye);
+	}
 	ID3D11ShaderResourceView* mvSRV = cb.mvScale != 0.0f
 	    ? (guideAvailable
 	        ? m_srvMV[nativeTargetSlot][guideEye]
@@ -3244,17 +4228,23 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	    || guideAvailable || cb.yawMode > 0.5f || cb.cameraMode > 0.5f)
 	    ? m_srvMV[sourceSlot][sourceEye] : nullptr;
 	ID3D11ShaderResourceView* nativeTargetSRV =
-	    (nativeTargetSlot >= 0 && nativeTargetSlot < (int)kCacheSlotCount)
-	    ? m_srvColor[nativeTargetSlot][outputEye] : nullptr;
+	    (!m_afwCaptureNativeFrameArmed && nativeTargetSlot >= 0
+	        && nativeTargetSlot < (int)kCacheSlotCount)
+	    ? ColorView(nativeTargetSlot,outputEye) : nullptr;
 	ID3D11ShaderResourceView* srvs[] = {
-		m_srvColor[sourceSlot][sourceEye], mvSRV,
+		ColorView(sourceSlot,sourceEye), mvSRV,
 		m_srvDepth[sourceSlot][sourceEye], nativeTargetSRV,
 		historyMvSRV,
 		sourceHasCameraMV ? m_srvCameraMV[sourceSlot][sourceEye] : nullptr,
-		stereoAvailable ? m_srvColor[nativeTargetSlot][guideEye] : nullptr,
-		stereoAvailable ? m_srvDepth[nativeTargetSlot][guideEye] : nullptr
+		stereoAvailable ? ColorView(nativeTargetSlot,guideEye) : nullptr,
+		stereoAvailable ? m_srvDepth[nativeTargetSlot][guideEye] : nullptr,
+		cb.historyPlayerMaskAvailable > 0.5f ? m_srvFPMask[sourceSlot][sourceEye] : nullptr,
+		cb.otherPlayerMaskAvailable > 0.5f ? m_srvFPMask[nativeTargetSlot][guideEye] : nullptr,
+		nativeHands ? m_srvFPMask[nativeTargetSlot][outputEye] : nullptr,
+		nativeHands ? m_srvDepth[nativeTargetSlot][outputEye] : nullptr,
+		nativeHands ? m_srvMV[nativeTargetSlot][outputEye] : nullptr
 	};
-	ctx->CSSetShaderResources(0, 8, srvs);
+	ctx->CSSetShaderResources(0, static_cast<UINT>(sizeof(srvs)/sizeof(srvs[0])), srvs);
 	ID3D11UnorderedAccessView* uavs[] = {
 		m_uavOutput[outputEye],
 		collectAlignment ? m_alignmentStatsUAV : nullptr,
@@ -3265,16 +4255,73 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	ctx->CSSetConstantBuffers(0, 1, &m_constantBuffer);
 	ctx->CSSetSamplers(0, 1, &m_linearSampler);
 
+	// CSMain, CSNativeWorld and CSNativeHands use 8x16; edge threads retain bounds checks.
 	uint32_t groupsX = (m_eyeWidth + 7) / 8;
-	uint32_t groupsY = (m_eyeHeight + 7) / 8;
-	ctx->Dispatch(groupsX, groupsY, 1);
+	uint32_t groupsY = (m_eyeHeight + 15) / 16;
+	static const std::string handTrailMetadata =
+	    "runtime=native_hands_v11\nreference=stage_provenance_NOT_full_native_goal\n"
+	    "target_color=retained_current_hand_shading_and_skipped_world_NOT_native_world\n"
+	    "masks=original_geometry_coverage_validated_against_submit_depth_NOT_final_color_support\n"
+	    "facts_u64=version,history_generation,target_generation,history_eye,target_eye,other_eye,history_first,history_display_time,target_display_time\n"
+	    "camera_struct=currentVP16,previousVP16,cameraClipToClip16,valid_u32,view16,actorPosition3,cameraPosition3,originDelta3,geometryValid_u32\n";
+	const bool captureHandTrail = temporalAFW && handTrail.Begin(ctx,
+	    nativeHands && cb.playerMaskPadding[1]>.5f && cb.debugMode<.5f,
+	    outputEye, validTargetSlot ? m_slotGeneration[nativeTargetSlot] : 0,
+	    handTrailRoot, handTrailMetadata);
+	// End also runs on the existing early-failure exits. Only diagnostics change.
+	struct EndHandTrail {
+		afw_hand_trail::Capture* capture; ID3D11DeviceContext* context;
+		bool awaitingUI=false;
+		~EndHandTrail() { if(capture&&!awaitingUI) capture->End(context); }
+	} endHandTrail{captureHandTrail ? &handTrail : nullptr, ctx};
+	if(captureHandTrail){
+		const uint64_t facts[]{1,m_slotGeneration[sourceSlot],m_slotGeneration[nativeTargetSlot],
+		    uint64_t(sourceEye),uint64_t(outputEye),uint64_t(guideEye),1,
+		    uint64_t(m_slotDisplayTime[sourceSlot]),uint64_t(m_slotDisplayTime[nativeTargetSlot])};
+		handTrail.Bytes("frame-facts",facts,sizeof(facts));
+		handTrail.Bytes("warp-constants",&cb,sizeof(cb));
+		handTrail.Bytes("history-camera",&m_captureCamera[sourceSlot][sourceEye],sizeof(CaptureCamera));
+		handTrail.Bytes("target-camera",&m_captureCamera[nativeTargetSlot][outputEye],sizeof(CaptureCamera));
+		handTrail.Bytes("other-camera",&m_captureCamera[nativeTargetSlot][guideEye],sizeof(CaptureCamera));
+		handTrail.Bytes("warp-shader",s_warpShaderHLSL,strlen(s_warpShaderHLSL));
+		handTrail.Bytes("stereo-shader",s_stereoScatterShaderHLSL,strlen(s_stereoScatterShaderHLSL));
+		handTrail.Texture(ctx,"history-color",srvs[0]);
+		handTrail.Texture(ctx,"history-depth",srvs[2]);
+		handTrail.Texture(ctx,"history-mask",srvs[8]);
+		handTrail.Texture(ctx,"target-color",srvs[3]);
+		handTrail.Texture(ctx,"target-depth",srvs[11]);
+		handTrail.Texture(ctx,"target-mask",srvs[10]);
+		handTrail.Texture(ctx,"target-motion",srvs[12]);
+		handTrail.Texture(ctx,"other-color",srvs[6]);
+		handTrail.Texture(ctx,"other-depth",srvs[7]);
+		handTrail.Texture(ctx,"other-mask",srvs[9]);
+		if(handTrail.FullEye()) {
+			handTrail.Texture(ctx,"history-motion",srvs[4]);
+			handTrail.Texture(ctx,"history-camera-motion",srvs[5]);
+		}
+		OOVR_LOGF("AFW StageCapture V64: selected generation=%llu eye=%d fullEye=%u; nonblocking stage capture, world skipping unchanged",
+		    static_cast<unsigned long long>(m_slotGeneration[nativeTargetSlot]),outputEye,unsigned(handTrail.FullEye()));
+	}
+    // Slot 4 was not touched by the original pipeline. Preserve its caller state
+    // across both fused demand and the indirect repair, including early exits.
+    struct RestoreRepairSlot {
+        ID3D11DeviceContext* ctx;ID3D11UnorderedAccessView* old=nullptr;bool active;
+        RestoreRepairSlot(ID3D11DeviceContext* c,bool a):ctx(c),active(a){if(active)ctx->CSGetUnorderedAccessViews(4,1,&old);}
+        ~RestoreRepairSlot(){if(active){ctx->CSSetUnorderedAccessViews(4,1,&old,nullptr);if(old)old->Release();}}
+    } restoreRepairSlot(ctx,repairDemandReady);
+    if(repairDemandReady){auto* demand=m_repairQueue.DemandUAV();ctx->CSSetUnorderedAccessViews(4,1,&demand,nullptr);}
+	{afw_runtime::Scope kernel(afw_runtime::HistoryKernel);ctx->Dispatch(groupsX, groupsY, 1);}
+    if(repairDemandReady){ID3D11UnorderedAccessView* empty=nullptr;ctx->CSSetUnorderedAccessViews(4,1,&empty,nullptr);}
 
 	// Unbind to avoid hazards
-	ID3D11ShaderResourceView* nullSRVs[8] = {};
+	ID3D11ShaderResourceView* nullSRVs[13] = {};
 	ID3D11UnorderedAccessView* nullUAVs[4] = {};
-	ctx->CSSetShaderResources(0, 8, nullSRVs);
+	ctx->CSSetShaderResources(0, 13, nullSRVs);
 	ctx->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
 	ctx->CSSetShader(nullptr, nullptr, 0);
+
+	if(captureHandTrail)
+		handTrail.Texture(ctx,"after-history",m_warpedOutput[outputEye]);
 
 	if (queueAlignmentReadback) {
 		ctx->CopyResource(m_alignmentReadback[m_alignmentReadbackIndex],
@@ -3292,14 +4339,48 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	// it gives every covered target pixel correct current animation and exact
 	// depth ownership; uncovered target pixels retain the same-eye temporal warp
 	// produced above. Keep diagnostic display modes untouched.
+	bool stereoApplied = false;
 	if (stereoAvailable && cb.debugMode < 0.5f) {
-		if (!ApplyStereoForwardReprojection(nativeTargetSlot, guideEye,
+		stereoApplied = ApplyStereoForwardReprojection(nativeTargetSlot, guideEye,
 		        sourceSlot, sourceEye, outputEye, ctx, targetPose, targetFov,
-		        cb)) {
+		        cb, repairDemandReady);
+		if (!stereoApplied) {
 			static uint32_t s_stereoScatterFailures = 0;
 			if (s_stereoScatterFailures++ < 8)
 				OOVR_LOG("AFW: forward stereo reprojection failed; retaining temporal result");
 		}
+	}
+
+	if(captureHandTrail){
+		handTrail.Texture(ctx,"after-stereo",m_warpedOutput[outputEye]);
+		const uint32_t dispatched = stereoApplied ? 1 : 0;
+		handTrail.Bytes("stereo-dispatched",&dispatched,sizeof(dispatched));
+		if(stereoApplied)
+			handTrail.Bytes("stereo-constants",&m_lastStereoWorldConstants[outputEye],sizeof(WarpConstants));
+	}
+
+	if(nativeHands && cb.debugMode<.5f){
+		afw_runtime::Scope nativeTiming(afw_runtime::NativeHands);
+		if(FAILED(ctx->Map(m_constantBuffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+		memcpy(mapped.pData,&cb,sizeof(cb));ctx->Unmap(m_constantBuffer,0);
+		ctx->CSSetShader(m_nativeHandsCS,nullptr,0);ctx->CSSetConstantBuffers(0,1,&m_constantBuffer);
+		ctx->CSSetShaderResources(0,13,srvs);ctx->CSSetUnorderedAccessViews(0,4,uavs,nullptr);
+		ctx->Dispatch(groupsX,groupsY,1);
+		ctx->CSSetShaderResources(0,13,nullSRVs);ctx->CSSetUnorderedAccessViews(0,4,nullUAVs,nullptr);
+		ctx->CSSetShader(nullptr,nullptr,0);
+		static uint64_t handCompositeCount=0;
+		if(++handCompositeCount<=4 || handCompositeCount%300==0)
+			OOVR_LOGF("AFW NativeHands v11: COMPOSITED generation=%llu eye=%d count=%llu historyFirst=%d; same-eye native tuple, cross-eye body OFF, world skipping ON",
+			    static_cast<unsigned long long>(m_slotGeneration[nativeTargetSlot]),outputEye,static_cast<unsigned long long>(handCompositeCount),cb.playerMaskPadding[1]>.5f?1:0);
+	}
+
+	if(captureHandTrail){
+		handTrail.Texture(ctx,"after-native-hands",m_warpedOutput[outputEye]);
+		handTrail.Texture(ctx,"output-motion",m_warpMotionOutput[outputEye]);
+		handTrail.Texture(ctx,"output-depth",m_warpDepthOutput[outputEye]);
+		const uint32_t completed = 1;
+		handTrail.Bytes("pipeline-complete",&completed,sizeof(completed));
+		endHandTrail.awaitingUI=handTrail.FullEye();
 	}
 
 	if (temporalAFW) {
@@ -3312,7 +4393,8 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 
 bool ASWProvider::SubmitWarpedOutput(ID3D11DeviceContext* ctx, bool submitDepth)
 {
-	if (!m_ready || m_publishedSlot < 0) return false;
+	afw_runtime::Scope timing(afw_runtime::Output);
+	if (!m_ready || m_publishedSlot < 0 || m_pendingIdentityColorEye>=0) return false;
 
 	// Acquire output swapchain
 	XrSwapchainImageAcquireInfo acquireInfo = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
@@ -3399,6 +4481,7 @@ bool ASWProvider::SubmitWarpedOutput(ID3D11DeviceContext* ctx, bool submitDepth)
 	// No manual Flush() — xrReleaseSwapchainImage handles GPU synchronization
 	XrSwapchainImageReleaseInfo relInfo = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
 	xrReleaseSwapchainImage(m_outputSwapchain, &relInfo);
+	FinishAFWTemporalCapture(ctx);
 
 	// Submit depth swapchain (if available). Skipped when the depth cache runs
 	// at a different resolution than the eye (external render scale) — the
@@ -3494,9 +4577,11 @@ void ASWProvider::Shutdown()
 		m_stereoScatterColorCS = nullptr;
 	}
 	if (m_stereoBodyResolveCS) {
+		// Native hand shader is independent of the stereo-body route.
 		m_stereoBodyResolveCS->Release();
 		m_stereoBodyResolveCS = nullptr;
 	}
+	if(m_nativeHandsCS){m_nativeHandsCS->Release();m_nativeHandsCS=nullptr;}
 	if (m_stereoBodyDepthCS) {
 		m_stereoBodyDepthCS->Release();
 		m_stereoBodyDepthCS = nullptr;
@@ -3506,6 +4591,11 @@ void ASWProvider::Shutdown()
 		m_stereoScatterDepthCS = nullptr;
 	}
 	if (m_warpCS) { m_warpCS->Release(); m_warpCS = nullptr; }
+	if (m_nativeWorldCS) { m_nativeWorldCS->Release(); m_nativeWorldCS = nullptr; }
+    if(m_nativeWorldDemandCS){m_nativeWorldDemandCS->Release();m_nativeWorldDemandCS=nullptr;}
+    if(m_buildRepairQueueCS){m_buildRepairQueueCS->Release();m_buildRepairQueueCS=nullptr;}
+    if(m_queuedDepthCS){m_queuedDepthCS->Release();m_queuedDepthCS=nullptr;}
+	m_nativeWorldLoggedEyes = 0;
 	if (m_device) { m_device->Release(); m_device = nullptr; }
 
 	m_eyeWidth = 0;

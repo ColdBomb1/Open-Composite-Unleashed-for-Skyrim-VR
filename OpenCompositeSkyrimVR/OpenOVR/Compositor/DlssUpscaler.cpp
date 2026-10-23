@@ -1,14 +1,26 @@
+#ifdef OCU_DLSS_SELF_TEST
+#include "../../tests/DlssTestSupport.h"
+#else
 #include "stdafx.h"
+#endif
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11) && defined(OC_HAS_DLSS)
 
 #include "DlssUpscaler.h"
+#ifndef OCU_DLSS_SELF_TEST
 #include "../Misc/Config.h"
 #include "../logging.h"
+#include "../../DrvOpenXR/ASWProvider.h"
+#endif
 
 #include <cmath>
 #include <algorithm>
 #include <string>
+
+static_assert(dlss_contract::kMVLowRes == NVSDK_NGX_DLSS_Feature_Flags_MVLowRes);
+static_assert(dlss_contract::kMVJittered == NVSDK_NGX_DLSS_Feature_Flags_MVJittered);
+static_assert(dlss_contract::kDepthInverted == NVSDK_NGX_DLSS_Feature_Flags_DepthInverted);
+static_assert(dlss_contract::kAutoExposure == NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
 
 // ============================================================================
 // Jitter utilities (Halton[2,3] — identical to Fsr3Upscaler implementation)
@@ -71,7 +83,7 @@ static const char* DlssRenderPresetName(int preset)
 
 static void SetDlssRenderPresetHints(NVSDK_NGX_Parameter* params, int preset)
 {
-	if (!params || preset == NVSDK_NGX_DLSS_Hint_Render_Preset_Default)
+	if (!params)
 		return;
 
 	params->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, preset);
@@ -115,6 +127,9 @@ static std::wstring GetOurDllDirectory()
 
 bool DlssUpscaler::Initialize(ID3D11Device* d3d11Device)
 {
+	if (!d3d11Device) return false;
+	if (m_ready && m_device == d3d11Device) return true;
+	Shutdown();
 	m_device = d3d11Device;
 
 	// Resolve directory containing our DLL — nvngx_dlss.dll should be deployed here.
@@ -147,14 +162,16 @@ bool DlssUpscaler::Initialize(ID3D11Device* d3d11Device)
 	    &featureInfo);
 	if (NVSDK_NGX_FAILED(result)) {
 		OOVR_LOGF("DLSS: NGX Init failed (0x%08X) — no NVIDIA GPU or driver too old", (unsigned)result);
+		m_device = nullptr;
 		return false;
 	}
+	m_ngxInitialized = true;
 
 	// Allocate the capability/parameter block.
 	result = NVSDK_NGX_D3D11_GetCapabilityParameters(&m_params);
 	if (NVSDK_NGX_FAILED(result)) {
 		OOVR_LOGF("DLSS: GetCapabilityParameters failed (0x%08X)", (unsigned)result);
-		NVSDK_NGX_D3D11_Shutdown1(m_device);
+		Shutdown();
 		return false;
 	}
 
@@ -176,9 +193,7 @@ bool DlssUpscaler::Initialize(ID3D11Device* d3d11Device)
 		OOVR_LOGF("DLSS: SuperSampling not available (result=0x%08X available=%d featureInit=0x%08X)",
 		    (unsigned)result, dlssAvailable, featureSupported);
 		OOVR_LOGF("DLSS: Ensure nvngx_dlss.dll is deployed alongside openvr_api.dll at: %ls", dllDir.c_str());
-		NVSDK_NGX_D3D11_DestroyParameters(m_params);
-		m_params = nullptr;
-		NVSDK_NGX_D3D11_Shutdown1(m_device);
+		Shutdown();
 		return false;
 	}
 
@@ -189,24 +204,22 @@ bool DlssUpscaler::Initialize(ID3D11Device* d3d11Device)
 
 void DlssUpscaler::Shutdown()
 {
-	if (!m_device) return;
 	m_ready = false;
-	// Destroy features — need a context; use immediate context
-	ID3D11DeviceContext* ctx = nullptr;
-	m_device->GetImmediateContext(&ctx);
-	if (ctx) {
-		for (int i = 0; i < kHandleCount; i++)
-			DestroyFeature(i, ctx);
-		ctx->Release();
+	for (int i = 0; i < kHandleCount; i++) {
+		DestroyFeature(i);
+		m_createFailed[i] = false;
 	}
 	DestroyStagingTextures();
+	if (m_depthCopy) { m_depthCopy->Release(); m_depthCopy = nullptr; }
 	for (int i = 0; i < kHandleCount; i++)
 		DestroyOutputTexture(i);
 	if (m_params) {
 		NVSDK_NGX_D3D11_DestroyParameters(m_params);
 		m_params = nullptr;
 	}
-	NVSDK_NGX_D3D11_Shutdown1(m_device);
+	if (m_ngxInitialized)
+		NVSDK_NGX_D3D11_Shutdown1(m_device);
+	m_ngxInitialized = false;
 	m_device = nullptr;
 }
 
@@ -266,6 +279,10 @@ bool DlssUpscaler::EnsureStagingTextures(uint32_t renderW, uint32_t renderH,
 	DXGI_FORMAT newColorFmt = colorSrc ? colorDesc.Format : DXGI_FORMAT_R8G8B8A8_UNORM;
 	DXGI_FORMAT newMVFmt    = mvSrc    ? mvDesc.Format    : DXGI_FORMAT_R16G16_FLOAT;
 	DXGI_FORMAT newDepthFmt = depthSrc ? depthDesc.Format : DXGI_FORMAT_R32_FLOAT;
+	// Typed D32 cannot be created with SHADER_RESOURCE binding. These formats
+	// share the R32 family, so a per-eye bitwise copy to R32_FLOAT is compatible.
+	if (newDepthFmt == DXGI_FORMAT_D32_FLOAT || newDepthFmt == DXGI_FORMAT_R32_TYPELESS)
+		newDepthFmt = DXGI_FORMAT_R32_FLOAT;
 
 	bool sizeMatch  = (m_stagingW == renderW && m_stagingH == renderH);
 	bool colorMatch = (m_stagingColorFmt == newColorFmt);
@@ -332,15 +349,10 @@ void DlssUpscaler::DestroyStagingTextures()
 }
 
 bool DlssUpscaler::EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
-    uint32_t renderW, uint32_t renderH, uint32_t outputW, uint32_t outputH)
+    const DispatchParams& params)
 {
-	if (m_handle[eyeIdx] &&
-	    m_renderW[eyeIdx] == renderW && m_renderH[eyeIdx] == renderH &&
-	    m_outputW[eyeIdx] == outputW && m_outputH[eyeIdx] == outputH)
-		return true;
-
-	if (m_handle[eyeIdx])
-		DestroyFeature(eyeIdx, ctx);
+	const uint32_t renderW = params.renderWidth, renderH = params.renderHeight;
+	const uint32_t outputW = params.outputWidth, outputH = params.outputHeight;
 
 	// Map config preset to NGX quality value
 	// 0=Quality(67%) 1=Balanced(58%) 2=Performance(50%) 3=UltraPerf(33%) 4=DLAA(100%) 5=UltraQuality(77%)
@@ -357,18 +369,28 @@ bool DlssUpscaler::EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
 	NVSDK_NGX_PerfQuality_Value perfQuality = presetMap[presetIdx];
 	int renderPreset = NormalizeDlssRenderPreset(oovr_global_configuration.DlssRenderPreset());
 	int modeOverride = oovr_global_configuration.DlssModeOverride();
+	if (modeOverride < -1 || modeOverride > NVSDK_NGX_DLSS_Mode_DLSS)
+		modeOverride = -1;
+	const dlss_contract::FeatureKey key { renderW, renderH, outputW, outputH,
+	    presetIdx, renderPreset, modeOverride,
+	    dlss_contract::FeatureFlags(params.depthInverted, params.motionVectorsJittered) };
+	if (m_handle[eyeIdx] && m_featureKey[eyeIdx] == key)
+		return true;
+	DestroyFeature(eyeIdx);
 
-	if (m_createFailed[eyeIdx] &&
-	    m_failedRenderW[eyeIdx] == renderW && m_failedRenderH[eyeIdx] == renderH &&
-	    m_failedOutputW[eyeIdx] == outputW && m_failedOutputH[eyeIdx] == outputH &&
-	    m_failedPreset[eyeIdx] == presetIdx &&
-	    m_failedRenderPreset[eyeIdx] == renderPreset &&
-	    m_failedModeOverride[eyeIdx] == modeOverride) {
+	if (m_createFailed[eyeIdx] && m_failedKey[eyeIdx] == key) {
 		return false;
 	}
 
 	if (!EnsureOutputTexture(eyeIdx, outputW, outputH))
 		return false;
+
+	NVSDK_NGX_Result result = NVSDK_NGX_D3D11_AllocateParameters(&m_featureParams[eyeIdx]);
+	if (NVSDK_NGX_FAILED(result) || !m_featureParams[eyeIdx]) {
+		OOVR_LOGF("DLSS: AllocateParameters failed eye=%d (0x%08X)", eyeIdx, (unsigned)result);
+		return false;
+	}
+	auto* featureParams = m_featureParams[eyeIdx];
 
 	// Set creation parameters
 	NVSDK_NGX_DLSS_Create_Params createParams = {};
@@ -377,50 +399,81 @@ bool DlssUpscaler::EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
 	createParams.Feature.InTargetWidth  = outputW;
 	createParams.Feature.InTargetHeight = outputH;
 	createParams.Feature.InPerfQualityValue = perfQuality;
-	createParams.InFeatureCreateFlags =
-		NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |     // MVs at render res (not display res)
-		NVSDK_NGX_DLSS_Feature_Flags_DepthInverted | // Skyrim uses reversed-Z depth (1=near, 0=far)
-		NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;   // Let DLSS compute exposure internally
+	// September 2026 capture: both native and AFW inputs use standard Z.
+	// Declare the supplied convention; never infer it from the game name.
+	createParams.InFeatureCreateFlags = key.flags;
 
-	SetDlssRenderPresetHints(m_params, renderPreset);
+	SetDlssRenderPresetHints(featureParams, renderPreset);
 	if (modeOverride >= NVSDK_NGX_DLSS_Mode_Off && modeOverride <= NVSDK_NGX_DLSS_Mode_DLSS) {
-		m_params->Set(NVSDK_NGX_Parameter_DLSSMode, modeOverride);
+		featureParams->Set(NVSDK_NGX_Parameter_DLSSMode, modeOverride);
 		OOVR_LOGF("DLSS: DLSSMode override=%d", modeOverride);
-	} else if (modeOverride != -1) {
-		OOVR_LOGF("DLSS: Invalid DLSSMode override %d ignored", modeOverride);
 	}
 
-	NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(ctx, &m_handle[eyeIdx], m_params, &createParams);
+	result = NGX_D3D11_CREATE_DLSS_EXT(ctx, &m_handle[eyeIdx], featureParams, &createParams);
 	if (NVSDK_NGX_FAILED(result)) {
 		OOVR_LOGF("DLSS: CreateFeature failed for eye %d (0x%08X) render=%ux%u output=%ux%u",
 		    eyeIdx, (unsigned)result, renderW, renderH, outputW, outputH);
 		OOVR_LOGF("DLSS: suppressing repeated create retries for eye %d until resolution or preset changes", eyeIdx);
-		m_handle[eyeIdx] = nullptr;
+		DestroyFeature(eyeIdx);
 		m_createFailed[eyeIdx] = true;
-		m_failedRenderW[eyeIdx] = renderW;
-		m_failedRenderH[eyeIdx] = renderH;
-		m_failedOutputW[eyeIdx] = outputW;
-		m_failedOutputH[eyeIdx] = outputH;
-		m_failedPreset[eyeIdx] = presetIdx;
-		m_failedRenderPreset[eyeIdx] = renderPreset;
-		m_failedModeOverride[eyeIdx] = modeOverride;
+		m_failedKey[eyeIdx] = key;
 		return false;
 	}
 
 	m_createFailed[eyeIdx] = false;
+	m_featureKey[eyeIdx] = key;
+	m_captureFeatureFlags[eyeIdx] = createParams.InFeatureCreateFlags;
+	m_capturePreset[eyeIdx] = presetIdx;
+	m_captureModel[eyeIdx] = renderPreset;
 	m_renderW[eyeIdx] = renderW;  m_renderH[eyeIdx] = renderH;
-	OOVR_LOGF("DLSS: Feature created eye=%d render=%ux%u output=%ux%u preset=%d renderPreset=%s(%d)",
+	OOVR_LOGF("DLSS: Feature created eye=%d render=%ux%u output=%ux%u preset=%d renderPreset=%s(%d) flags=0x%X depth=%s motion=%s",
 	    eyeIdx, renderW, renderH, outputW, outputH, presetIdx,
-	    DlssRenderPresetName(renderPreset), renderPreset);
+	    DlssRenderPresetName(renderPreset), renderPreset, key.flags,
+	    params.depthInverted ? "inverted" : "standard",
+	    params.motionVectorsJittered ? "jittered" : "unjittered");
 	return true;
 }
 
-void DlssUpscaler::DestroyFeature(int eyeIdx, ID3D11DeviceContext* ctx)
+void DlssUpscaler::DestroyFeature(int eyeIdx)
 {
-	if (!m_handle[eyeIdx]) return;
-	NVSDK_NGX_D3D11_ReleaseFeature(m_handle[eyeIdx]);
+	if (m_handle[eyeIdx])
+		NVSDK_NGX_D3D11_ReleaseFeature(m_handle[eyeIdx]);
 	m_handle[eyeIdx] = nullptr;
+	if (m_featureParams[eyeIdx])
+		NVSDK_NGX_D3D11_DestroyParameters(m_featureParams[eyeIdx]);
+	m_featureParams[eyeIdx] = nullptr;
+	m_history[eyeIdx].Invalidate();
 	m_renderW[eyeIdx] = 0; m_renderH[eyeIdx] = 0;
+}
+
+void DlssUpscaler::InvalidateHistory(int eyeIdx)
+{
+	if (eyeIdx >= 0 && eyeIdx < kHandleCount)
+		m_history[eyeIdx].Invalidate();
+}
+
+static bool ValidDlssInput(ID3D11Texture2D* texture, const D3D11_BOX* region,
+    uint32_t renderW, uint32_t renderH)
+{
+	if (!texture) return false;
+	D3D11_TEXTURE2D_DESC desc = {};
+	texture->GetDesc(&desc);
+	dlss_contract::Region box = {};
+	if (region) box = { region->left, region->top, region->front,
+	    region->right, region->bottom, region->back };
+	return desc.ArraySize == 1 && desc.SampleDesc.Count == 1
+	    && dlss_contract::ValidInputRegion(desc.Width, desc.Height,
+	        renderW, renderH, region ? &box : nullptr);
+}
+
+static bool ValidDlssDepth(ID3D11Texture2D* texture)
+{
+	if (!texture) return false;
+	D3D11_TEXTURE2D_DESC desc = {};
+	texture->GetDesc(&desc);
+	// Other encodings (e.g. D24S8) need an explicit conversion, not a bit copy.
+	return desc.Format == DXGI_FORMAT_R32_FLOAT
+	    || desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_D32_FLOAT;
 }
 
 // ============================================================================
@@ -429,13 +482,32 @@ void DlssUpscaler::DestroyFeature(int eyeIdx, ID3D11DeviceContext* ctx)
 
 bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const DispatchParams& params)
 {
+	if (eyeIdx < 0 || eyeIdx >= kHandleCount) return false;
+	dlss_contract::EvaluationAttempt attempt { m_history[eyeIdx] };
 	if (!m_ready || !m_device || !ctx) return false;
 
 	// Debug bypass: skip DLSS, return false so caller uses fallback
 	if (params.debugMode == 2) return false;
+	// Never let an invalid copy leave old pixels in staging and then report a
+	// successful temporal input. Depth and motion are mandatory NGX SR inputs.
+	if (!params.outputWidth || !params.outputHeight
+	    || !ValidDlssInput(params.color, params.colorSourceRegion, params.renderWidth, params.renderHeight)
+	    || !ValidDlssInput(params.motionVectors, params.mvSourceRegion, params.renderWidth, params.renderHeight)
+	    || !ValidDlssInput(params.depth, params.depthSourceRegion, params.renderWidth, params.renderHeight)
+	    || !ValidDlssDepth(params.depth)
+	    || (params.biasMask && !ValidDlssInput(params.biasMask, params.biasMaskSourceRegion,
+	        params.renderWidth, params.renderHeight))
+	    || !std::isfinite(params.jitterX) || !std::isfinite(params.jitterY)
+	    || !std::isfinite(params.mvScaleX) || !std::isfinite(params.mvScaleY)
+	    || !std::isfinite(params.deltaTimeMs) || params.deltaTimeMs <= 0) {
+		static unsigned s_invalidInputs = 0;
+		if (s_invalidInputs++ < 10)
+			OOVR_LOGF("DLSS: rejected invalid temporal inputs eye=%d render=%ux%u; next input resets history",
+			    eyeIdx, params.renderWidth, params.renderHeight);
+		return false;
+	}
 
-	if (!EnsureFeature(eyeIdx, ctx, params.renderWidth, params.renderHeight,
-	                   params.outputWidth, params.outputHeight))
+	if (!EnsureFeature(eyeIdx, ctx, params))
 		return false;
 
 	// Resolve sub-regions: if inputs are stereo-combined, copy per-eye region to staging
@@ -443,11 +515,34 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	ID3D11Texture2D* mvIn    = params.motionVectors;
 	ID3D11Texture2D* depthIn = params.depth;
 	ID3D11Texture2D* biasIn  = params.biasMask;
+	D3D11_TEXTURE2D_DESC depthDesc = {};
+	depthIn->GetDesc(&depthDesc);
+	if (depthDesc.Format != DXGI_FORMAT_R32_FLOAT
+	    || (depthDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL)
+	    || !(depthDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
+		// D3D11 forbids partial copies FROM a depth-stencil resource. Copy the
+		// whole subresource into the compatible R32 color family first, then
+		// crop that non-depth resource below. Normal R32 input takes no extra copy.
+		D3D11_TEXTURE2D_DESC copyDesc = {};
+		if (m_depthCopy) m_depthCopy->GetDesc(&copyDesc);
+		if (!m_depthCopy || copyDesc.Width != depthDesc.Width || copyDesc.Height != depthDesc.Height) {
+			if (m_depthCopy) { m_depthCopy->Release(); m_depthCopy = nullptr; }
+			copyDesc = {};
+			copyDesc.Width = depthDesc.Width; copyDesc.Height = depthDesc.Height;
+			copyDesc.MipLevels = 1; copyDesc.ArraySize = 1;
+			copyDesc.Format = DXGI_FORMAT_R32_FLOAT; copyDesc.SampleDesc.Count = 1;
+			copyDesc.Usage = D3D11_USAGE_DEFAULT; copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			if (FAILED(m_device->CreateTexture2D(&copyDesc, nullptr, &m_depthCopy)))
+				return false;
+		}
+		ctx->CopySubresourceRegion(m_depthCopy, 0, 0, 0, 0, depthIn, 0, nullptr);
+		depthIn = m_depthCopy;
+	}
 
 	if (params.colorSourceRegion || params.mvSourceRegion || params.depthSourceRegion) {
 		// Need staging textures for sub-region copies
 		if (!EnsureStagingTextures(params.renderWidth, params.renderHeight,
-		    params.color, params.motionVectors, params.depth))
+		    params.color, params.motionVectors, depthIn))
 			return false;
 
 		if (params.color && params.colorSourceRegion) {
@@ -462,7 +557,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 		}
 		if (params.depth && params.depthSourceRegion) {
 			ctx->CopySubresourceRegion(m_stagingDepth, 0, 0, 0, 0,
-			    params.depth, 0, params.depthSourceRegion);
+			    depthIn, 0, params.depthSourceRegion);
 			depthIn = m_stagingDepth;
 		}
 	}
@@ -501,7 +596,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	evalParams.pInBiasCurrentColorMask  = biasIn;  // Reduces temporal accumulation at depth edges (foliage)
 	evalParams.InJitterOffsetX          = params.jitterX;
 	evalParams.InJitterOffsetY          = params.jitterY;
-	evalParams.InReset                  = params.reset ? 1 : 0;
+	evalParams.InReset                  = m_history[eyeIdx].NeedsReset(params.reset) ? 1 : 0;
 	evalParams.InFrameTimeDeltaInMsec   = std::max(1.0f, params.deltaTimeMs);
 	evalParams.InMVScaleX               = params.mvScaleX;
 	evalParams.InMVScaleY               = params.mvScaleY;
@@ -528,11 +623,29 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 			    params.renderWidth, params.renderHeight,
 			    params.outputWidth, params.outputHeight,
 			    params.deltaTimeMs,
-			    params.sharpness, params.reset ? 1 : 0);
+			    params.sharpness, evalParams.InReset);
 		}
 	}
 
-	NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(ctx, m_handle[eyeIdx], m_params, &evalParams);
+	NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(ctx, m_handle[eyeIdx], m_featureParams[eyeIdx], &evalParams);
+	// Capture the resolved per-eye resources actually evaluated by NGX, not the
+	// caller's potentially stereo-packed inputs. The NGX history is NOT reset.
+	if (g_aswProvider && g_aswProvider->NativeCaptureArmed()) {
+		ASWProvider::CaptureUpscaleParams cp = {};
+		cp.kind = 1; cp.handleIndex = eyeIdx;
+		cp.featureFlags = m_captureFeatureFlags[eyeIdx];
+		cp.preset = m_capturePreset[eyeIdx]; cp.model = m_captureModel[eyeIdx];
+		cp.jitter[0] = evalParams.InJitterOffsetX; cp.jitter[1] = evalParams.InJitterOffsetY;
+		cp.mvScale[0] = evalParams.InMVScaleX; cp.mvScale[1] = evalParams.InMVScaleY;
+		cp.deltaTimeMs = evalParams.InFrameTimeDeltaInMsec;
+		cp.reset = evalParams.InReset; cp.temporalAFW = params.captureTemporalAFW;
+		cp.dispatchOK = !NVSDK_NGX_FAILED(result);
+		cp.renderW = params.renderWidth; cp.renderH = params.renderHeight;
+		cp.outputW = params.outputWidth; cp.outputH = params.outputHeight;
+		cp.nearZ = params.cameraNear; cp.farZ = params.cameraFar; cp.sharpness = params.sharpness;
+		ID3D11Texture2D* inputs[5] = { colorIn, mvIn, depthIn, biasIn, m_output[eyeIdx] };
+		g_aswProvider->CaptureUpscalerDispatch(eyeIdx % 2, ctx, cp, inputs);
+	}
 	if (NVSDK_NGX_FAILED(result)) {
 		static int failCount = 0;
 		if (failCount++ < 10)
@@ -545,6 +658,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 		return false;
 	}
 
+	attempt.Accept();
 	{ static bool s = false; if (!s) { s = true;
 		OOVR_LOGF("DLSS: First dispatch — render=%ux%u output=%ux%u jitter=%.3f,%.3f",
 		    params.renderWidth, params.renderHeight,
@@ -556,18 +670,19 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 
 ID3D11Texture2D* DlssUpscaler::GetOutputDX11(int eyeIdx) const
 {
-	return m_output[eyeIdx];
+	return eyeIdx >= 0 && eyeIdx < kHandleCount && m_history[eyeIdx].valid ? m_output[eyeIdx] : nullptr;
 }
 
 bool DlssUpscaler::DispatchWarp(int eyeIdx, ID3D11DeviceContext* ctx, const DispatchParams& params)
 {
 	// Warp DLSS uses handles [2-3] — separate temporal history from game handles [0-1].
+	if (eyeIdx < 0 || eyeIdx > 1) return false;
 	return Dispatch(eyeIdx + 2, ctx, params);
 }
 
 ID3D11Texture2D* DlssUpscaler::GetWarpOutputDX11(int eyeIdx) const
 {
-	return m_output[eyeIdx + 2];
+	return eyeIdx >= 0 && eyeIdx <= 1 ? GetOutputDX11(eyeIdx + 2) : nullptr;
 }
 
 #endif // OC_HAS_DLSS

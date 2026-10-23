@@ -3,6 +3,7 @@
 //
 
 #include "XrHMD.h"
+#include "AFWSourceCanvas.h"
 
 #include "../OpenOVR/Misc/Config.h"
 #include "../OpenOVR/Misc/xrmoreutils.h"
@@ -11,6 +12,7 @@
 #include "generated/static_bases.gen.h"
 #include <chrono>
 #include <thread>
+#include "AFWSourceVisibilityObserver.h"
 
 #if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
 // Global jitter state — set by dx11compositor.cpp, consumed here
@@ -23,6 +25,77 @@ extern int g_fsr3JitterPhaseCount;
 extern float g_fsr3CameraNear;
 extern float g_fsr3CameraFar;
 #endif
+
+static bool SourceCanvasViews(const XrView views[2],std::array<afw_finished_eye::Fov,2>& fovs,
+    std::array<std::array<double,16>,2>& transforms)
+{
+    for(unsigned i=0;i<2;++i){
+        const auto& q=views[i].pose.orientation;const auto& p=views[i].pose.position;
+        const double norm=double(q.x)*q.x+double(q.y)*q.y+double(q.z)*q.z+double(q.w)*q.w;
+        if(!std::isfinite(norm)||std::abs(norm-1)>.0001||!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z))return false;
+        const auto& f=views[i].fov;
+        fovs[i]={tanf(f.angleLeft),tanf(f.angleRight),tanf(f.angleUp),tanf(f.angleDown)};
+        if(!afw_finished_eye::Valid(fovs[i]))return false;
+    }
+    for(unsigned i=0;i<2;++i){
+        const auto matrix=glm::inverse(X2G_om34_pose(views[i].pose))*X2G_om34_pose(views[1-i].pose);
+        for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)transforms[i][r*4+c]=matrix[c][r];
+    }
+    return true;
+}
+
+static bool ReserveSourceCanvasFromRuntime(uint32_t w,uint32_t h,afw_source_canvas::State& allocation)
+{
+    // No startup wait or cached device profile. If valid views are not yet
+    // available, retain the conservative reservation for this process.
+    if(!xr_gbl||!xr_session.get())return false;
+    XrView views[2]={{XR_TYPE_VIEW},{XR_TYPE_VIEW}};
+    constexpr auto required=XR_VIEW_STATE_ORIENTATION_VALID_BIT|XR_VIEW_STATE_POSITION_VALID_BIT;
+    XrViewState validity{XR_TYPE_VIEW_STATE};uint32_t count=2;XrResult result=XR_SUCCESS;
+    if(xr_gbl->viewSpaceViewsLatched&&(xr_gbl->latchedViewSpaceFlags&required)==required){
+        views[0]=xr_gbl->latchedViewSpaceViews[0];views[1]=xr_gbl->latchedViewSpaceViews[1];validity.viewStateFlags=xr_gbl->latchedViewSpaceFlags;
+    }else if(xr_gbl->viewsLatched&&(xr_gbl->latchedViewStateFlags&required)==required){
+        views[0]=xr_gbl->latchedViews[0];views[1]=xr_gbl->latchedViews[1];validity.viewStateFlags=xr_gbl->latchedViewStateFlags;
+    }else{
+        if(xr_gbl->GetBestTime()<=1)return false;
+        XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO};info.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        info.displayTime=xr_gbl->GetBestTime();info.space=xr_gbl->viewSpace;
+        std::lock_guard<std::mutex> guard(xr_session_call_mutex);
+        result=xrLocateViews(xr_session.get(),&info,&validity,2,&count,views);
+    }
+    if(XR_FAILED(result)||count!=2||(validity.viewStateFlags&required)!=required){
+        OOVR_LOGF("AFW Canvas V103: early views unavailable result=%d count=%u flags=%llu; conservative allocation",int(result),count,
+            static_cast<unsigned long long>(validity.viewStateFlags));return false;
+    }
+    std::array<afw_finished_eye::Fov,2> fovs;std::array<std::array<double,16>,2> transforms;
+    return SourceCanvasViews(views,fovs,transforms)&&afw_source_canvas::ReserveCompact(w,h,fovs,transforms,allocation);
+}
+
+static XrFovf SourceCanvasFov(const XrView views[2],unsigned eye)
+{
+    using namespace afw_source_canvas;
+    std::array<afw_finished_eye::Fov,2> fovs{};
+    std::array<std::array<double,16>,2> transforms{};
+    State observed;bool fittedNow=false;XrFovf result{};
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if(!state.ready){
+            if(!SourceCanvasViews(views,fovs,transforms))OOVR_ABORTF("AFW Canvas V103: invalid runtime view pair");
+            State fitted;
+            if(!Fit(state,fovs,transforms,fitted))OOVR_ABORTF("AFW Canvas V96: source frustum does not fit reserved allocation; test rejected");
+            state=fitted;observed=state;fittedNow=true;
+            for(unsigned i=0;i<2;++i){const auto& p=state.eyes[i];
+                OOVR_LOGF("AFW Canvas V96: eye=%u source=%ux%u crop=%u,%u,%u,%u fov=%.9f,%.9f,%.9f,%.9f pixelRatio=%.6f nativeReference=1",i,p.width,p.height,
+                    p.realLeft,p.realTop,p.realWidth,p.realHeight,p.render.left,p.render.right,p.render.up,p.render.down,p.pixelRatio);
+            }
+        }
+        const auto& f=state.eyes[eye].render;
+        result={float(atan(f.left)),float(atan(f.right)),float(atan(f.up)),float(atan(f.down))};
+    }
+    // The observer may take the XR call lock: never hold the canvas lock here.
+    if(fittedNow)ObserveSourceVisibility(observed,fovs,transforms);
+    return result;
+}
 
 void XrHMD::GetRecommendedRenderTargetSize(uint32_t* width, uint32_t* height)
 {
@@ -52,6 +125,25 @@ void XrHMD::GetRecommendedRenderTargetSize(uint32_t* width, uint32_t* height)
 
 	*width = (uint32_t)((float)xr_main_view(XruEyeLeft).recommendedImageRectWidth * scale);
 	*height = (uint32_t)((float)xr_main_view(XruEyeLeft).recommendedImageRectHeight * scale);
+	if(oovr_global_configuration.AFWSourceCanvasTest()){
+		if(needsDownscale || oovr_global_configuration.DlaaEnabled() || oovr_global_configuration.CasEnabled() ||
+		    oovr_global_configuration.FsrNativeAA() || oovr_global_configuration.InvertUsingShaders())
+			OOVR_ABORTF("AFW Canvas V96: test requires native resolution and unmodified submit copies");
+		// Query before taking the canvas lock; do not nest it with the XR call lock.
+		auto previous=afw_source_canvas::Snapshot();afw_source_canvas::State candidate;
+		const bool needsAllocation=previous.displayWidth!=*width||previous.displayHeight!=*height;
+		const bool compact=needsAllocation&&ReserveSourceCanvasFromRuntime(*width,*height,candidate);
+		std::lock_guard<std::mutex> lock(afw_source_canvas::mutex);
+		auto& s=afw_source_canvas::state;
+		if(s.displayWidth!=*width||s.displayHeight!=*height){
+			if(s.ready)OOVR_ABORTF("AFW Canvas V96: display dimensions changed after projection initialization");
+			if(compact)s=candidate;
+			else if(!afw_source_canvas::Reserve(*width,*height,s))OOVR_ABORTF("AFW Canvas V96: allocation exceeds D3D11 packed texture limits");
+			OOVR_LOGF("AFW Canvas V103: reservation compact=%d source=%ux%u display=%ux%u pixelRatio=%.6f nativeReference=1",
+			    s.compact,s.width,s.height,s.displayWidth,s.displayHeight,double(s.width)*s.height/(double(s.displayWidth)*s.displayHeight));
+		}
+		*width=s.width;*height=s.height;
+	}
 }
 
 // from BaseSystem
@@ -87,6 +179,10 @@ vr::HmdMatrix44_t XrHMD::GetProjectionMatrix(vr::EVREye eEye, float fNearZ, floa
 	}
 
 	// Build the projection matrix
+	if(oovr_global_configuration.AFWSourceCanvasTest()){
+		uint32_t w,h;GetRecommendedRenderTargetSize(&w,&h);
+		views[eEye].fov=SourceCanvasFov(views,unsigned(eEye));
+	}
 	XrFovf& fov = views[eEye].fov;
 
 #if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
@@ -182,6 +278,10 @@ void XrHMD::GetProjectionRaw(vr::EVREye eEye, float* pfLeft, float* pfRight, flo
 		}
 	}
 
+	if(oovr_global_configuration.AFWSourceCanvasTest()){
+		uint32_t w,h;GetRecommendedRenderTargetSize(&w,&h);
+		views[eEye].fov=SourceCanvasFov(views,unsigned(eEye));
+	}
 	XrFovf& fov = views[eEye].fov;
 
 	/**
@@ -335,6 +435,9 @@ bool XrHMD::GetTimeSinceLastVsync(float* pfSecondsSinceLastVsync, uint64_t* pulF
 
 vr::HiddenAreaMesh_t XrHMD::GetHiddenAreaMesh(vr::EVREye eEye, vr::EHiddenAreaMeshType type)
 {
+	// Overscan is a reconstruction source, including pixels outside this eye's
+	// display mask. The compositor still submits only the original native crop.
+	if(oovr_global_configuration.AFWSourceCanvasTest())return {nullptr,0};
 	if (!xr_ext->xrGetVisibilityMaskKHR_Available()) {
 		// This is what the docs say we should return if the mask is unavailable
 		return vr::HiddenAreaMesh_t{ nullptr, 0 };

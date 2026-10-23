@@ -1,4 +1,5 @@
 #pragma once
+#include "../Compositor/AFWPerformanceCompare.h"
 
 class Config {
 public:
@@ -197,7 +198,7 @@ public:
 	inline bool ActorMV() const { return actorMV; }
 
 	// OCU ASW — Asynchronous SpaceWarp
-	inline bool ASWEnabled() const { return aswEnabled; }
+	inline bool ASWEnabled() const { return aswEnabled && !afwRenderIsolation && !afwSourceCanvasTest; }
 	inline bool ASWForceCustom() const { return aswForceCustom; } // Deprecated: ASW always uses OCU PC-side legacy/simple modes
 	inline float ASWWarpStrength() const { return aswWarpStrength; }
 	inline float ASWRotationScale() const { return aswRotationScale; }
@@ -221,8 +222,15 @@ public:
 	inline float ASWAutoEngageFps() const { return aswAutoEngageFps; }
 
 	// OCU AFW — alternating-eye temporal warp prototype
-	inline bool AFWEnabled() const { return afwEnabled; }
-	inline bool AFWRenderSkip() const { return afwRenderSkip; }
+	inline bool AFWRenderIsolation() const { return afwRenderIsolation; }
+	inline bool AFWSourceCanvasTest() const { return afwSourceCanvasTest; }
+	inline bool AFWSourceInputsTest() const { return afwSourceCanvasTest && afwSourceInputsTest; }
+	inline bool AFWConfigured() const { return afwEnabled && !afwRenderIsolation && !afwSourceCanvasTest; }
+	inline bool AFWEnabled() const { return AFWConfigured() && !afw_runtime::nativeBenchmarkOverride.load(std::memory_order_relaxed); }
+	inline bool AFWRenderSkipConfigured() const { return afwRenderSkip && !afwRenderIsolation; }
+	inline bool AFWRenderSkip() const { return AFWRenderSkipConfigured() && !afw_runtime::nativeBenchmarkOverride.load(std::memory_order_relaxed); }
+	inline bool AFWNativeSceneDepth() const { return afwNativeSceneDepth && !afwRenderIsolation && !afw_runtime::nativeBenchmarkOverride.load(std::memory_order_relaxed); }
+	inline bool AFWNativeHands() const { return afwNativeHands && !afwRenderIsolation && !afw_runtime::nativeBenchmarkOverride.load(std::memory_order_relaxed); }
 	inline float AFWTranslationScale() const { return afwTranslationScale; }
 	inline float AFWMotionVectorScale() const { return afwMotionVectorScale; }
 	inline float AFWGuideReject() const { return afwGuideReject; }
@@ -449,7 +457,15 @@ private:
 	// OCU AFW — alternating-eye temporal warp prototype. Render skipping is a
 	// separate opt-in while its Skyrim stereo-instancing hook is validated.
 	bool afwEnabled = false;
+	bool afwSourceCanvasTest = false;
+	bool afwSourceInputsTest = false;
+	bool afwRenderIsolation = false;
 	bool afwRenderSkip = false;
+	// Development experiment: retain eligible Utility depth draws in both eyes.
+	// Does not enable native player shading or certify complete scene visibility.
+	bool afwNativeSceneDepth = false;
+	// Persistent AFW-only current opaque player shading; independently gated.
+	bool afwNativeHands = false;
 	float afwTranslationScale = 1.0f;
 	float afwMotionVectorScale = 1.0f;
 	float afwGuideReject = 0.0075f;

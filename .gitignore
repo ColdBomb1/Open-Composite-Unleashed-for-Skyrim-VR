@@ -52,3 +52,9 @@ BodyTracking/Captures/
 # Local analysis and calibration captures (never publish)
 /.analysis/
 /OpenCompositeSkyrimVR/art/live-*.png
+
+# AFW local measurements, captures and compiled outputs
+/OpenCompositeSkyrimVR/tests/artifacts/
+/OpenCompositeSkyrimVR/tests/baselines/*/local-runtime/
+**/__pycache__/
+*.obj

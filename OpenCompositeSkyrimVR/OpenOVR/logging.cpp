@@ -128,7 +128,14 @@ std::string GetEnv(const std::string& var)
 #ifdef ANDROID
 #include <android/log.h>
 #else
-static std::ofstream stream;
+// Config logs during dynamic initialization in another translation unit.
+// Construct on first use so link order cannot reset/truncate those early logs.
+// Keep the object alive through DLL detach; oovr_log_shutdown closes the file.
+static std::ofstream& LogStream()
+{
+	static auto* stream = new std::ofstream;
+	return *stream;
+}
 #endif
 
 bool oovr_debug_logging_enabled()
@@ -143,6 +150,7 @@ void oovr_log_raw(const char* file, long line, const char* func, const char* msg
 #ifdef ANDROID
 	__android_log_print(ANDROID_LOG_INFO, "OpenComposite", "%s:%d \t %s", func, line, msg);
 #else
+	auto& stream = LogStream();
 	if (!stream.is_open()) {
 		string outputFilePath = "OCUnleashedSKSE.log";
 
@@ -187,6 +195,7 @@ void oovr_log_raw(const char* file, long line, const char* func, const char* msg
 void oovr_log_shutdown()
 {
 #ifndef ANDROID
+	auto& stream = LogStream();
 	if (stream.is_open()) {
 		stream.flush();
 		stream.close();
@@ -234,7 +243,7 @@ OC_NORETURN void oovr_abort_raw_va(const char* file, long line, const char* func
 #ifdef ANDROID
 	__android_log_print(ANDROID_LOG_ERROR, "OpenComposite", "ERROR: %s:%d \t %s", func, line, buff);
 #else
-	stream << std::flush;
+	LogStream() << std::flush;
 #endif
 
 	OOVR_MESSAGE(buff, title);

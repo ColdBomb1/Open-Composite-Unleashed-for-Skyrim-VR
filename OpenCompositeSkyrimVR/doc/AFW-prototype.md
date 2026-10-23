@@ -90,23 +90,28 @@ compare:
 - `aswDebugMode=14`: show temporal output on the left half and native ground
   truth on the right half of each eye.
 - `aswCaptureEnabled=true`: after AFW resumes from the last loading screen, wait
-  ten seconds and remain still through the allocation hitch. Then strafe for at
-  least a second, release the stick, and remain still through the save hitch.
-  Native stereo stays enabled during this bounded oracle window. OCU writes an
-  `AFWCaptures/Transition-*` bundle beside `openvr_api.dll`, then resumes render
-  skipping and stops capturing until Skyrim is restarted.
+  ten seconds and remain still through the allocation hitch. Then strafe for
+  about two seconds and wait through the save hitch. Native stereo supplies a
+  withheld oracle while logical AFW/DLSS cadence remains active. OCU writes an
+  `AFWCaptures/Temporal-*` v9 bundle, resumes render skipping, and stops recording
+  until Skyrim is restarted. A 60-second trigger timeout fails closed.
 
-The capture bundle is deliberately self-contained for offline experiments. It
-contains 32 compact frames spanning stationary pre-roll, motion onset, motion,
-and the return to rest. Each compact 2x2 atlas shows native target, generated
-warp, current other eye, and reconstruction ownership. Full-resolution onset
-and stop snapshots include the previous same-eye source, current native target,
-current authoritative other eye, their depth/game-MV/camera-MV buffers, the
-produced warp, full-resolution ownership, exact warp/stereo constants,
-source/current/target poses and FOVs, orientation/timing metadata, explicit
-first-person masks for all three views, and the exact HLSL used by the build.
+Capture v9 records a memory-bounded full-resolution consecutive burst: 4 or 8
+pre-roll frames followed by motion onset. Revision 2 accepts 8–48 total frames,
+adapting the duration to both memory and disk budgets without dropping inputs
+or reducing resolution. The manifest records the actual pre-roll and planned
+length. It does not record the entire motion/stop cycle.
+Each frame includes previous same-eye, native target and current-other-eye
+color/depth/game-MV/camera-MV/first-person-mask inputs; generated color, depth,
+motion and ownership; constants, renderer cameras/origins, poses, FOVs, jitter
+and generation IDs; and actual per-eye DLSS inputs/outputs and flags. NGX is not
+reset, but its opaque initial history cannot be serialized. The capture changes
+GPU workload and must not be used as a performance benchmark.
 The `.afwtex` files contain a 36-byte `AFWTEX1` header followed by tightly packed
-rows in the recorded DXGI format; the color files also have BMP previews.
+rows in the recorded DXGI format. BMP previews are generated offline to avoid
+duplicating all burst color data during saving. See the
+[design review and protocol](AFW-design-review-20260905.md) and validate with
+`tests/afw_validate_temporal_capture.py` before replay.
 
 Then inspect near geometry, weapon/hands, foliage, particles, water, and object
 silhouettes while translating the headset. The log should initially contain
@@ -127,14 +132,16 @@ the fallback is intentional and should not interrupt rendering.
 - `afwRenderSkip=true` clips rasterization of the omitted half of the `kMAIN`
   double-wide target. Vertex processing, compute passes, clears, copies, and
   other fixed per-frame work still run, so it cannot halve total GPU frame time.
-- The compute shader is a backward depth warp. Disoccluded areas have no source
-  samples, so edges can stretch or expose holes.
-- OpenCompositeInput supplies an explicit per-eye first-person geometry mask.
-  AFW uses it in preference to the old game-MV-minus-camera-MV classifier; the
-  residual classifier remains only as a compatibility fallback. Transparency,
+- The initial backward depth warp is followed by current-other-eye depth-tested
+  world and first-person reconstruction. Areas hidden in both inputs can still
+  stretch, expose holes, or use stale history.
+- AFW extracts an authoritative per-eye first-person geometry mask from Skyrim's
+  separate first-person depth pass, with bridge/MV compatibility fallbacks.
+  The exact mask is preferred to the game-MV-minus-camera-MV classifier. Transparency,
   particles, water, and foliage still do not have AFW-specific layer identity.
-- There is no adaptive mesh, forward splat/A-buffer, disocclusion fill,
-  confidence mask, or temporal stabilization.
+- There is no adaptive mesh or layered A-buffer. Stereo fill is implemented,
+  but final color/depth/MV provenance is not yet fully coherent, and exact
+  temporal reconstruction of disocclusions is not established.
 - Mixed-resolution native motion vectors are not sampled yet; their cache is
   enabled only when the MV and submitted-eye grids match.
 - The current cache path requires the OpenCompositeInput bridge. Community
@@ -153,11 +160,12 @@ the specific source files and commit used.
 
 ## Next milestone
 
-Replace the abrupt unwarped-history fallback at depth discontinuities with a
-dedicated disocclusion path. Candidate inputs are a depth-tested forward splat
-from previous same-eye history and a stereo-reprojected sample from the current
-authoritative eye. Community Shaders may supply optional higher-quality masks
-without becoming a dependency.
+Keep repaired color, target depth, temporal correspondence and jitter coherent,
+and improve source coverage without eroding the confirmed first-person mask.
+See [the September 5 offline investigation](AFW-overnight-20260905.md) for replay
+validation, a non-deployed filtered-world candidate, and the remaining data gaps.
+Community Shaders may supply optional higher-quality data without becoming a
+dependency.
 
 ## Inputs for an exact reconstruction
 

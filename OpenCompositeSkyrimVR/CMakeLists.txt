@@ -547,6 +547,30 @@ target_compile_definitions(OCOVR PRIVATE ${GRAPHICS_API_SUPPORT_FLAGS})
 
 find_package(Python REQUIRED Interpreter)
 
+# Ship optimized AFW bytecode. The generator compares source, entry, flags and
+# compiler identity; unchanged shaders/header are reused without recompilation.
+if(WIN32)
+	add_custom_target(AFWPrecompileShaders
+		COMMAND ${Python_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/precompile_afw.py
+			${CMAKE_SOURCE_DIR}/DrvOpenXR/ASWProvider.cpp ${GENERATED_DIR}/afw-shaders
+		BYPRODUCTS ${GENERATED_DIR}/afw-shaders/AFWPrecompiledShaders.h
+		VERBATIM)
+	add_dependencies(DrvOpenXR AFWPrecompileShaders)
+	target_include_directories(DrvOpenXR PRIVATE ${GENERATED_DIR}/afw-shaders)
+	add_executable(OCUAFWPrecompiledTests EXCLUDE_FROM_ALL tests/AFWPrecompiledTests.cpp)
+	add_dependencies(OCUAFWPrecompiledTests AFWPrecompileShaders)
+	target_include_directories(OCUAFWPrecompiledTests PRIVATE ${GENERATED_DIR}/afw-shaders)
+	target_link_libraries(OCUAFWPrecompiledTests PRIVATE d3d11 dxgi d3dcompiler)
+	target_compile_features(OCUAFWPrecompiledTests PRIVATE cxx_std_17)
+	add_custom_target(AFWFinishedEyePrecompile
+		COMMAND ${Python_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/precompile_finished_eye.py
+			${CMAKE_SOURCE_DIR}/tests/fixtures/finished-eye ${GENERATED_DIR}/finished-eye-shaders
+		BYPRODUCTS ${GENERATED_DIR}/finished-eye-shaders/AFWFinishedEyePrecompiled.h
+		VERBATIM)
+	add_dependencies(OCCore AFWFinishedEyePrecompile)
+	target_include_directories(OCCore PRIVATE ${GENERATED_DIR}/finished-eye-shaders)
+endif()
+
 # glob for all openvr headers
 file(GLOB openvr-headers CONFIGURE_DEPENDS LIST_DIRECTORIES false ${CMAKE_SOURCE_DIR}/OpenVRHeaders/openvr-*)
 
@@ -620,10 +644,37 @@ get_target_property(output_dir OCOVR LIBRARY_OUTPUT_DIRECTORY)
 add_custom_command(TARGET OCOVR
 	PRE_LINK COMMAND ${CMAKE_COMMAND} -E make_directory ${output_dir})
 
-# Focused deterministic harness for the OSC frame/gait contract and WIP
-# semantic transitions. It is excluded from normal builds and compiles the
-# production sources through narrow test-only hooks (no UDP thread or sleeps).
+# Focused test targets, excluded from normal builds.
 if (WIN32)
+	add_executable(OCUAFWBurleyContextTest EXCLUDE_FROM_ALL tests/AFWBurleyContextTest.cpp)
+	target_link_libraries(OCUAFWBurleyContextTest PRIVATE d3d11 d3dcompiler dxgi)
+	set_target_properties(OCUAFWBurleyContextTest PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUAFWNativeLayerTests EXCLUDE_FROM_ALL
+		tests/AFWNativeLayerTests.cpp tests/AFWNativeLayerComposite.cpp)
+	target_compile_definitions(OCUAFWNativeLayerTests PRIVATE OCU_AFW_NATIVE_LAYER_TEST NOMINMAX)
+	target_link_libraries(OCUAFWNativeLayerTests PRIVATE d3d11 d3dcompiler dxgi)
+	set_target_properties(OCUAFWNativeLayerTests PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUAFWRuntimeReplay EXCLUDE_FROM_ALL tests/AFWRuntimeReplay.cpp)
+	target_link_libraries(OCUAFWRuntimeReplay PRIVATE d3d11 d3dcompiler dxgi)
+	set_target_properties(OCUAFWRuntimeReplay PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDlssContractTest EXCLUDE_FROM_ALL tests/DlssContractTests.cpp)
+	set_target_properties(OCUDlssContractTest PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/dlss/include/nvsdk_ngx.h")
+		add_executable(OCUDlssGpuTest EXCLUDE_FROM_ALL
+			tests/DlssGpuTests.cpp OpenOVR/Compositor/DlssUpscaler.cpp)
+		target_compile_definitions(OCUDlssGpuTest PRIVATE
+			OCU_DLSS_SELF_TEST SUPPORT_DX SUPPORT_DX11 OC_HAS_DLSS)
+		target_include_directories(OCUDlssGpuTest PRIVATE libs/dlss/include)
+		target_link_libraries(OCUDlssGpuTest PRIVATE d3d11 dxgi
+			"${CMAKE_CURRENT_SOURCE_DIR}/libs/dlss/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+		set_target_properties(OCUDlssGpuTest PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	endif()
+	# Production OSC frame/gait and WIP semantics, without UDP threads or sleeps.
 	add_executable(OCURuntimeSemanticsSelfTest EXCLUDE_FROM_ALL
 		tests/RuntimeSemanticsSelfTest.cpp
 		OpenOVR/Misc/NetworkTrackers.cpp

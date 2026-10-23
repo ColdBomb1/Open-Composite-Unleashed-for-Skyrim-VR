@@ -32,6 +32,34 @@
 
 #include "../OpenOVR/Misc/NetworkTrackers.h"
 #include "../OpenOVR/Misc/OVRPerfHook.h"
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+#include "../OpenOVR/Compositor/AFWNativeSceneDepth.h"
+#include "../OpenOVR/Compositor/AFWRenderIsolation.h"
+#include "../OpenOVR/Compositor/AFWRuntimeGpuTimer.h"
+#include "../OpenOVR/Compositor/AFWComparisonCapture.h"
+#include "ASWProvider.h"
+#include "../OpenOVR/Compositor/RenderTargetBridgeControl.h"
+#include <atomic>
+// Single render-thread producer; atomic fields make concurrent readers safe.
+// Reader tries once rather than spinning. Only valid completed queries publish.
+static std::atomic<uint64_t> s_afwPerfVersion{0}, s_afwPerfBegin{0};
+static std::atomic<float> s_afwPerfGpu{0};
+static std::atomic<uint64_t> s_afwPerfLeaseUntil{0};
+extern "C" __declspec(dllexport) void __cdecl OCUAFWNativeSceneDepthPerfControlV1(bool enabled)
+{
+	s_afwPerfLeaseUntil.store(enabled ? GetTickCount64()+250 : 0);
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWNativeSceneDepthPerfV1(afw_scene_depth::PerformanceV1* out)
+{
+	if (!out || out->byteSize!=sizeof(*out) || out->version!=1 || out->reserved) return false;
+	const auto before=s_afwPerfVersion.load();
+	if (!before || (before&1)) return false;
+	auto result=*out;
+	result.serial=before/2; result.beginTickMs=s_afwPerfBegin.load(); result.gpuElapsedMs=s_afwPerfGpu.load();
+	if (before!=s_afwPerfVersion.load()) return false;
+	*out=result; return true;
+}
+#endif
 #include "../OpenOVR/Misc/WalkInPlace.h"
 #include "generated/interfaces/IVRCompositor_018.h"
 
@@ -47,6 +75,172 @@
 #endif
 
 #include "../OpenOVR/Misc/Config.h"
+
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+static afw_scene_depth::TrialGpuTimer* s_isolationTimer=nullptr;
+static DWORD s_isolationThread=0;
+static afw_isolation::FrameTimingOwnership s_frameTimingOwnership;
+static afw_runtime::GpuTimer s_runtimeTimer;
+static afw_runtime::Comparison s_runtimeComparison;
+static bool s_worldSnapshotComparison=false;
+static uint32_t s_compareEyeMask=0;
+static bool s_compareFrameQualified=false;
+static uint32_t s_compareSampleOrdinal=0;
+static afw_runtime::ComparisonCapture<> s_compareCapture;
+static void LogComparisonPhase()
+{
+    OOVR_LOGF("AFW Compare phase=%u mode=%s complete=%u aborted=%u settle=%u quota=%u build=V79 layout=%s repair=%s world=%s",
+        s_runtimeComparison.Phase(),s_runtimeComparison.Native()?"native":"afw",
+        unsigned(s_runtimeComparison.Complete()),unsigned(s_runtimeComparison.Aborted()),
+        afw_runtime::Comparison::Settle,afw_runtime::Comparison::Quota,
+        s_worldSnapshotComparison?"V92-NCSSCN":s_runtimeComparison.ThreeWay()?"V90-NDQQDN":"ABBA",
+        s_runtimeComparison.Native()?"native":!s_worldSnapshotComparison&&s_runtimeComparison.DenseRepair()?"dense":"queued",
+        s_runtimeComparison.Native()?"native":s_worldSnapshotComparison&&s_runtimeComparison.DenseRepair()?"copied":"shared");
+}
+static void TryArmRuntimeComparison()
+{
+    static bool checked=false;
+    uint32_t sequence=0,eye=2;
+    if(checked||!OCBridge_ReadAFWRenderControl(sequence,eye))return;
+    checked=true;
+    wchar_t path[MAX_PATH]{};GetModuleFileNameW(nullptr,path,MAX_PATH);
+    wchar_t* slash=wcsrchr(path,L'\\');if(!slash)return;
+    wcscpy_s(slash+1,MAX_PATH-size_t(slash+1-path),L"NativePerformanceCompare.request");
+    FILE* f=nullptr;if(_wfopen_s(&f,path,L"rb")||!f)return;
+    char request[64]{};const auto n=fread(request,1,sizeof(request)-1,f);fclose(f);
+    s_worldSnapshotComparison=std::string(request,n)=="V92 native-copied-shared-shared-copied-native\n";
+    const bool threeWay=s_worldSnapshotComparison||std::string(request,n)=="V90 native-dense-queued-queued-dense-native\n";
+    if((!threeWay&&std::string(request,n)!="V79 native-afw-abba\n")||!DeleteFileW(path)){
+        OOVR_LOG("AFW Compare request rejected; expected V79, V90 or V92 comparison and consumable marker");return;
+    }
+    s_runtimeComparison.Start(threeWay);LogComparisonPhase();
+}
+bool afw_runtime::Open(){return s_runtimeTimer.Open();}
+void afw_runtime::Mark(Stage stage,bool enter){s_runtimeTimer.StageMark(stage,enter);}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWRuntimeProfileV1(
+    afw_runtime::Op op,ID3D11DeviceContext* context,uint32_t sequence,uint32_t eye)
+{
+    if(op==afw_runtime::Op::BeginPlayer){
+        static std::atomic<uint32_t> firstCalls{0};
+        if(firstCalls.fetch_add(1)<2)OOVR_LOGF("AFW RuntimeGPU caller thread=%lu owner=%lu afw=%u timing=%u build=V62",
+            GetCurrentThreadId(),s_isolationThread,unsigned(oovr_global_configuration.AFWEnabled()),unsigned(oovr_global_configuration.EnableGpuTiming()));
+    }
+    if(!oovr_global_configuration.AFWConfigured()||!oovr_global_configuration.EnableGpuTiming()||
+        !s_isolationThread||GetCurrentThreadId()!=s_isolationThread)return false;
+    using Op=afw_runtime::Op;
+    if(op==Op::BeginPlayer){
+        const auto r=s_runtimeTimer.Poll();
+        if(r.present){
+            if(r.phase!=UINT32_MAX){
+                if(!s_compareCapture.Add(r))s_runtimeComparison.Abort();
+                if(r.valid&&!r.workSample)s_runtimeComparison.Accepted(r.phase,r.native,r.eye);
+            }else{
+            OOVR_LOGF("AFW RuntimeGPU frame seq=%u eye=%u valid=%u disjoint=%u reason=%s failures=%u markers=%u playerMs=%.6f renderMs=%.6f totalMs=%.6f complete=%u build=V62",
+                r.sequence,r.eye,unsigned(r.valid),unsigned(r.disjoint),r.reason,r.failures,r.markers,r.player,r.render,r.total,unsigned(s_runtimeTimer.Complete()));
+            if(r.valid)for(uint32_t i=0;i<afw_runtime::CoreCount;++i)
+                OOVR_LOGF("AFW RuntimeGPU stage seq=%u eye=%u stage=%s exclusiveMs=%.6f inclusiveMs=%.6f calls=%u",
+                    r.sequence,r.eye,afw_runtime::Names[i],r.exclusive[i],r.inclusive[i],r.calls[i]);
+            }
+        }
+        TryArmRuntimeComparison();
+        if(s_runtimeComparison.Advance(s_runtimeTimer.Pending()))LogComparisonPhase();
+        const bool native=s_runtimeComparison.Native();
+        afw_runtime::denseRepairBenchmarkOverride.store(!s_worldSnapshotComparison&&s_runtimeComparison.DenseRepair());
+        afw_runtime::copiedWorldBenchmarkOverride.store(s_worldSnapshotComparison&&s_runtimeComparison.DenseRepair());
+        afw_runtime::repairBenchmarkPhase.store(s_runtimeComparison.Active()&&s_runtimeComparison.ThreeWay()?s_runtimeComparison.Phase():UINT32_MAX);
+        const bool wasNative=afw_runtime::nativeBenchmarkOverride.exchange(native);
+        if(wasNative!=native&&g_aswProvider)g_aswProvider->InvalidateCachedFrame();
+        if(s_runtimeComparison.Started()&&!s_runtimeComparison.Active()&&!s_runtimeTimer.Pending()&&!s_compareCapture.Empty()){
+            // One write/flush after all measured intervals; never format or flush
+            // thousands of sample lines on the render thread during the ABBA run.
+            const auto text=s_compareCapture.FormatAndClear();
+            OOVR_LOG(text.c_str());
+        }
+        s_compareEyeMask=0;s_compareFrameQualified=false;
+        if(s_runtimeComparison.Started()){
+            if(!s_runtimeComparison.Active())return false;
+            if(s_isolationTimer&&s_isolationTimer->Open())return false;
+            const bool started=s_runtimeTimer.Begin(context,s_runtimeComparison.Due(),native,s_runtimeComparison.Phase(),
+                (s_compareSampleOrdinal%17)==16,s_runtimeComparison.Frames(),s_runtimeComparison.ModeFrames());
+            if(started)++s_compareSampleOrdinal;
+            return started;
+        }
+        if(s_isolationTimer&&s_isolationTimer->Open())return false;
+        uint32_t previousSequence=0,previousEye=2;
+        if(!OCBridge_ReadAFWRenderControl(previousSequence,previousEye))return false;
+        const bool started=s_runtimeTimer.Begin(context,s_runtimeTimer.Due());
+        static unsigned beginLogs=0;
+        if(beginLogs++<2)OOVR_LOGF("AFW RuntimeGPU begin started=%u owner=%u caller=%lu pending=%u build=V62",
+            unsigned(started),s_runtimeTimer.Owner(),GetCurrentThreadId(),unsigned(s_runtimeTimer.Pending()));
+        return started;
+    }
+    if(op==Op::EndPlayer){s_runtimeTimer.PlayerEnd();return s_runtimeTimer.Open();}
+    if(op==Op::BindWorld)return s_runtimeTimer.Bind(sequence,eye);
+    if(op==Op::RenderStagesActive)return s_runtimeTimer.RenderStagesActive();
+    if(op==Op::BeginRenderStage||op==Op::EndRenderStage)
+        return s_runtimeTimer.RenderStageMark(static_cast<afw_runtime::Stage>(sequence),op==Op::BeginRenderStage);
+    if(op==Op::BeginRenderDetail||op==Op::EndRenderDetail)
+        return s_runtimeTimer.RenderDetailMark(static_cast<afw_runtime::Stage>(sequence),eye,op==Op::BeginRenderDetail);
+    if(op==Op::ReportReady)return s_runtimeComparison.Started()&&!s_runtimeComparison.Active()&&!s_runtimeTimer.Pending();
+    if(op==Op::Cancel)s_runtimeTimer.Fail();
+    return false;
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWEarlyEyeV1(afw_isolation::EarlyEyeOp op,afw_isolation::EarlyEye* eye)
+{
+    return oovr_global_configuration.AFWRenderIsolation()&&s_isolationThread&&
+        GetCurrentThreadId()==s_isolationThread&&eye&&afw_isolation::state.Early(op,*eye);
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWFrameTimingOwnerV1(bool acquire)
+{
+    if(!oovr_global_configuration.AFWRenderIsolation()||!s_isolationTimer||GetCurrentThreadId()!=s_isolationThread)return false;
+    if(acquire){
+        if(!s_frameTimingOwnership.Acquire(s_isolationTimer->Open()))return false;
+        s_afwPerfLeaseUntil.store(0);
+    }else s_frameTimingOwnership.Release();
+    return true;
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWRenderIsolationTraceV1(uint32_t sequence,uint32_t eye,uint32_t phase,uint32_t attempt)
+{
+    const auto& frame=afw_isolation::state.Current();
+    return oovr_global_configuration.AFWRenderIsolation()&&s_isolationTimer&&GetCurrentThreadId()==s_isolationThread&&
+        frame.enabled&&frame.sequence==sequence&&frame.eye==eye&&s_isolationTimer->BeginTrace(sequence,eye,phase,attempt);
+}
+extern "C" __declspec(dllexport) afw_isolation::TraceStart __cdecl OCUAFWRenderFrameTraceV2(uint32_t sequence,uint32_t eye,uint32_t phase,uint32_t attempt)
+{
+    using Start=afw_isolation::TraceStart;
+    const auto& frame=afw_isolation::state.Current();
+    if(!oovr_global_configuration.AFWRenderIsolation())return Start::Disabled;
+    if(!s_isolationTimer)return Start::NoTimer;
+    if(GetCurrentThreadId()!=s_isolationThread)return Start::WrongThread;
+    if(!frame.enabled||frame.sequence!=sequence||frame.eye!=eye)return Start::FrameMismatch;
+    return s_isolationTimer->BeginTraceStatus(sequence,eye,phase,attempt,true);
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWRenderFrameTraceV1(uint32_t sequence,uint32_t eye,uint32_t phase,uint32_t attempt)
+{
+    return OCUAFWRenderFrameTraceV2(sequence,eye,phase,attempt)==afw_isolation::TraceStart::Started;
+}
+extern "C" __declspec(dllexport) void __cdecl OCUAFWRenderIsolationScopeV1(uint32_t sequence,uint32_t stage,bool enter)
+{
+    const auto& frame=afw_isolation::state.Current();
+    if(oovr_global_configuration.AFWRenderIsolation()&&s_isolationTimer&&GetCurrentThreadId()==s_isolationThread&&frame.enabled&&frame.sequence==sequence)
+        s_isolationTimer->TraceScope(stage,enter);
+}
+extern "C" __declspec(dllexport) void __cdecl OCUAFWRenderIsolationComputeScopeV1(uint32_t sequence,uint32_t shader,bool enter)
+{
+    const auto& frame=afw_isolation::state.Current();
+    if(oovr_global_configuration.AFWRenderIsolation()&&s_isolationTimer&&GetCurrentThreadId()==s_isolationThread&&frame.enabled&&frame.sequence==sequence)
+        s_isolationTimer->TraceCompute(shader,enter);
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWRenderIsolationReadV1(afw_isolation::Frame* out)
+{
+	if(!out||out->size!=sizeof(*out)||out->version!=1||out->reserved)return false;
+	*out=afw_isolation::state.Current();out->mode=oovr_global_configuration.AFWRenderIsolation();return true;
+}
+extern "C" __declspec(dllexport) bool __cdecl OCUAFWRenderIsolationSelectV1(uint32_t sequence,uint32_t eye,bool candidate)
+{
+	return oovr_global_configuration.AFWRenderIsolation()&&afw_isolation::state.Select(sequence,eye,candidate);
+}
+#endif
 #include "../OpenOVR/Misc/LaserCalibration.h"
 #include "ASWProvider.h"
 #include "SpaceWarpProvider.h"
@@ -199,6 +393,11 @@ void XrBackend::ReadGpuTimingResults()
 	// Sanity check: ignore obviously wrong values
 	if (deltaMs > 0.0f && deltaMs < 200.0f) {
 		measuredGpuTimeMs = deltaMs;
+		if (oovr_global_configuration.AFWNativeSceneDepth()) {
+			s_afwPerfVersion.fetch_add(1);
+			s_afwPerfBegin.store(gpuTimingBeginTickMs); s_afwPerfGpu.store(deltaMs);
+			s_afwPerfVersion.fetch_add(1);
+		}
 	}
 
 	gpuTimingInFlight = false;
@@ -206,6 +405,10 @@ void XrBackend::ReadGpuTimingResults()
 
 void XrBackend::CleanupGpuTiming()
 {
+	s_isolationTimer=nullptr;s_isolationThread=0;s_frameTimingOwnership.Release();
+	afwTrialGpuTimer.Reset();
+	s_runtimeTimer.Reset();
+	s_runtimeComparison={};s_compareCapture.Clear();s_compareSampleOrdinal=0;afw_runtime::nativeBenchmarkOverride=false;
 	if (gpuTimestampDisjoint) {
 		gpuTimestampDisjoint->Release();
 		gpuTimestampDisjoint = nullptr;
@@ -432,9 +635,13 @@ void XrBackend::CheckOrInitCompositors(const vr::Texture_t* tex)
 			graphicsBinding = std::make_unique<BindingWrapper<XrGraphicsBindingD3D11KHR>>(d3dInfo);
 			DrvOpenXR::SetupSession();
 
+            if(oovr_global_configuration.AFWEnabled()&&oovr_global_configuration.EnableGpuTiming())
+                OOVR_LOGF("AFW RuntimeGPU initialized=%u sampling=17 quotaPerEye=96 start=native_player end=before_overlays exclusive_stages=1 build=V62",unsigned(s_runtimeTimer.Init(dev)));
 			// Initialize GPU timing queries before releasing the device
 			if (oovr_global_configuration.EnableGpuTiming()) {
 				// InitGpuTiming(dev); // DISABLED: D3D11 timestamp queries cause micro stutter
+				if (oovr_global_configuration.AFWNativeSceneDepth() || oovr_global_configuration.AFWRenderIsolation())
+					OOVR_LOGF("AFW trial GPU timer initialized=%d (queries require active trial lease)",afwTrialGpuTimer.Init(dev));
 			}
 
 			dev->Release();
@@ -969,12 +1176,18 @@ void XrBackend::FinishAswWarpFrameAfterFirstEye(float cpuToFirstSubmitMs, float 
 
 void XrBackend::WaitForTrackingData()
 {
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+	// Keep XR pacing/pose wait separate from measured application GPU work.
+	afw_runtime::Scope pacing(afw_runtime::Pacing);
+#endif
 	// Make sure the OpenXR session is active before doing anything else, and if not then skip
 	if (!sessionActive) {
 		renderingFrame = false;
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
 		OCBridge_SetAFWRenderControl(false, afwSourceEye);
+		afw_isolation::state.Suspend();
 		afwNativeRecoveryFrames = 2;
+		afwMenuGate.Suspend();
 		ResetAswSplitFrameState();
 #endif
 		return;
@@ -1033,10 +1246,15 @@ wait_done:
 	// Skyrim begins issuing its render work. Suppression is armed only after two
 	// successful native-stereo AFW frames, and is dropped immediately whenever
 	// reconstruction readiness becomes uncertain.
+	if (oovr_global_configuration.AFWEnabled())
+		afwMenuGate.BeginFrame(OCBridge_IsAFWMenuOpen(),
+		    g_aswProvider ? g_aswProvider->GetPublishedGeneration() : 0);
+	else
+		afwMenuGate.Reset();
 	const bool afwReconstructionReady = oovr_global_configuration.AFWEnabled()
 	    && g_aswProvider && g_aswProvider->IsReady()
 	    && g_aswProvider->HasPreviousCachedFrame()
-	    && !g_aswProvider->IsPaused();
+	    && !g_aswProvider->IsPaused() && !afwMenuGate.NativeOutputRequired();
 	if (!afwReconstructionReady)
 		afwNativeRecoveryFrames = 2;
 	if (!oovr_global_configuration.AFWEnabled())
@@ -1051,12 +1269,40 @@ wait_done:
 	        && oovr_global_configuration.AFWRenderSkip()
 	        && afwNativeRecoveryFrames == 0
 	        && !afwNativeCaptureFrame,
-	    afwSourceEye);
+	    afwSourceEye, afwMenuGate.RuntimeRecoveryState());
+	// Diagnostic cadence has no dependency on cached frames or warp success.
+	afw_isolation::state.Begin(oovr_global_configuration.AFWRenderIsolation());
+	static bool isolationLogged=false;
+	if(oovr_global_configuration.AFWRenderIsolation()&&!isolationLogged){
+		isolationLogged=true;
+		OOVR_LOG("AFW Isolation V1: native stereo vs qualified engine mono; AFW/ASW providers OFF, preparation OFF, generation OFF; remaining passes retained and measured");
+	}
 
 	// GPU timing: read previous frame's results, then start new measurement
+	s_isolationTimer=&afwTrialGpuTimer;s_isolationThread=GetCurrentThreadId();
+	const auto trialTick=GetTickCount64();
+	const auto trialSample=afwTrialGpuTimer.BeginFrame(trialTick,
+	    s_frameTimingOwnership.Automatic(!s_runtimeTimer.Open()&&(oovr_global_configuration.AFWNativeSceneDepth() || oovr_global_configuration.AFWRenderIsolation()) && s_afwPerfLeaseUntil.load()>trialTick));
+	if (trialSample.ms>0) {
+		s_afwPerfVersion.fetch_add(1);
+		if(oovr_global_configuration.AFWRenderIsolation())
+			OOVR_LOGF("AFW Isolation gpu beginTickMs=%llu totalMs=%.5f renderMs=%.5f submitMs=%.5f",static_cast<unsigned long long>(trialSample.beginTick),trialSample.ms,trialSample.renderMs,trialSample.ms-trialSample.renderMs);
+        if(trialSample.trace.present){
+            const auto& t=trialSample.trace;
+            OOVR_LOGF("AFW Attribution frame seq=%u eye=%u phase=%u attempt=%u valid=%u markers=%u renderMs=%.6f beginTickMs=%llu coarse=%u",t.sequence,t.eye,t.phase,t.attempt,unsigned(t.valid),t.markers,t.renderMs,static_cast<unsigned long long>(trialSample.beginTick),unsigned(t.coarse));
+            if(t.valid)for(uint32_t stage=0;stage<(t.coarse?afw_isolation::StageCount:afw_isolation::BeforeWorld);++stage)
+                OOVR_LOGF("AFW Attribution stage seq=%u attempt=%u stage=%s gpuMs=%.6f calls=%u",t.sequence,t.attempt,afw_isolation::StageNames[stage],t.ms[stage],t.entries[stage]);
+            if(t.valid)for(uint32_t shader=0;shader<afw_isolation::ComputeShaderCapacity;++shader)
+                if(!shader||t.computeEntries[shader])
+                    OOVR_LOGF("AFW Attribution compute seq=%u attempt=%u shader=%u gpuMs=%.9f calls=%u",t.sequence,t.attempt,shader,t.computeMs[shader],t.computeEntries[shader]);
+        }
+		s_afwPerfBegin.store(trialSample.beginTick); s_afwPerfGpu.store(trialSample.ms);
+		s_afwPerfVersion.fetch_add(1);
+	}
 	if (gpuTimingInitialized) {
 		ReadGpuTimingResults();
 		gpuTimingContext->Begin(gpuTimestampDisjoint);
+		gpuTimingBeginTickMs=GetTickCount64();
 		gpuTimingContext->End(gpuTimestampBegin);
 		gpuTimingInFlight = true;
 	}
@@ -1082,6 +1328,19 @@ void XrBackend::StoreEyeTexture(
     bool isFirstEye)
 {
 	CheckOrInitCompositors(texture);
+	// Skyrim submits its already-rendered packed stereo target here. Bound the
+	// render interval before either normal eye copy or the diagnostic clear.
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+	if(oovr_global_configuration.AFWRenderIsolation()&&isFirstEye)afwTrialGpuTimer.MarkRenderComplete();
+	if(isFirstEye){
+        if(s_runtimeComparison.Native()){
+            uint32_t sequence=0;
+            if(OCBridge_ReadBenchmarkFrame(sequence,true))s_runtimeTimer.Bind(sequence,0);
+            else s_runtimeTimer.Fail();
+        }
+        s_runtimeTimer.RenderEnd();
+    }
+#endif
 
 	XrCompositionLayerProjectionView& layer = projectionViews[eye];
 	layer.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
@@ -1100,6 +1359,9 @@ void XrBackend::StoreEyeTexture(
 		auto invokeEnd = std::chrono::high_resolution_clock::now();
 		submitInvokeMs = std::chrono::duration<float, std::milli>(invokeEnd - invokeStart).count();
 		eyeStored = true;
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+        if(s_runtimeComparison.Active())s_compareEyeMask|=1u<<uint32_t(eye);
+#endif
 	}
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
@@ -1184,7 +1446,15 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 		// from that partner eye's previous-generation color/depth/MV. With render
 		// suppression enabled, Skyrim's unselected stereo instance was omitted;
 		// otherwise that region remains available as diagnostic ground truth.
-		if (oovr_global_configuration.AFWEnabled()
+		// Menus can open after WaitGetPoses, so inspect again immediately before
+		// choosing the submitted eye images. The bridge exempts only a qualified
+		// Journal whose current stereo UI is composited after world reconstruction.
+		// Other menus retain their native pair and complete-pair recovery gate.
+		if (oovr_global_configuration.AFWEnabled())
+			afwMenuGate.Observe(OCBridge_IsAFWMenuOpen());
+		const bool afwMenuNativeOutput = oovr_global_configuration.AFWEnabled()
+		    && afwMenuGate.NativeOutputRequired();
+		if (oovr_global_configuration.AFWEnabled() && !afwMenuNativeOutput
 		    && g_aswProvider && g_aswProvider->IsReady()
 		    && g_aswProvider->HasPreviousCachedFrame() && !g_aswProvider->IsPaused()) {
 			XrPosef targetPoses[2] = { projectionViews[0].pose, projectionViews[1].pose };
@@ -1197,7 +1467,15 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 			bool afwSubmitted = context
 			    && g_aswProvider->PrepareAlternateFrame(
 			        afwSourceEye, context, targetPoses, targetFovs)
+			    && OCBridge_CompositeAFWUI(context)
 			    && g_aswProvider->SubmitWarpedOutput(context, false);
+            uint32_t runtimeSequence=0,runtimeEye=2;
+            const bool runtimeIdentity=OCBridge_ReadAFWRenderControl(runtimeSequence,runtimeEye)&&runtimeEye==uint32_t(afwSourceEye);
+            uint32_t benchmarkSequence=0;
+            const bool benchmarkGameplay=!s_runtimeComparison.Active()||
+                (OCBridge_ReadBenchmarkFrame(benchmarkSequence,false)&&benchmarkSequence==runtimeSequence);
+            s_runtimeTimer.Submitted(runtimeSequence,runtimeEye,afwSubmitted&&runtimeIdentity&&benchmarkGameplay);
+            s_compareFrameQualified=afwSubmitted&&runtimeIdentity&&benchmarkGameplay;
 			if (context)
 				context->Release();
 
@@ -1222,6 +1500,12 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 				if (s_afwFallbackLog++ < 8)
 					OOVR_LOG("AFW: reconstruction unavailable; submitting native stereo frame");
 			}
+		}
+		if (afwMenuNativeOutput) {
+			afwMenuGate.CompleteNativeFrame(
+			    g_aswProvider ? g_aswProvider->GetPublishedGeneration() : 0,
+			    g_aswProvider && g_aswProvider->IsReady()
+			        && g_aswProvider->HasCachedFrame() && !g_aswProvider->IsPaused());
 		}
 #endif
 
@@ -1266,6 +1550,19 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 	// when the keyboard already exists (no construction will happen).
 	// On the rare frame where keyboard is first created, we end timing early.
 	bool gpuTimingExtendedThroughOverlay = false;
+	// Fixed endpoint before overlay construction for every trial sample. This
+	// does not activate the production GPU/OVR timers or change their estimates.
+	afwTrialGpuTimer.EndFrame();
+    if(s_runtimeComparison.Native()){
+        uint32_t sequence=0;
+        s_compareFrameQualified=s_compareEyeMask==3&&OCBridge_ReadBenchmarkFrame(sequence,true);
+        s_runtimeTimer.Submitted(sequence,0,s_compareFrameQualified);
+    }
+	s_runtimeTimer.End();
+    if(s_runtimeComparison.Active()){
+        s_runtimeComparison.Frame(s_compareFrameQualified);
+        if(s_runtimeComparison.Aborted())LogComparisonPhase();
+    }
 	if (gpuTimingInitialized && gpuTimingInFlight) {
 		BaseOverlay* preCheckOverlay = GetUnsafeBaseOverlay();
 		if (preCheckOverlay && preCheckOverlay->IsKeyboardActive()) {

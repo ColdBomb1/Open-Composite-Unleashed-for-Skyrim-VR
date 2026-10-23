@@ -1,0 +1,17 @@
+param([ValidateSet('initial','r2')][string]$Revision='initial')
+$ErrorActionPreference='Stop'
+if(Get-Process SkyrimVR -ErrorAction SilentlyContinue){throw 'Close Skyrim before restoration.'}
+$artifact=Join-Path $PSScriptRoot 'artifacts/v101-hand-geometry'
+if($Revision -eq 'r2'){$artifact=Join-Path $artifact 'r2'}
+$record=Get-Content -LiteralPath (Join-Path $artifact 'deployment.json') -Raw | ConvertFrom-Json
+foreach($file in $record.files){
+    if((Get-FileHash -LiteralPath (Join-Path $artifact $file.backup)).Hash.ToLowerInvariant() -ne $file.expected){throw 'Rollback backup changed.'}
+    $hash=(Get-FileHash -LiteralPath $file.path).Hash.ToLowerInvariant()
+    if($hash -ne $file.expected -and $hash -ne $file.deployedSha256){throw ('Installed file changed: '+$file.path)}
+}
+foreach($file in $record.files){Copy-Item -LiteralPath (Join-Path $artifact $file.backup) -Destination $file.path}
+foreach($file in $record.files){if((Get-FileHash -LiteralPath $file.path).Hash.ToLowerInvariant() -ne $file.expected){throw 'Restoration hash mismatch.'}}
+$marker=Join-Path $record.game $record.marker
+if(Test-Path -LiteralPath $marker){Move-Item -LiteralPath $marker -Destination (Join-Path $artifact ('unused-request-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff')+'.txt'))}
+@{restoredAt=(Get-Date).ToString('o');verified=$true;baseline='V93 backend, V88 Input, exact pre-test INI including DLSS setting'} |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $artifact 'restoration-latest.json') -Encoding utf8
