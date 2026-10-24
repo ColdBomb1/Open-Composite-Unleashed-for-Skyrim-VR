@@ -583,7 +583,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	evalParams.Feature.pInOutput        = m_output[eyeIdx];
 	evalParams.pInDepth                 = depthIn;
 	evalParams.pInMotionVectors         = mvIn;
-	evalParams.pInBiasCurrentColorMask  = biasIn;  // Reduces temporal accumulation at depth edges (foliage)
+	evalParams.pInBiasCurrentColorMask  = biasIn;  // Optional SDK hint; effect depends on model/runtime.
 	evalParams.InJitterOffsetX          = params.jitterX;
 	evalParams.InJitterOffsetY          = params.jitterY;
 	evalParams.InReset                  = m_history[eyeIdx].NeedsReset(params.reset) ? 1 : 0;

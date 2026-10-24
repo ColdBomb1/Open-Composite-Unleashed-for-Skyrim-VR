@@ -373,6 +373,23 @@ static void Replay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* jobs,c
 }
 
 
+#include "NativeTemporalReplay.h"
+
+static void CheckDebugErrors(ID3D11Device* device) {
+    ComPtr<ID3D11InfoQueue> info;
+    if(SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&info)))){
+        unsigned errors=0;
+        for(uint64_t i=0;i<info->GetNumStoredMessages();++i){
+            SIZE_T size=0;info->GetMessage(i,nullptr,&size);std::vector<uint8_t> bytes(size);
+            auto* message=reinterpret_cast<D3D11_MESSAGE*>(bytes.data());info->GetMessage(i,message,&size);
+            if(message->Severity<=D3D11_MESSAGE_SEVERITY_ERROR){++errors;std::cerr<<message->pDescription<<"\n";}
+        }
+        Require(!errors,"D3D11 debug layer errors");
+        std::cout<<"D3D11 debug layer: zero errors\n";
+    } else std::cout<<"D3D11 debug layer unavailable\n";
+    Require(!fsrTestRecorder.debugErrors,"D3D12 debug errors");
+}
+
 int main(int argc,char** argv)
 try {
     ComPtr<ID3D12Debug> debug12;
@@ -381,22 +398,20 @@ try {
     HRESULT hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,
         nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx);
     if(FAILED(hr))Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx));
-    if(argc==5 && std::string(argv[1])=="--replay") {
-        Replay(device.Get(),ctx.Get(),argv[2],argv[3],std::string(argv[4])=="fsr");Require(!fsrTestRecorder.debugErrors,"D3D12 debug errors");return 0;
+    if((argc==7||argc==11) && std::string(argv[1])=="--native-replay") {
+        Require(std::string(argv[4])=="fsr"||std::string(argv[4])=="dlss","Unknown replay provider");
+        std::array<unsigned,4> crop{};
+        if(argc==11)for(unsigned n=0;n<4;++n)crop[n]=unsigned(std::stoul(argv[n+7]));
+        NativeReplay(device.Get(),ctx.Get(),argv[2],argv[3],std::string(argv[4])=="fsr",std::stoi(argv[5]),argv[6],crop);
+        CheckDebugErrors(device.Get());return 0;
     }
+    if(argc==5 && std::string(argv[1])=="--replay") {
+        Replay(device.Get(),ctx.Get(),argv[2],argv[3],std::string(argv[4])=="fsr");CheckDebugErrors(device.Get());return 0;
+    }
+    Require(argc==1,"Unknown test arguments or missing replay arguments");
     MotionTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());
     AccumulationTests(device.Get(),ctx.Get(),true);
     AccumulationTests(device.Get(),ctx.Get(),false);
-    ComPtr<ID3D11InfoQueue> info;
-    if(SUCCEEDED(device.As(&info))){
-        unsigned errors=0;
-        for(uint64_t i=0;i<info->GetNumStoredMessages();++i){
-            SIZE_T size=0;info->GetMessage(i,nullptr,&size);std::vector<uint8_t> bytes(size);
-            auto* message=reinterpret_cast<D3D11_MESSAGE*>(bytes.data());info->GetMessage(i,message,&size);
-            if(message->Severity<=D3D11_MESSAGE_SEVERITY_ERROR){++errors;std::cerr<<message->pDescription<<"\n";}
-        }
-        Require(!errors,"D3D11 debug layer errors");
-    }
-    Require(!fsrTestRecorder.debugErrors,"D3D12 debug errors");
+    CheckDebugErrors(device.Get());
     std::cout<<"Temporal GPU tests passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<"Temporal GPU test failed: "<<e.what()<<"\n";return 1;}

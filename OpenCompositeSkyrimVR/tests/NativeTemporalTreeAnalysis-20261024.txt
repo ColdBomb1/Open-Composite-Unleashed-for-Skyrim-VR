@@ -1,0 +1,144 @@
+Passive tree capture and DLSS model comparison - 24 October 2026
+================================================================
+
+Result
+------
+The new passive capture is usable. There is no evidence in this sequence for
+changing the global motion-vector sign, scale or jitter correction. Model M
+renders the fine tree branches more distinctly than K at the same resolution.
+This supports an in-headset A/B test, not a declaration that motion blur or NPC
+ghosting is fixed. No reconstruction algorithm or deployed DLL was changed.
+
+Source and scope
+----------------
+SkyrimVR/TemporalCaptures/Native-20261024-012031-328491296
+Manifest SHA256: 378FAFB0F30C8A13DA511B6EECE7F94E2875706B6FE0052730C0B0CFADDB36F4
+19 consecutive stereo frames, 38 evaluations, generations 908 through 926.
+DLSS Quality, model K, render 2443x2443 -> output 3646x3646 per eye.
+Feature flags 66, standard depth, unjittered SDK motion, pre-exposure 1, no masks,
+no resets, AFW off. The central snow-covered tree and side bushes are visible.
+No isolated moving NPC is established in this sequence.
+
+Deployed runtime: commit 48f6830bbf3f65d6f5184cc2f2c640af9d785927
+openvr_api.dll SHA256:
+05DFD3D060C590024EF090D87924A0E2CA263F1D20B057F3A7F26CC89D23E7C9
+NVIDIA runtime 310.5.3.0 SHA256:
+8707E53B26C68C606B98BF31C223485FF30D310A261B1A36D48B2EAABC1507EC
+Offline device: RTX 4090. The game was closed during replay.
+
+Motion evidence
+---------------
+Reconstruct raster camera motion from captured depth, current/previous VP and
+renderer-origin translation, using the recorded matrix storage convention.
+Compare against untouched game motion in input-pixel units. Check the processed
+SDK field separately for subtraction of previous-minus-current raster jitter.
+All sampled valid geometry has nonzero raw motion in this moving sequence;
+there is no evidence here for reinstating a zero-vector replacement heuristic.
+
+For all 18 adjacent left-eye frame pairs, compare previous native color sampled
+at current position plus raw motion against current color. Use bilinear sampling,
+textured valid-depth pixels and luminance error clipped to 30 code values.
+Search additional x/y offsets in {-1,-0.5,0,0.5,1} input pixels. The best added
+offset is (0,0) in every tree, stone and bush pair.
+
+Normalized left-eye regions (x0,y0,x1,y1):
+  tree  0.52,0.18,0.73,0.50
+  stone 0.30,0.54,0.60,0.65
+  bush  0.03,0.54,0.27,0.75
+
+Mean of per-frame median raw-minus-camera residual magnitude (input pixels):
+  tree 0.00461; stone 0.01130; bush 0.02146.
+Tree native-motion photometric error 6.96182 versus camera-motion 6.96082.
+This is strong evidence for camera alignment in this short scene, not proof of
+wind/skinning coverage. Genuine animated objects need not match camera motion.
+The right eye also contains foreground geometry with much larger residuals;
+whole-scene camera agreement is not an appropriate animation correctness test.
+
+Real DLSS replay
+----------------
+The new replay path uses exact captured dimensions, depth, color, motion, jitter,
+timing and reset metadata through the production SDK wrappers. First histories
+start fresh because opaque initial history was not captured. Each eye maintains
+its own history. No captured input is resized or synthesized.
+
+K normal: after frame 9, mean RGB absolute difference from the captured output
+is 0.371456 on the 0..255 code scale. Last left/right differences are 0.338687 /
+0.277090. This is a replay-agreement check, not an image-quality score.
+Repeated K runs give identical saved outputs, including with crop recording.
+
+K all-white bias mask: saved frame 9 left and final left/right outputs are
+byte-identical to K without a mask; all per-frame capture MAE values also match.
+The maximal bias-mask workaround has no demonstrated effect here. Do not infer
+that every SDK version/model ignores masks, or confuse this with FSR reactivity.
+
+K raw motion + SDK jitter cancellation: saved frame 9 left and final left/right
+RGB differences from processed-motion K are 0.229559 / 0.191426 / 0.154974 codes.
+99% of channel differences are at most 3 / 2 / 2 codes respectively. These two
+paths agree closely but not bit-exactly; input quantization/filtering differ.
+The captured convention has no evidence of a gross jitter/sign/scale error.
+
+M normal: inspected identical-coordinate, unresampled output crops at frames
+4, 10 and 18 show more distinct fine branches and leaf shapes. Both full stereo
+sequences complete successfully. K, M and raw-vector replays report zero D3D11
+debug errors. A lossless short animation is retained for comparison. Sharper
+stills alone cannot establish better moving-image fidelity, lack of shimmer,
+stereo comfort or acceptable frame cost. Captured input is not ground truth.
+
+GPU timestamp intervals surround the SDK dispatch and include queue idle time
+and wrapper submission effects. They varied between repeated runs. They are not
+an isolated DLSS cost or a live-game FPS benchmark and do not establish M's cost.
+The recorder itself affects game frame pacing. Judge performance without capture.
+
+NVIDIA's recommended preset mapping still selects K for Quality and M for
+Performance; M here is a deliberate same-resolution comparison, not a change to
+the vendor's recommended default. Official reference:
+https://www.nvidia.com/en-us/geforce/forums/geforce-graphics-cards/5/580689/dlss-45-super-resolution-faq/
+
+Reproduce (from worktree root)
+-----------------------------
+python -B OpenCompositeSkyrimVR/tests/prepare_native_temporal_replay.py "<capture>" build-temporal/native-capture-analysis/jobs.txt
+cmake --build build-temporal --config Release --target OCUTemporalGpuTest
+
+Run these serially with the game closed and the same vendor DLL beside the EXE:
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --native-replay build-temporal/native-capture-analysis/jobs.txt build-temporal/native-capture-analysis/k-sequence dlss 11 normal 1896 656 766 1166
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --native-replay build-temporal/native-capture-analysis/jobs.txt build-temporal/native-capture-analysis/m-sequence dlss 13 normal 1896 656 766 1166
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --native-replay build-temporal/native-capture-analysis/jobs.txt build-temporal/native-capture-analysis/k-bias dlss 11 bias
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --native-replay build-temporal/native-capture-analysis/jobs.txt build-temporal/native-capture-analysis/k-raw dlss 11 raw
+
+Last four optional arguments are output-pixel crop x,y,width,height, saved every
+frame without resampling. All variants also save frame 9 and final full outputs.
+The preparer deliberately rejects unsupported source formats/contracts rather
+than silently replaying different exposure, masks or quality. Its initial scope
+is RGBA8 unmasked standard-depth DLSS Quality with flags 66 and exposure 1.
+FSR on these DLSS inputs would be a cross-provider experiment, not validation of
+the live FSR path or its material/mip settings. FSR remains untested in-game.
+
+Evidence retained locally
+-------------------------
+build-temporal/native-capture-analysis/: jobs/provenance, CSV/logs, output crops,
+motion-statistics.json, region-motion.json, tree-K-M-detail.png and
+tree-K-M-sequence.apng. Local analysis scripts in build-temporal:
+analyze_native_capture.py, analyze_native_regions.py, inspect_fresh_capture.py
+(AFWTEX loader only), compare_tree_replays.py.
+The deployed kit also contains a tree-analysis evidence folder with copies of
+the scripts, reports and visual comparisons. Raw captures are retained in place.
+
+Next in-headset test and preservation
+-----------------------------------
+The active profile remains K. New Use-DLSS-M.cmd selects the same guarded Quality
+profile with only the model changed to M. Use-DLSS.cmd returns to K.
+Capture-DLSS-M.cmd arms the passive 15-second-delayed capture for M; existing
+Capture-DLSS.cmd records K. Run shortcuts only after closing Skyrim/configurator.
+The selector passed an isolated check of M settings, AFW/ASW off, capture arming,
+return to K and request removal. It does not replace any game/vendor DLL.
+
+Compare ordinary K/M runs at the same save and headset settings: fine foliage
+during a slow head turn/strafe; a moving NPC viewed with a stationary head; then
+track the moving NPC with the head. Inspect both eyes and normal frame timing.
+If softness/ghosting remains, capture that NPC/foliage case with the relevant
+shortcut, keeping the subject visible through the 15-second trigger. Do not
+change mip bias, render scale, sharpening or motion tuning during this A/B.
+
+The AFW checkout and archived V333 baseline are preserved. Original deployment
+rollback remains available. This analysis provides no basis to modify the AFW
+path or claim the earlier AFW-capture smear has been fixed there.

@@ -66,5 +66,7 @@ bound and disabled recorder. Zero D3D11 errors.
 Eight Python validator tests cover DLSS/FSR, incomplete payloads, wrong/missing
 eyes, missing raw motion, generation gaps and unsupported opaque-history claims.
 The production DLL builds and the existing real-GPU temporal SDK suite passes.
-The new recorder still needs a live Skyrim sequence. This revision does not
-claim to fix ordinary DLSS motion softness or change its reconstruction tuning.
+The first live sequence, Native-20261024-012031-328491296, passed validation:
+19 complete stereo frames, 38 DLSS evaluations, no recorded resets, AFW off.
+See NativeTemporalTreeAnalysis-20261024.txt for the motion analysis and real-SDK
+replay evidence. The recorder itself does not change reconstruction tuning.
