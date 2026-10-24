@@ -1,0 +1,76 @@
+Branch sky-motion diagnostic, 2026-10-24
+======================================
+
+Evidence
+--------
+User reports the thin-branch trails both before and after the saving hitch.
+Capture: NativeROI-20261024-152244-379024328 (32 stereo frames, 64 eyes).
+K/Balanced; render 2114x2114, output 3644x3644; full jitter; mip bias -0.786;
+modern motion with existing 5x5 dilation. No resets or menu frames.
+Eye-0 dispatch interval min/median/max: 12.503 / 15.361 / 16.765 ms.
+This is substantially less disturbed than the earlier full-frame recording,
+but it is still a capture and does not establish zero recording overhead.
+Run archived as runs/20261024-153100-396-058a53 in the deployment kit.
+
+Reproduce the scene-specific analysis:
+  python OpenCompositeSkyrimVR/tests/analyze_branch_roi_history.py <capture> <output>
+It validates the cropped payload and follows a projected background ray through
+the actual per-frame camera matrices, origins, raster jitter and crop offsets.
+Reference: frame 20, eye 0, output ROI-local pixel (304,348).
+
+Frame   Current depth   Input RGB mean   SDK output RGB mean   Nearest foreground
+18      0.99048585           45.21               84.42             0.33 render px
+19      1.0                155.38               98.39             2.58 render px
+20      1.0                155.60              134.33             3.68 render px
+
+The branch moves away and current input becomes sky, but output stays dark for
+two further recorded frames. At frames 19/20 the supplied vectors have switched
+to sky motion. The nearest foreground is outside the old radius-2 square:
+frame 19 finds it at radius 3, frame 20 at radius 4. The actual SDK output crop
+contains detached faint branch silhouettes, before headset presentation.
+
+These are RGB code-value averages, NOT linear luminance or a quality metric.
+The projected ray is NOT a trace of DLSS's inaccessible internal history lookup.
+Current absence of a low-resolution foreground sample alone does not prove
+ghosting: legitimate subpixel history also exists. This observed transition and
+the user's moving/stationary comparison motivate an intervention, not a claim
+of complete causal proof. The earlier exploratory sky-mask candidate count is
+not usable as a ghosting count (background gradients introduce false positives).
+The cropped recording cannot be fed to the existing full-frame SDK replay.
+
+Intervention
+------------
+dlssSkyMotionExtension=true, default false. Applies only to ordinary modern DLSS
+when dlssMotionDilation=true and AFW is off; legacy paths/FSR/AFW are unchanged.
+The new shader first executes the exact original 5x5 depth selection, including
+tie order. Only a center sky pixel with no foreground found in that 5x5 can
+search the outer ring up to radius 4. Invalid outer candidate motion is skipped.
+Existing supported pixels and farther empty sky retain their original vectors.
+This differs from replacing the whole pass with global 9x9 dilation.
+
+SkyMotionExtension profile derives from ModernMipBias, adding only the new key.
+Model K, Balanced, jitter, mip bias, actor motion, masks and sharpness stay fixed.
+No color clamping or history resets. No capture is armed for the first live test.
+The pass's GPU cost and any halos at foreground/sky boundaries require live
+validation; synthetically passing tests do not establish better visual quality.
+This remains an opt-in diagnostic and is not an accepted general solution.
+
+Validation
+----------
+Release runtime and GPU tests build successfully. Actual shaders tested for
+both stereo depth offsets, eye seams, odd dispatch dimensions, far sky,
+preservation of original 5x5 winners even against a nearer outer candidate,
+and skipping invalid outer motion with/without a valid replacement.
+Real DLSS and FSR accumulation suite passes with zero D3D11 debug errors.
+
+Live test / rollback
+--------------------
+Launch normally, menus closed. Strafe past the same fine branches against sky
+and the bush; reverse direction, then stop. Compare trails, halos, thin detail
+and frame rate. Initial test needs no capture or saving hitch.
+After closing the game, Bush-Test-ModernMipBias.cmd disables this experiment
+while preserving exactly the same detail settings. Bush-Test-SkyMotionExtension.cmd
+reenables it. Do not use ModernFullJitter as this experiment's control: that also
+disables mip bias, which would confound the comparison by reducing detail.
+The previous runtime and configuration are retained in the deployment kit's
+before-sky-motion-extension-20261024 backup; older confirmed-clear backups remain.

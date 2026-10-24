@@ -2939,8 +2939,10 @@ static XrFovf s_fsr3EyeFov[2] = {};
 #include "LegacyCameraMotion.h"
 
 #include "TemporalMVDilation.h"
+#include "TemporalSkyMotionExtension.h"
 
 static ID3D11ComputeShader* s_mvDilateCS = nullptr;
+static ID3D11ComputeShader* s_mvDilateSkyCS = nullptr;
 static ID3D11Texture2D* s_mvDilateTex = nullptr;         // Dilated MV output
 static ID3D11UnorderedAccessView* s_mvDilateUAV = nullptr;
 static ID3D11ShaderResourceView* s_mvDilateMVSRV = nullptr;   // SRV for undilated MVs (s_cameraMVTex)
@@ -4627,7 +4629,7 @@ static ID3D11Texture2D* BuildTemporalMotion(ID3D11Device* device,ID3D11DeviceCon
     return s_cameraMVTex; // raw, undilated motion: each SDK does its own dilation
 }
 
-static bool EnsureMVDilateResources(ID3D11Device* device, uint32_t w, uint32_t h)
+static bool EnsureMVDilateResources(ID3D11Device* device, uint32_t w, uint32_t h, bool extendSky=false)
 {
 	if (!s_mvDilateCS) {
 		ID3DBlob* blob = nullptr;
@@ -4637,6 +4639,13 @@ static bool EnsureMVDilateResources(ID3D11Device* device, uint32_t w, uint32_t h
 		HRESULT hr = device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &s_mvDilateCS);
 		blob->Release();
 		if (FAILED(hr)) return false;
+	}
+
+	if (extendSky && !s_mvDilateSkyCS) {
+		ComPtr<ID3DBlob> blob;
+		if (!CompileOrLoadCached(kTemporalSkyMotionExtensionHLSL,sizeof(kTemporalSkyMotionExtensionHLSL)-1,
+		    "CS_MVDilateSky","cs_5_0",0,&blob)) return false;
+		if (FAILED(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&s_mvDilateSkyCS))) return false;
 	}
 
 	if (!s_mvDilateTex || s_mvDilateW != w || s_mvDilateH != h) {
@@ -4720,8 +4729,9 @@ static ID3D11ShaderResourceView* GetOrCreateMVDilateDepthSRV(ID3D11Device* devic
 
 static bool DilateCameraMVs(ID3D11DeviceContext* context,
     ID3D11ShaderResourceView* mvSRV, ID3D11ShaderResourceView* depthSRV,
-    uint32_t w, uint32_t h, int depthOffsetX, int depthOffsetY)
+    uint32_t w, uint32_t h, int depthOffsetX, int depthOffsetY, bool extendSky=false)
 {
+	if (extendSky && !s_mvDilateSkyCS) return false;
 	// Update constant buffer
 	D3D11_MAPPED_SUBRESOURCE mapped;
 	if (FAILED(context->Map(s_mvDilateCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
@@ -4745,7 +4755,7 @@ static bool DilateCameraMVs(ID3D11DeviceContext* context,
 	context->CSGetConstantBuffers(0, 1, &oldCB);
 
 	// Dispatch
-	context->CSSetShader(s_mvDilateCS, nullptr, 0);
+	context->CSSetShader(extendSky?s_mvDilateSkyCS:s_mvDilateCS, nullptr, 0);
 	ID3D11ShaderResourceView* srvs[2] = { mvSRV, depthSRV };
 	context->CSSetShaderResources(0, 2, srvs);
 	context->CSSetUnorderedAccessViews(0, 1, &s_mvDilateUAV, nullptr);
@@ -7892,22 +7902,24 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
             if (dlssCameraMVTex && !legacyDlssInputs && oovr_global_configuration.DlssMotionDilation()
                 && !oovr_global_configuration.AFWEnabled()) {
                 bool applied=false;
-                if (EnsureMVDilateResources(device,dlssRenderW,dlssRenderH)) {
+                const bool extendSky=oovr_global_configuration.DlssSkyMotionExtension();
+                if (EnsureMVDilateResources(device,dlssRenderW,dlssRenderH,extendSky)) {
                     auto* mvSRV=GetOrCreateMVDilateMVSRV(device,dlssCameraMVTex);
                     auto* depthSRV=GetOrCreateMVDilateDepthSRV(device,dlssDepthTex);
                     if (mvSRV && depthSRV && DilateCameraMVs(context,mvSRV,depthSRV,
                         dlssRenderW,dlssRenderH,
                         dlssDepthRegionPtr?dlssDepthRegionPtr->left:0,
-                        dlssDepthRegionPtr?dlssDepthRegionPtr->top:0)) {
+                        dlssDepthRegionPtr?dlssDepthRegionPtr->top:0,extendSky)) {
                         dlssCameraMVTex=s_mvDilateTex;
                         applied=true;
                     }
                 }
                 static int lastStatus[2]={-1,-1};
-                if(lastStatus[s_currentEyeIdx]!=int(applied)) {
-                    OOVR_LOGF("DLSS motion dilation diagnostic: eye=%d applied=%d kernel=5x5",
-                        s_currentEyeIdx,int(applied));
-                    lastStatus[s_currentEyeIdx]=int(applied);
+                const int status=int(applied)+2*int(extendSky);
+                if(lastStatus[s_currentEyeIdx]!=status) {
+                    OOVR_LOGF("DLSS motion dilation diagnostic: eye=%d applied=%d kernel=5x5 skyExtension=%d",
+                        s_currentEyeIdx,int(applied),int(extendSky));
+                    lastStatus[s_currentEyeIdx]=status;
                 }
             }
 
