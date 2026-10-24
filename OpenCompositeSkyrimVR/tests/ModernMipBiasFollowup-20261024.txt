@@ -37,3 +37,53 @@ Runtime unchanged; no capture armed. Branch-specific control result pending.
 Automatic mip bias is a possible contributor to thin-branch trailing; do not
 claim that it explains the previous strong bush regression or is universally
 wrong. The earlier negative dilation-only trial remains unreconciled.
+
+Branch control observation and interpretation
+--------------------------------------------
+User reports trails reduced with mip bias off, but attributes much of that to
+loss of very thin branch detail. Saved control run:
+OCU-Temporal-Test-20261024/runs/20261024-130622-682-7f8c24.
+13:02:51 startup confirms bias off, jitter 1.0, dilation on. Both eyes log
+dilation applied at 13:03:12.133/199; late dispatch samples through 13:05:04.489
+show reset=0. This is a detail/stability tradeoff, not proof of corrected history.
+Do not promote mip bias off as the fix for residual branch ghosting.
+
+Restored ModernMipBias, verified expected INI at both paths, and armed the
+existing passive capture (request 32 15) at 17:06:23 UTC. Capture metadata
+preserves K/Balanced and the exact restored INI hash. No new DLL or shader edit.
+The second SaveRun during arming contains the new config with the preceding
+control run's logs; use 130622-682-7f8c24 for that actual control's configuration.
+Capture target: thin branches with visible trailing, preferably against sky.
+Close menus, face branches, and strafe slowly from about 5 to 25 seconds of
+gameplay while keeping them in view. The burst starts after 15 eligible seconds;
+saving can hitch and timings are not performance evidence. Actual frame count
+is budget-limited. Inspect the new capture before any further motion changes.
+
+Source inspection
+-----------------
+TemporalMVDilation.h selects the closest standard-depth sample in a 5x5 window
+and copies its motion. It does not establish material or alpha coverage. It
+cannot reconstruct geometry missing from all current depth/motion samples in
+that neighborhood. Equal-depth candidates are scan-order selected; whether
+that matters for real branch motion is unproven and requires captured evidence.
+TemporalMotion.h treats finite native motion (including zero) as valid total
+motion, subtracting measured jitter. Finite values do not themselves prove
+correct branch coverage, but zero/magnitude heuristics cannot safely classify
+missing motion either. Do not reintroduce the old actor thresholds speculatively.
+MipBiasHook.cpp substitutes selected pixel-shader sampler states; it has no
+material classification. A foliage color/depth/velocity coverage mismatch is
+therefore worth checking, not a finding established by the current captures.
+
+Next capture analysis: inspect thin-branch color coverage against depth/raw
+motion over consecutive moving frames; compare exact supplied dilated motion
+to raw-minus-jitter; check foreground/background selection and motion direction.
+Separate missing input detail, wrong motion, disocclusion and SDK persistence.
+Existing older captures do not establish the behavior of these specific branches.
+Keep mip detail fixed in any replay comparison and acknowledge unknown initial
+SDK history. Do not optimize only for lower image differences or less detail.
+
+Reference checked 2026-10-24: NVIDIA DLSS Programming Guide, 31 March 2026,
+section 3.5, describes negative mip bias as preserving detail at output scale:
+https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf
+This supports treating disabled bias as a detail tradeoff. It does not prove
+this game's current per-material sampling/coverage contract is correct.
