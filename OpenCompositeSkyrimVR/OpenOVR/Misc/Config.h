@@ -190,6 +190,7 @@ public:
 	inline float DlssBiasDepthFalloffEnd() const { return dlssBiasDepthFalloffEnd; }
 	inline float DlssJitterScale()    const { return dlssJitterScale; }    // Jitter magnitude multiplier (1 = full subpixel coverage)
 	inline bool DlssMotionDilation() const { return dlssMotionDilation; } // Diagnostic: former 5x5 low-res motion pass, native stereo only
+	inline bool DlssLegacyInputDiagnostic() const { return dlssLegacyInputDiagnostic; }
 
 	// Motion vectors (SKSE bridge → FSR3 / OCU ASW)
 	inline bool MotionVectorsEnabled() const { return motionVectorsEnabled; }
@@ -508,6 +509,7 @@ private:
 	float dlssBiasDepthFalloffEnd = 0.99f;   // Depth where bias mask reaches zero (distant mountains/sky)
 	float dlssJitterScale  = 1.0f;   // Jitter magnitude multiplier (1 = full subpixel coverage)
 	bool dlssMotionDilation = false; // Opt-in diagnostic; not used by FSR or AFW
+	bool dlssLegacyInputDiagnostic = false; // Bisect former DLSS motion/jitter/menu-reset behavior; native stereo only
 
 	// [keyboard] section
 	bool kbShortcutEnabled = true;

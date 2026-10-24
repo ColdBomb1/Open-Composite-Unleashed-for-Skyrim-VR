@@ -3,7 +3,12 @@
 static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* jobs,
     const char* output,bool fsr,int model,const std::string& variant,std::array<unsigned,4> crop={})
 {
-    Require(variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw"||variant=="linearhdr","Unknown replay variant");
+    Require(variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw"||variant=="linearhdr"
+        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native","Unknown replay variant");
+    const bool oldJitter=variant=="legacy-jitter"||variant=="legacy-native";
+    const bool oldRaw=variant=="raw-uncancelled"||variant=="legacy-native";
+    Require(!fsr || !(oldJitter||oldRaw||variant=="sharp20"),"Legacy DLSS probes are DLSS-only");
+    oovr_global_configuration.legacySharpness=variant=="sharp20"?20.f:-1.f;
     const bool hdr=variant=="linearhdr";Require(!hdr||!fsr,"Linear HDR experiment is DLSS-only");
     oovr_global_configuration.quality=0;oovr_global_configuration.model=model;
     Fsr3Upscaler amd;DlssUpscaler nv;
@@ -34,7 +39,10 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
         Require(eye>=0&&eye<2&&frame==lastFrame[eye]+1,"Replay missing/out-of-order eye");lastFrame[eye]=frame;
         Require(w&&h&&ow&&oh&&ow<=16384&&oh<=16384,"Invalid replay dimensions");
         Require(crop[0]<=ow&&crop[1]<=oh&&crop[2]<=ow-crop[0]&&crop[3]<=oh-crop[1],"Crop outside output");
-        auto color=ReadAFW(dev,colorFile),depth=ReadAFW(dev,depthFile),motion=ReadAFW(dev,variant=="raw"?rawFile:motionFile);
+        auto color=ReadAFW(dev,colorFile),depth=ReadAFW(dev,depthFile),motion=ReadAFW(dev,variant=="raw"||oldRaw?rawFile:motionFile);
+        // Original compositor submitted generator X, opposite to recorded raster X.
+        // Keep actual captured color/jitter amplitude unchanged to isolate convention.
+        if(oldJitter)jx=-jx;
         if(hdr)color=ProbeLinearTexture(dev,ctx,color.Get());
         ComPtr<ID3D11Texture2D> mask;
         if(variant=="bias") {std::vector<uint8_t> ones(size_t(w)*h,255);mask=Texture(dev,w,h,DXGI_FORMAT_R8_UNORM,ones.data(),w);}

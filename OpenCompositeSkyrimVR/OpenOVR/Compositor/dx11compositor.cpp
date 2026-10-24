@@ -4857,6 +4857,42 @@ static bool DilateCameraMVs(ID3D11DeviceContext* context,
 	return true;
 }
 
+// Diagnostic reconstruction of dd80f73's ordinary DLSS motion path, with its
+// original native-vector heuristic and jitter convention. Deliberately does not
+// use renderer-origin correction. Never used by FSR or AFW. The diagnostic
+// profile disables locomotion injection, as did the backed-up deployment.
+static ID3D11Texture2D* BuildLegacyDlssMotion(ID3D11Device* device,ID3D11DeviceContext* context,
+    ID3D11Texture2D* depth,ID3D11Texture2D* motion,ID3D11ShaderResourceView* motionSRV,
+    uint32_t width,uint32_t height,int eye)
+{
+    extern float g_fsr3JitterX,g_fsr3JitterY;
+    if(!depth || !s_pBridge || !s_pBridge->rssBasePtr || eye<0 || eye>1
+        || !oovr_global_configuration.Fsr3CameraMV()
+        || oovr_global_configuration.Fsr3LocoInjection())return nullptr;
+    D3D11_TEXTURE2D_DESC dd{},md{};depth->GetDesc(&dd);if(motion)motion->GetDesc(&md);
+    if(dd.Height!=height || (dd.Width!=width && dd.Width!=width*2))return nullptr;
+    const auto* rss=reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(s_pBridge->rssBasePtr));
+    const float* current=reinterpret_cast<const float*>(rss+0x3E0+eye*0x250+0x130);
+    // Independent state: do not change the legacy AFW/ASW camera history.
+    static float previous[2][16]{};static bool ready[2]{};
+    float transform[16]{};const bool valid=ready[eye] && ComputeClipToClip(current,previous[eye],transform);
+    memcpy(previous[eye],current,sizeof(previous[eye]));ready[eye]=true;
+    if(!valid || !EnsureCameraMVResources(device,width,height))return nullptr;
+    auto* ds=GetOrCreateCameraMVDepthSRV(device,depth);if(!ds)return nullptr;
+    const bool native=motionSRV && md.Format==DXGI_FORMAT_R16G16_FLOAT && md.Height==height
+        && (md.Width==width || md.Width==width*2) && oovr_global_configuration.ActorMV();
+    const int dx=dd.Width==width*2?eye*width:0;
+    if(!GenerateCameraMVs(context,ds,width,height,transform,dx,0,0,0,
+        g_fsr3JitterX/width,g_fsr3JitterY/height,motionSRV,md.Width==width*2?eye*width:0,0,
+        native,false,eye,false))return nullptr;
+    if(EnsureMVDilateResources(device,width,height)) {
+        auto* ms=GetOrCreateMVDilateMVSRV(device,s_cameraMVTex);
+        auto* dz=GetOrCreateMVDilateDepthSRV(device,depth);
+        if(ms && dz && DilateCameraMVs(context,ms,dz,width,height,dx,0))return s_mvDilateTex;
+    }
+    return s_cameraMVTex;
+}
+
 #ifdef OC_HAS_FSR3
 // ── Debug visualization shaders ──
 // Mode 3: Depth → grayscale (reversed-Z: near=1=white, far=0=black)
@@ -5112,6 +5148,11 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
             <<",\"nearZ\":"<<p.cameraNear<<",\"farZ\":"<<p.cameraFar<<",\"sharpness\":"<<p.sharpness
             <<",\"dlssPreset\":"<<oovr_global_configuration.DlssPreset()
             <<",\"dlssModel\":"<<dlssModel
+            <<",\"legacyDlssInputs\":"<<((strcmp(provider,"dlss")==0 && oovr_global_configuration.DlssLegacyInputDiagnostic()
+                && !oovr_global_configuration.AFWEnabled())?"true":"false")
+            <<",\"menuOpen\":"<<((s_pBridge && s_pBridge->isMenuOpen)?"true":"false")
+            <<",\"rasterJitterPixels\":["<<s_submittedRasterJitter[eye].x*p.renderWidth
+                <<','<<s_submittedRasterJitter[eye].y*p.renderHeight<<']'
             <<",\"hasMask\":"<<(mask?"true":"false")
             <<",\"preExposure\":"<<p.preExposure<<",\"highDynamicRange\":"<<(p.highDynamicRange?"true":"false")
             <<",\"fsrNonLinearSRGBFlag\":"<<(nonLinearSRGB?"true":"false")
@@ -7889,14 +7930,19 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 				}
 			}
 
-            ID3D11Texture2D* dlssCameraMVTex=BuildTemporalMotion(device,context,dlssDepthTex,
-                dlssMVTex,bridgeResources.mvSRV,dlssRenderW,dlssRenderH,s_currentEyeIdx);
+            const bool legacyDlssInputs=oovr_global_configuration.DlssLegacyInputDiagnostic()
+                && !oovr_global_configuration.AFWEnabled();
+            ID3D11Texture2D* dlssCameraMVTex=legacyDlssInputs
+                ? BuildLegacyDlssMotion(device,context,dlssDepthTex,dlssMVTex,bridgeResources.mvSRV,
+                    dlssRenderW,dlssRenderH,s_currentEyeIdx)
+                : BuildTemporalMotion(device,context,dlssDepthTex,
+                    dlssMVTex,bridgeResources.mvSRV,dlssRenderW,dlssRenderH,s_currentEyeIdx);
 
             // Reversible investigation of the foliage regression: restore only
             // the former low-resolution 5x5 nearest-depth motion selection.
             // Retain corrected native motion/jitter and the SDK's MVLowRes flag.
             // The AFW authoritative and generated-eye paths remain unchanged.
-            if (dlssCameraMVTex && oovr_global_configuration.DlssMotionDilation()
+            if (dlssCameraMVTex && !legacyDlssInputs && oovr_global_configuration.DlssMotionDilation()
                 && !oovr_global_configuration.AFWEnabled()) {
                 bool applied=false;
                 if (EnsureMVDilateResources(device,dlssRenderW,dlssRenderH)) {
@@ -7980,9 +8026,9 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			}
 			dlssParams.depth = dlssDepthTex;
 			dlssParams.depthSourceRegion = dlssDepthRegionPtr;
-			dlssParams.jitterX = s_fsr3RenderJitterX; // shared jitter
-			dlssParams.jitterY = s_fsr3RenderJitterY;
-			dlssParams.motionVectorsJittered = dlssCameraMVTex == nullptr;
+			dlssParams.jitterX = legacyDlssInputs ? g_fsr3JitterX : s_fsr3RenderJitterX;
+			dlssParams.jitterY = legacyDlssInputs ? g_fsr3JitterY : s_fsr3RenderJitterY;
+			dlssParams.motionVectorsJittered = !legacyDlssInputs && dlssCameraMVTex == nullptr;
 			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
 			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
 			dlssParams.renderWidth = dlssRenderW;
@@ -7998,7 +8044,16 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			    static_cast<uint8_t>(1u << s_currentEyeIdx);
 			dlssParams.reset = s_fsr3FirstDispatch
 			    || (s_bridgeTemporalResetEyeMask & bridgeResetEyeBit) != 0
-			    || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen));
+			    || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen
+                    || (legacyDlssInputs && s_pBridge->isMenuOpen)));
+			if(legacyDlssInputs) {
+                static int previousReset[2]={-1,-1};
+                if(previousReset[s_currentEyeIdx]!=int(dlssParams.reset)) {
+                    OOVR_LOGF("DLSS legacy input diagnostic: eye=%d reset=%d menuOpen=%d motionReady=%d",
+                        s_currentEyeIdx,int(dlssParams.reset),int(s_pBridge && s_pBridge->isMenuOpen),int(dlssCameraMVTex!=nullptr));
+                    previousReset[s_currentEyeIdx]=int(dlssParams.reset);
+                }
+            }
 			dlssParams.debugMode = 0;
 			s_fsr3FirstDispatch = false;
 

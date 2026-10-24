@@ -1,0 +1,85 @@
+Legacy DLSS input diagnostic, 2026-10-24
+======================================
+User reports isolated 5x5 dilation did not seem to help in normal gameplay.
+Saved run: OCU-Temporal-Test-20261024/runs/20261024-035112-771-23e9e8.
+Log confirms applied=1 for BOTH eyes at 03:48:53.762 and 03:48:53.827.
+Restored exact baseline settings before further investigation. The earlier offline
+fern improvement is not accepted as a live fix; do not recommend dilation alone.
+
+Further offline comparisons
+---------------------------
+Same 22-frame K/Balanced capture Native-20261024-033833-336773250, unchanged images,
+depth, dimensions and SDK runtime. Each replay resets its initially unknown SDK
+history. Six further variants each completed 44 evaluations with zero D3D11 errors:
+original sharpness value 20, original SDK jitter-X sign, raw vectors without SDK
+jitter cancellation, those last two together, former complete motion selection
+with original jitter-X sign, and that combination plus former 5x5 dilation.
+
+Sharpness 20 is a TEST-ONLY override of the normal wrapper clamp. All 48 saved
+outputs (44 crops, frame 9/last for both eyes) were byte-identical to sharpness 0.
+It does not explain this captured K-runtime regression. No production out-of-range
+sharpness change was introduced. Other variants alter the fern appearance but
+do not establish a correct fix or reproduce the original game's color input.
+
+prepare_legacy_dlss_replay.py models dd80f73's previous submitted VP (not engine
+previous VP), no origin translation, generator-sign current jitter in reconstruction,
+native magnitude/residual heuristic, no jitter subtraction, optional old dilation.
+This matches the backed-up actorMV=true / fsr3LocoInjection=false configuration.
+It deliberately preserves known inconsistencies for diagnosis, not correction.
+First frame uses raw vectors because preceding submitted VP is unavailable.
+Rendered jitter amplitude remains that of the NEW capture, not original 0.4.
+Thus these are controlled input experiments, not an old-build output recreation.
+
+Independent image alignment
+---------------------------
+check_temporal_image_alignment.py checks actual consecutive pre-DLSS color images
+against camera/depth reprojection on textured depth-consistent world samples.
+Uses the middle/upper image to exclude hands, with depth visibility rejection.
+Fits extra translation over +/-1 render pixel in 0.25-pixel steps. It is a clipped
+grayscale photometric diagnostic, not ground truth or a dedicated foliage score.
+
+All 42 eye/frame pairs minimized this objective at extra offset (0,0).
+Mean costs, 8-bit grayscale differences clipped to 30:
+                                left        right
+camera with raster jitter       9.77778     9.60303
+best fitted offset              9.77778     9.60303
+zero motion                    18.80100    19.30084
+omit jitter displacement       12.44233    12.36633
+double jitter displacement     12.50463    12.42349
+This supports the current static-world input alignment. It does not rule out
+material-specific motion/depth errors, history problems or model limitations.
+
+Broader runtime isolation
+-------------------------
+dlssLegacyInputDiagnostic defaults false and is explicitly excluded when AFW is
+enabled. Only ordinary DLSS uses it. It restores the original motion selection,
+previous-submitted-VP camera construction, no origin correction, former dilation,
+generator jitter passed to SDK, and original isMenuOpen reset condition together.
+Uses independent previous-VP state so AFW/ASW camera history is not modified.
+Current input validation/resource-failure handling stays in place. Startup/failure
+raw-vector scale differs from the original unsafe fallback; steady-state legacy
+motion dispatch is the intended comparison. This is not the original DLL.
+
+LegacyInputs profile uses K/Balanced, actor motion on, jitter 0.4, mip bias off,
+locomotion injection off. Bias remains 0 and sharpness remains 0: earlier full-mask
+K tests and the sharpness probe above found no output change. Safe defaults and
+normal corrected input behavior remain available through Baseline.
+
+Capture now separately records rasterJitterPixels, legacyDlssInputs and menuOpen,
+in addition to SDK jitterPixels and actual reset. Replaying legacy capture SDK
+parameters requires explicit --allow-legacy-inputs; native reconstruction scripts
+refuse implicit interpretation as corrected inputs. No assumption is made that
+the user's earlier menus-closed screenshot involved a reset; the new metadata
+exists to measure it directly rather than infer it from periodic logs.
+
+Release runtime/test builds and existing temporal GPU suite passed. This suite
+validates corrected motion, dilation shader boundaries, wrapper contracts and
+temporal accumulation; it is not live validation of the new legacy routing.
+The original shader used by this diagnostic was not modified. The source branch
+contains test-only experiments; runtime default behavior is unchanged when off.
+
+Next required observation: whether this broader legacy-input configuration
+recovers the previously observed clearer bush, plus a passive burst to correlate
+motion/jitter/menu-reset state with that observation. No fix is claimed. Avoid
+retaining legacy conventions as production defaults merely because a crop looks
+sharper; stationary stability and independent motion must also remain correct.

@@ -21,6 +21,7 @@ struct DlssTestConfig {
     float Fsr3VelocityFactor() const { return 1; }
     int quality = 1, model = 11, mode = 3;
     bool outputResolutionMotion = false; // Test-only SDK contract experiment.
+    float legacySharpness = -1; // Test-only reproduction of the original out-of-range value.
     int DlssPreset() const { return quality; }
     int DlssRenderPreset() const { return model; }
     int DlssModeOverride() const { return mode; }

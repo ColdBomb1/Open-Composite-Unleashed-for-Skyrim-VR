@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation')][string]$Mode,
+    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs')][string]$Mode,
     [string]$KitDirectory = '',
     [switch]$CheckOnly
 )
@@ -22,7 +22,21 @@ foreach ($folder in @($receipt.gameDirectory,$receipt.stagingDirectory)) {
 $bytes = [IO.File]::ReadAllBytes($reference)
 $text = [Text.Encoding]::UTF8.GetString($bytes)
 $change = 'Exact changed-build baseline'
-if ($Mode -eq 'MotionDilation') {
+if ($Mode -eq 'LegacyInputs') {
+    if (-not $receipt.PSObject.Properties['legacyInputDiagnostic']) {
+        throw 'This deployment has no verified legacy-input diagnostic.'
+    }
+    # Restore the original deployment's sampling amplitude/mip setting alongside
+    # its motion/jitter/menu-reset conventions. Model and resolution stay fixed.
+    foreach ($entry in @(@('dlssJitterScale','0.40'),@('mipBiasEnabled','false'))) {
+        $pattern='(?m)^'+$entry[0]+'=[^\r\n]*'
+        if([regex]::Matches($text,$pattern).Count -ne 1){throw 'Ambiguous baseline key'}
+        $text=[regex]::Replace($text,$pattern,($entry[0]+'='+$entry[1]))
+    }
+    $text=[regex]::Replace($text,'(?m)^dlssJitterScale=[^\r\n]*',('$0'+"`r`ndlssLegacyInputDiagnostic=true`r`nfsr3LocoInjection=false"))
+    $bytes=[Text.UTF8Encoding]::new($false).GetBytes($text)
+    $change='Former DLSS motion/jitter/menu-reset conventions; jitter 0.4 and mip bias off; native stereo only'
+} elseif ($Mode -eq 'MotionDilation') {
     if (-not $receipt.PSObject.Properties['motionDilationDiagnostic']) {
         throw 'This deployment has no verified motion-dilation diagnostic.'
     }

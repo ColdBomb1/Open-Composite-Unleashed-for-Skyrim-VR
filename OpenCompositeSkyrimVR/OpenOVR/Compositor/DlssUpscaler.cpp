@@ -598,6 +598,10 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	evalParams.InPreExposure            = params.preExposure;
 	evalParams.InExposureScale          = 1.0f;
 	evalParams.Feature.InSharpness      = std::clamp(params.sharpness, 0.0f, 1.0f);
+#ifdef OCU_DLSS_SELF_TEST
+    if(oovr_global_configuration.legacySharpness>=0)
+        evalParams.Feature.InSharpness=oovr_global_configuration.legacySharpness;
+#endif
 
 	// CRITICAL: InRenderSubrectDimensions tells DLSS the actual render area within the
 	// input textures. Without this (0x0), DLSS sees an invalid empty region → 0xBAD00005.

@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from validate_native_temporal_capture import validate, texture
 
-def prepare(source,output):
+def prepare(source,output,allow_legacy=False):
     result=validate(source)
     lines=[]
     top=json.loads((source/'sequence_manifest.json').read_text())
@@ -20,6 +20,8 @@ def prepare(source,output):
         folder=source/entry['folder']
         for eye in range(2):
             p=json.loads((folder/f'eye-{eye}.json').read_text())['dispatch']
+            if p.get('legacyDlssInputs',False) and not allow_legacy:
+                raise ValueError('Legacy diagnostic uses different motion/jitter conventions; do not interpret it as corrected native inputs')
             if p['hasMask'] or p['highDynamicRange'] or p['depthInverted']:
                 raise ValueError('This initial replay supports unmasked, standard-Z LDR captures only')
             if type(p['dlssPreset']) is not int or not 0<=p['dlssPreset']<=5:
@@ -41,9 +43,11 @@ def prepare(source,output):
     output.write_text(f'OCU_NATIVE_REPLAY 2 {preset}\n'+'\n'.join(lines)+'\n',encoding='utf-8')
     (output.with_suffix('.json')).write_text(json.dumps(dict(source=str(source.resolve()),
         manifestSha256=hashlib.sha256((source/'sequence_manifest.json').read_bytes()).hexdigest(),validation=result,dlssPreset=preset,
+        legacyInputsExplicitlyAllowed=allow_legacy,
         initialHistory='fresh reset; original opaque initial history unavailable'),indent=2))
     print(f'Prepared {len(lines)} exact-resolution eye evaluations')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('source',type=Path);p.add_argument('output',type=Path)
-    a=p.parse_args();prepare(a.source,a.output)
+    p.add_argument('--allow-legacy-inputs',action='store_true',help='Replay captured SDK parameters as-is; does not correct legacy conventions')
+    a=p.parse_args();prepare(a.source,a.output,a.allow_legacy_inputs)
