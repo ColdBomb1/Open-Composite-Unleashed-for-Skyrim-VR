@@ -1,0 +1,40 @@
+Lower-volume branch diagnostic, 2026-10-24
+=========================================
+The annotated screenshot was taken after the previous saving hitch, outside the
+recorded burst. That burst also slowed to ~34-63 ms after the first frames. Its
+input checks cannot by themselves explain normal-timing post-hitch artifacts.
+
+Add an optional region capture to the passive recorder. Ordinary DLSS settings,
+motion processing, mip bias, history reset policy, SDK flags and shader contents
+are unchanged. AFW/ASW capture eligibility exclusions remain. No AFW code edited.
+Only requested captures crop copies, and all coordinate metadata remains explicit.
+Old full-frame requests retain full-frame behavior. ROI is labeled as a separate
+manifest type and forbidden as input to existing full-frame SDK replay tools.
+
+Meaningful validation:
+- Release OCOVR and OCUTemporalCaptureTest build succeeded.
+- WARP D3D11 capture tests passed with zero debug errors, including original
+  stereo snapshots, source-write lifetime, D32 conversion/cropping, packed rows,
+  missing/duplicate eye rejection, memory bound and idle behavior.
+- New cases verify strict request syntax, packed stereo offsets, nonzero crop
+  origin, noninteger input/output scaling, asymmetric rounded eye dimensions,
+  exact output pixels (no resampling), invalid bounds and manifest labeling.
+- Python validation tests read GPU-produced ROI payloads, require explicit ROI
+  opt-in, reject full-frame replay, and reject invalid mapping/bounds/truncation.
+- Previous full-frame Native-20261024-130739-370918671 still validates normally.
+No renderer numerical change requires repeating unrelated DLSS/FSR quality tests.
+
+Deployment must preserve current INI hash
+7536981B96F63B9BEB57BAD92349993EE1D92E1A4BCF0049486A17FF2D7EE06A
+(ModernMipBias: K/Balanced, full jitter, automatic mip bias, modern motion, 5x5
+dilation). Keep the pre-ROI DLL and scripts/receipt in a separate backup. The
+existing original pre-change and confirmed-clear rollback backups stay intact.
+Verify game/Vortex DLL hashes and all AFW baseline assets before arming.
+
+Request 32 stereo frames after 15 seconds, left render crop [500,250,650,950],
+right [100,250,650,950]. At current resolution this reduces copied payload per
+frame by ~86%. Actual timing improvement is unvalidated until the next live run.
+Use the same snow tree/viewpoint; strafe slowly from about 5 to 25 seconds of
+menu-closed gameplay and keep it in view. Saving may still hitch. Record whether
+the reported trails remain visible during the moving interval. Evaluate the
+returned regions and timing before claiming representative temporal evidence.

@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 
 namespace temporal_capture {
 using Microsoft::WRL::ComPtr;
@@ -33,6 +34,21 @@ inline uint32_t Bytes(DXGI_FORMAT f) {
     }
 }
 struct Shape { uint32_t w=0,h=0,bpp=0; DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN; };
+struct Region { uint32_t x=0,y=0,w=0,h=0; };
+struct Crop { bool enabled=false;std::array<Region,2> eye{}; };
+inline bool ParseRequest(std::istream& in,uint32_t& count,double& warmup,Crop& crop) {
+    crop={};
+    if(!(in>>count>>warmup) || count<8 || count>64 || !std::isfinite(warmup) || warmup<0 || warmup>60)return false;
+    std::string mode;
+    if(!(in>>mode))return in.eof();
+    if(mode!="roi")return false;
+    crop.enabled=true;
+    for(auto& r:crop.eye) {
+        if(!(in>>r.x>>r.y>>r.w>>r.h) || !r.w || !r.h
+            || uint64_t(r.x)+r.w>16384 || uint64_t(r.y)+r.h>16384)return false;
+    }
+    std::string extra;return !(in>>extra) && in.eof();
+}
 inline bool Describe(const Source& s,Shape& shape) {
     if(!s.texture)return false;
     D3D11_TEXTURE2D_DESC d{};s.texture->GetDesc(&d);
@@ -41,6 +57,28 @@ inline bool Describe(const Source& s,Shape& shape) {
     if(r.left>=r.right || r.top>=r.bottom || r.right>d.Width || r.bottom>d.Height || r.front || r.back!=1)return false;
     shape={r.right-r.left,r.bottom-r.top,Bytes(d.Format),d.Format};
     if(shape.format==DXGI_FORMAT_D32_FLOAT || shape.format==DXGI_FORMAT_R32_TYPELESS)shape.format=DXGI_FORMAT_R32_FLOAT;
+    return true;
+}
+// Copy only selected pixels; keep full-eye coordinate systems in dispatch metadata.
+// Boxes are caller-owned so pointers remain valid through Recorder::Record.
+inline bool CropSources(const Sources& source,const Region& r,uint32_t rw,uint32_t rh,
+    uint32_t ow,uint32_t oh,std::array<D3D11_BOX,6>& boxes,Sources& result,Region& output) {
+    if(!rw || !rh || !ow || !oh || !r.w || !r.h
+        || uint64_t(r.x)+r.w>rw || uint64_t(r.y)+r.h>rh)return false;
+    const uint32_t left=uint32_t(uint64_t(r.x)*ow/rw),top=uint32_t(uint64_t(r.y)*oh/rh);
+    const uint32_t right=uint32_t(((uint64_t(r.x)+r.w)*ow+rw-1)/rw);
+    const uint32_t bottom=uint32_t(((uint64_t(r.y)+r.h)*oh+rh-1)/rh);
+    output={left,top,right-left,bottom-top};result=source;
+    for(unsigned i=0;i<source.size();++i) {
+        if(!source[i].texture) {if(i!=4)return false;continue;}
+        Shape shape{};
+        if(!Describe(source[i],shape) || shape.w!=(i==5?ow:rw) || shape.h!=(i==5?oh:rh))return false;
+        const auto& c=i==5?output:r;
+        const uint32_t bx=source[i].region?source[i].region->left:0;
+        const uint32_t by=source[i].region?source[i].region->top:0;
+        boxes[i]={bx+c.x,by+c.y,0,bx+c.x+c.w,by+c.y+c.h,1};
+        result[i].region=&boxes[i];
+    }
     return true;
 }
 struct Plane { Shape shape{}; ComPtr<ID3D11Texture2D> texture; };
@@ -53,10 +91,10 @@ public:
     State state=State::Idle;
     std::string error;
     // Also used by focused GPU tests; production request parsing imposes 8..64.
-    void Arm(const std::filesystem::path& folder,uint32_t count,double warmup,uint64_t budget) {
+    void Arm(const std::filesystem::path& folder,uint32_t count,double warmup,uint64_t budget,bool cropped=false) {
         frames.clear();event.Reset();root=folder;requested=count;planned=0;warmupSeconds=warmup;
-        byteBudget=budget;usedBytes=0;warmupStarted=false;startGenerationSeen=false;error.clear();provider.clear();signature.clear();
-        state=State::Armed;
+        byteBudget=budget;usedBytes=0;warmupStarted=false;startGenerationSeen=false;error.clear();provider.clear();signature={};
+        regionCapture=cropped;state=State::Armed;
     }
     void Record(ID3D11DeviceContext* ctx,uint64_t generation,int eye,const char* sdk,bool eligible,
         const Sources& sources,const std::string& metadata) {
@@ -94,10 +132,15 @@ public:
             if(!planned){Fail("Empty capture budget");return;}
             std::error_code ec;std::filesystem::create_directories(root,ec);
             if(ec){Fail("Cannot create capture directory");return;}
-            provider=sdk;signature=key.str();state=State::Recording;
+            provider=sdk;state=State::Recording;
             Manifest(false);
         }
-        if(provider!=sdk || signature!=key.str()){Fail("Provider or input dimensions changed");return;}
+        // Output crops can round to different widths in the two eyes. Require
+        // stable dimensions within each eye; full-frame mode still requires parity.
+        auto& eyeSignature=signature[regionCapture?eye:0];
+        if(eyeSignature.empty())eyeSignature=key.str();
+        if(provider!=sdk || eyeSignature!=key.str()){Fail("Provider or input dimensions changed");return;}
+        if(bytes>byteBudget || usedBytes>byteBudget-bytes){Fail("Capture payload exceeds memory budget");return;}
         if(frames.empty() || frames.back().generation!=generation) {
             if(!frames.empty() && (frames.back().eyes!=3 || generation!=frames.back().generation+1)) {
                 Fail("Missing eye or nonconsecutive generation");return;
@@ -149,26 +192,30 @@ public:
     }
     uint32_t Planned() const{return planned;}
     const std::filesystem::path& Folder() const{return root;}
+    void Abort(const char* message){Fail(message);}
 private:
     std::filesystem::path root;
     std::vector<Frame> frames;
     ComPtr<ID3D11Query> event;
     std::chrono::steady_clock::time_point warmupStart{},waitStart{};
     bool warmupStarted=false;
+    bool regionCapture=false;
     bool startGenerationSeen=false;
     uint64_t startGeneration=0;
     double warmupSeconds=15;
     uint32_t requested=32,planned=0;
     uint64_t byteBudget=0,usedBytes=0;
-    std::string provider,signature;
+    std::string provider;
+    std::array<std::string,2> signature{};
     void Fail(const char* message) {
         error=message;state=State::Failed;Manifest(false);frames.clear();event.Reset();
     }
     bool Manifest(bool complete) {
         if(root.empty() || !std::filesystem::exists(root))return false;
         std::ofstream f(root/"sequence_manifest.json");
-        f<<"{\"formatVersion\":1,\"type\":\"ocu-native-temporal\",\"provider\":\""<<provider
+        f<<"{\"formatVersion\":1,\"type\":\""<<(regionCapture?"ocu-native-temporal-roi":"ocu-native-temporal")<<"\",\"provider\":\""<<provider
          <<"\",\"complete\":"<<(complete?"true":"false")<<",\"plannedFrames\":"<<planned
+         <<",\"fullFrameReplaySupported\":"<<(regionCapture?"false":"true")
          <<",\"initialOpaqueHistoryCaptured\":false,\"afwEnabled\":false,\"performanceRepresentative\":false,"
          <<"\"error\":\""<<error<<"\",\"payloadBytes\":"<<usedBytes<<",\"frames\":[";
         for(size_t i=0;i<frames.size();++i) {

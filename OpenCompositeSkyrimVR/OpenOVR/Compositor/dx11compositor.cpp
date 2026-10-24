@@ -4996,6 +4996,7 @@ float g_fsr3CameraFar = 100000.0f;
 // The native recorder deliberately never enables AFW/ASW. A request is consumed
 // once, followed by a gameplay warmup, bounded GPU copies, and a completion query.
 static temporal_capture::Recorder s_nativeTemporalCapture;
+static temporal_capture::Crop s_nativeTemporalCrop;
 static bool NativeTemporalCaptureRequested(ID3D11DeviceContext* context)
 {
     using State=temporal_capture::Recorder::State;
@@ -5020,11 +5021,13 @@ static bool NativeTemporalCaptureRequested(ID3D11DeviceContext* context)
     const auto game=std::filesystem::path(exe).parent_path();
     const auto request=game/L"TemporalCapture.request";
     std::error_code ec;if(!std::filesystem::exists(request,ec))return false;
-    uint32_t count=0;double warmup=0;std::ifstream settings(request);settings>>count>>warmup;settings.close();
+    uint32_t count=0;double warmup=0;temporal_capture::Crop crop;
+    std::ifstream settings(request);
+    const bool validRequest=temporal_capture::ParseRequest(settings,count,warmup,crop);settings.close();
     // Consume only this explicit request, never a capture or another tool's marker.
     if(!std::filesystem::remove(request,ec) || ec)return false;
-    if(count<8 || count>64 || !std::isfinite(warmup) || warmup<0 || warmup>60) {
-        OOVR_LOG("TEMPORAL CAPTURE: request must contain frame count 8..64 and warmup seconds 0..60");return false;
+    if(!validRequest) {
+        OOVR_LOG("TEMPORAL CAPTURE: expected count 8..64, warmup 0..60, optionally roi x0 y0 w0 h0 x1 y1 w1 h1");return false;
     }
     MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
     if(!GlobalMemoryStatusEx(&memory))return false;
@@ -5033,12 +5036,13 @@ static bool NativeTemporalCaptureRequested(ID3D11DeviceContext* context)
     const uint64_t budget=(std::min)({6ull<<30,uint64_t(memory.ullAvailPhys/3),diskBudget});
     const auto time=std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::tm local{};localtime_s(&local,&time);std::ostringstream name;
-    name<<"Native-"<<std::put_time(&local,"%Y%m%d-%H%M%S")<<'-'<<GetTickCount64();
+    name<<(crop.enabled?"NativeROI-":"Native-")<<std::put_time(&local,"%Y%m%d-%H%M%S")<<'-'<<GetTickCount64();
     const auto folder=game/L"TemporalCaptures"/name.str();
     std::filesystem::create_directories(folder,ec);if(ec)return false;
     std::filesystem::copy_file(game/L"opencomposite.ini",folder/L"opencomposite.ini",ec);
-    s_nativeTemporalCapture.Arm(folder,count,warmup,budget);
-    OOVR_LOGF("TEMPORAL CAPTURE: armed for up to %u stereo frames after %.1fs of gameplay; AFW/ASW must be off",count,warmup);
+    s_nativeTemporalCrop=crop;
+    s_nativeTemporalCapture.Arm(folder,count,warmup,budget,crop.enabled);
+    OOVR_LOGF("TEMPORAL CAPTURE: armed for up to %u stereo frames after %.1fs of gameplay; ROI=%d; AFW/ASW must be off",count,warmup,int(crop.enabled));
     return true;
 }
 
@@ -5057,9 +5061,18 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
                 && oovr_global_configuration.DlssLegacyInputDiagnostic()))
             && !oovr_global_configuration.AFWEnabled()
             && !oovr_global_configuration.ASWEnabled();
-        const temporal_capture::Sources sources{{{p.color,p.colorSourceRegion},
+        temporal_capture::Sources sources{{{p.color,p.colorSourceRegion},
             {p.depth,p.depthSourceRegion},{p.motionVectors,p.mvSourceRegion},
             {rawMotion,rawRegion},{mask,maskRegion},{output,nullptr}}};
+        std::array<D3D11_BOX,6> cropBoxes{};temporal_capture::Region outputCrop{};
+        if(s_nativeTemporalCrop.enabled) {
+            temporal_capture::Sources cropped;
+            if(!temporal_capture::CropSources(sources,s_nativeTemporalCrop.eye[eye],
+                p.renderWidth,p.renderHeight,p.outputWidth,p.outputHeight,cropBoxes,cropped,outputCrop)) {
+                s_nativeTemporalCapture.Abort("ROI outside eye or incompatible source dimensions");return;
+            }
+            sources=cropped;
+        }
         std::ostringstream m;m<<std::setprecision(10)
             <<"{\"renderSize\":["<<p.renderWidth<<','<<p.renderHeight<<"],\"outputSize\":["<<p.outputWidth<<','<<p.outputHeight
             <<"],\"jitterPixels\":["<<p.jitterX<<','<<p.jitterY<<"],\"motionScale\":["<<scaleX<<','<<scaleY
@@ -5081,6 +5094,11 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
             <<",\"preExposure\":"<<p.preExposure<<",\"highDynamicRange\":"<<(p.highDynamicRange?"true":"false")
             <<",\"fsrNonLinearSRGBFlag\":"<<(nonLinearSRGB?"true":"false")
             <<",\"depthInverted\":"<<(p.depthInverted?"true":"false");
+        if(s_nativeTemporalCrop.enabled) {
+            const auto& r=s_nativeTemporalCrop.eye[eye];const auto& o=outputCrop;
+            m<<",\"captureRegions\":{\"input\":["<<r.x<<','<<r.y<<','<<r.w<<','<<r.h
+             <<"],\"output\":["<<o.x<<','<<o.y<<','<<o.w<<','<<o.h<<"]}";
+        }
         auto array=[&](const char* label,const float* values,unsigned count) {
             m<<",\""<<label<<"\":[";for(unsigned i=0;i<count;++i){if(i)m<<',';
                 if(std::isfinite(values[i]))m<<values[i];else m<<"null";}m<<']';

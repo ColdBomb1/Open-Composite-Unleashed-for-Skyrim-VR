@@ -70,3 +70,41 @@ The first live sequence, Native-20261024-012031-328491296, passed validation:
 19 complete stereo frames, 38 DLSS evaluations, no recorded resets, AFW off.
 See NativeTemporalTreeAnalysis-20261024.txt for the motion analysis and real-SDK
 replay evidence. The recorder itself does not change reconstruction tuning.
+
+Optional cropped capture (2026-10-24)
+------------------------------------
+TemporalCapture.request also accepts:
+32 15 roi 500 250 650 950 100 250 650 950
+After count/warmup, each eye has x y width height in FULL PER-EYE RENDER pixels.
+Input rectangles must fit the actual render dimensions. Output rectangles use
+floor(left/top * output/render), ceil(right/bottom * output/render). Source-eye
+offsets are added only for copying packed textures. No texture resampling or
+DLSS parameter change occurs. Caller-owned copy boxes remain valid through the
+immediate copy command. Out-of-bounds or incompatible inputs fail the capture.
+
+Folder prefix NativeROI-, manifest type ocu-native-temporal-roi, and explicit
+fullFrameReplaySupported=false prevent confusing this with a full-frame replay.
+Per-eye dispatch metadata retains FULL renderSize/outputSize and full-eye UV
+motionScale/jitter/matrices. captureRegions.input/output record x,y,w,h; AFWTEX
+payloads have the CROPPED dimensions. Add crop origins before reprojection.
+The two eyes may have different rounded output widths; each must stay stable.
+The actual byte budget remains enforced. Full-frame captures retain their old
+manifest type and source-copy behavior. Existing request syntax stays valid;
+malformed/trailing request tokens are now rejected rather than silently ignored.
+
+Validate ROI only with explicit opt-in:
+python tests/validate_native_temporal_capture.py <NativeROI-folder> --allow-roi
+Full-frame SDK replay preparation rejects ROI captures. Cropped DLSS evaluation
+would change context/history and is not a valid substitute for full replay.
+
+The example tree crops cover 650x950 input pixels per eye at Balanced and
+1122x1639 / 1121x1639 output pixels for 2114 -> 3644. Without a mask, this copies
+34,465,108 bytes per stereo frame versus 249,237,760 full-frame bytes (13.83%).
+32 frames total ~1.03 GiB payload, versus ~7.43 GiB uncapped full-frame payload.
+This reduces transfer volume; it does NOT certify normal gameplay performance.
+Compare captured deltaTimeMs against ordinary logs; allocation/copy/saving can
+still perturb timing. Saving remains synchronous after the query completes.
+
+Capture-Current-DLSS.ps1 -BranchRegion uses these scene-specific tree rectangles,
+requires a receipt explicitly advertising ROI support and K/Balanced, and keeps
+the current INI unchanged. Use the same viewpoint as the preceding tree capture.

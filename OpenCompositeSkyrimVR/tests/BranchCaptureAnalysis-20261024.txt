@@ -98,3 +98,11 @@ Screenshot timing and a representative normal-timing output sequence would help
 distinguish them. Do not label this inherently unfixable DLSS behavior, fabricate
 a foliage flag, hide detail, or deploy history resets/clamps to force sharpness.
 Earlier conflicting live dilation-only result also remains unreconciled.
+
+Screenshot timing clarification
+-------------------------------
+User confirms the annotated screenshot was taken AFTER the capture saving hitch.
+It is outside the recorded burst and cannot be assigned to a captured frame.
+The input checks above remain valid for the recorded frames. They do not prove
+that normal-timing post-hitch branch history matches the recorded output.
+Proceed with a smaller, explicitly cropped capture to reduce perturbation.
