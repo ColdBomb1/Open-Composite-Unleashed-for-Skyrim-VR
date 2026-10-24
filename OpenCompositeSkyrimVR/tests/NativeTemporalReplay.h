@@ -9,6 +9,15 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
     if(fsr)Require(amd.Initialize(dev),"Native replay FSR init");
     else Require(nv.Initialize(dev),"Native replay DLSS init");
     std::ifstream input(std::filesystem::u8path(jobs));Require(input.good(),"Opening native replay jobs");
+    // V1 jobs were Quality-only. V2 preserves the captured quality hint as well
+    // as exact texture dimensions; Balanced must never silently become Quality.
+    std::string header;input>>header;
+    if(header=="OCU_NATIVE_REPLAY") {
+        int version=0,preset=-1;input>>version>>preset;
+        Require(input.good()&&version==2&&preset>=0&&preset<=5,"Invalid replay header");
+        oovr_global_configuration.quality=preset;
+    } else {input.clear();input.seekg(0);}
+    std::cout<<"Native replay captured quality preset="<<oovr_global_configuration.quality<<"\n";
     std::ofstream csv(std::filesystem::u8path(std::string(output)+".csv"));
     Require(csv.good(),"Opening replay CSV");
     csv<<"frame,eye,capture_mae,gpu_queue_interval_ms,feature_flags,model,reset\n";

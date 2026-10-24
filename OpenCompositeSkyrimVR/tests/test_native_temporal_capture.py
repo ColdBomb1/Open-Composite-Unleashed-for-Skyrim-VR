@@ -49,4 +49,29 @@ class NativeCaptureValidationTests(unittest.TestCase):
         self.top['initialOpaqueHistoryCaptured']=True;self.save()
         with self.assertRaisesRegex(ValueError,'unsupported history'):validate(self.root)
 
+    def replay_fixture(self):
+        for folder in self.root.glob('frame-*'):
+            for eye in range(2):
+                path=folder/f'eye-{eye}.json';data=json.loads(path.read_text())
+                data['dispatch'].update(dlssPreset=1,dlssModel=11,highDynamicRange=False,
+                    depthInverted=False,sharpness=0,featureFlags=66,outputSize=[4,4])
+                path.write_text(json.dumps(data))
+                (folder/f'eye-{eye}-output.afwtex').write_bytes(
+                    struct.pack('<8s7I',b'AFWTEX1\0',1,36,4,4,28,4,16)+bytes(64))
+
+    def test_replay_preserves_balanced_and_dimensions(self):
+        from prepare_native_temporal_replay import prepare
+        self.replay_fixture();dest=self.root/'replay/jobs.txt';prepare(self.root,dest)
+        lines=dest.read_text().splitlines()
+        self.assertEqual(lines[0],'OCU_NATIVE_REPLAY 2 1')
+        self.assertEqual(lines[1].split()[:6],['0','0','2','2','4','4'])
+        self.assertEqual(len(lines),17)
+
+    def test_replay_rejects_quality_change_with_same_dimensions(self):
+        from prepare_native_temporal_replay import prepare
+        self.replay_fixture();path=self.root/'frame-004/eye-1.json'
+        data=json.loads(path.read_text());data['dispatch']['dlssPreset']=0;path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError,'quality preset changed'):
+            prepare(self.root,self.root/'replay/jobs.txt')
+
 if __name__=='__main__':unittest.main()

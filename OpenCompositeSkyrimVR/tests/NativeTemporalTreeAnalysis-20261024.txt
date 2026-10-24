@@ -1,6 +1,11 @@
 Passive tree capture and DLSS model comparison - 24 October 2026
 ================================================================
 
+Subsequent headset feedback: M is unstable on terrain/foliage. Retain K.
+See NativeTemporalWallFollowup-20261024.txt for the K/Balanced wall-edge report
+and the current-settings capture procedure. The M observations below are
+historical offline evidence, not the current recommendation.
+
 Result
 ------
 The new passive capture is usable. There is no evidence in this sequence for
@@ -109,7 +114,9 @@ Last four optional arguments are output-pixel crop x,y,width,height, saved every
 frame without resampling. All variants also save frame 9 and final full outputs.
 The preparer deliberately rejects unsupported source formats/contracts rather
 than silently replaying different exposure, masks or quality. Its initial scope
-is RGBA8 unmasked standard-depth DLSS Quality with flags 66 and exposure 1.
+was RGBA8 unmasked standard-depth DLSS Quality with flags 66 and exposure 1.
+The subsequent version-2 job header also preserves Balanced and other captured
+DLSS quality hints, rejecting changes within a burst; old Quality jobs still work.
 FSR on these DLSS inputs would be a cross-provider experiment, not validation of
 the live FSR path or its material/mip settings. FSR remains untested in-game.
 

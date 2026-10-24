@@ -1,0 +1,73 @@
+Wall-edge trails: K / Balanced follow-up, 24 October 2026
+=======================================================
+
+User evidence supersedes the earlier model-M still-image comparison:
+M has unacceptable terrain/foliage instability in VR. Continue with K.
+The user screenshot was taken with K, preset 1 (Balanced). Repeated contours
+appear beside the near wall and foliage while strafing with the head still.
+The user reports that the trails clear when standing still. This is consistent
+with history persisting at a foreground/background boundary during translation;
+it is not proof of which rendering stage introduced it.
+
+The latest log confirms K(11), preset 1, 2114x2114 -> 3644x3644 for both eyes,
+flags 0x42, standard depth and unjittered motion. Gameplay samples do not reset
+history continuously. Installed settings retain K/Balanced, AFW/ASW off and no
+heuristic bias mask. SkyrimPrefs.ini has bUseTAA=0. This rules out an explicitly
+enabled vanilla TAA setting, not every upstream temporally filtered effect.
+
+The only native burst currently available is the earlier Quality recording at
+2443 -> 3646, taken farther from the gate. It is not the pictured Balanced run.
+Its prior aggregate motion checks must not be treated as validation of the
+reported disocclusion problem.
+
+Additional read-only test of that older burst:
+Sample the gate region x=[.50,.70], y=[.42,.70] in each eye, retaining valid-depth
+pixels where any direct neighbor differs by more than 5% of linear view depth.
+Compare raw game motion with current-depth / current-to-previous VP projection,
+including renderer-origin translation. All 18 adjacent frame pairs are included.
+Mean of per-frame median / 95th-percentile motion error, input pixels:
+  left eye:  0.004716 / 0.035392
+  right eye: 0.007389 / 0.055245
+The mean fraction over 0.5 input pixel is 0.153% / 0.859% respectively.
+This does not reveal a broad gate-depth/motion disagreement in that sequence.
+It does not establish correct color/depth registration at every edge, correct
+handling of newly visible background, or the cause in the new screenshot.
+Local method/results: build-temporal/analyze_wall_boundaries.py and
+build-temporal/native-capture-analysis/gate-boundary-motion.json.
+
+Next discriminating evidence
+---------------------------
+Capture the same close wall while steadily strafing with the head still, on
+K/Balanced. Compare the captured current native color, native and SDK motion,
+depth discontinuities and DLSS output across those consecutive frames. Test
+visibility changes against previous depth rather than judging a whole-scene
+average. If input color already contains repeated contours, investigate the
+upstream game pass; otherwise isolate input registration and SDK history use.
+Do not guess at motion-vector dilation, replace zero vectors, change global
+jitter, or reduce all history merely to hide this symptom.
+
+Capture-Current-DLSS.cmd / .ps1 now arm the passive recorder without modifying
+either INI. They verify K/DLSS and AFW/ASW off, verify the deployed DLL, archive
+the current run, and write the existing one-shot '32 15' request. Unlike the
+older Capture-DLSS profile shortcut, this preserves Balanced and custom tuning.
+No game or vendor binary was changed and no live capture was automatically armed.
+
+Close Skyrim/configurator, run Capture-Current-DLSS.cmd, launch normally and load
+the close-wall scene. From around 10 seconds in gameplay, strafe steadily for
+10 seconds while keeping the boxed edge visible. Burst starts at 15 seconds;
+saving may pause the game. Exit and run Check-Latest-Capture.cmd.
+
+The offline job format now has a versioned header containing the captured DLSS
+quality hint. Balanced no longer requires changing the hint to Quality or
+resizing input. Mixed-preset bursts are rejected. Legacy Quality-only job files
+remain supported. Two new regression cases preserve Balanced/dimensions and
+reject a same-resolution mid-burst preset change. All 10 Python cases pass.
+The real-GPU Quality replay with the new header passes with zero D3D11 errors;
+saved outputs match the earlier Quality replay byte-for-byte. This is a replay
+tool regression check, not a substitute for a real Balanced capture.
+The new capture helper passed an isolated check that both INIs remain byte-exact
+and the K/Balanced request receipt is correct. Current live settings are unchanged.
+
+The screenshot, latest logs/INI, gate metrics and this note are retained in the
+deployed kit under wall-trails-K-Balanced and runs/20261024-014648-684-5e0fe4.
+AFW source and archived baseline were not modified.
