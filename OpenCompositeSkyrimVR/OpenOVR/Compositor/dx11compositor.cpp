@@ -5061,6 +5061,11 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
                 && oovr_global_configuration.DlssLegacyInputDiagnostic()))
             && !oovr_global_configuration.AFWEnabled()
             && !oovr_global_configuration.ASWEnabled();
+        if(s_nativeTemporalCrop.enabled && !eligible) {
+            // Menus/loading can use different surfaces. Preserve the recorder's
+            // warmup/rejection policy before attempting any gameplay ROI mapping.
+            s_nativeTemporalCapture.Record(context,g_fsr3FrameIndex,eye,provider,false,{},"{}");return;
+        }
         temporal_capture::Sources sources{{{p.color,p.colorSourceRegion},
             {p.depth,p.depthSourceRegion},{p.motionVectors,p.mvSourceRegion},
             {rawMotion,rawRegion},{mask,maskRegion},{output,nullptr}}};
