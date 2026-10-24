@@ -2,15 +2,17 @@
 // after the real-SDK test helpers. Every color/depth/MV sample shares one surface.
 #include "TemporalRectificationProbe.h"
 #include "DirectDlssProbe.h"
-static void DisocclusionProbe(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* prefix,bool linearHDR=false,bool brightForeground=false,bool highMotion=false,int scene=0,bool directSDK=false,bool useFSR=false,float jitterScale=1.f)
+static void DisocclusionProbe(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* prefix,bool linearHDR=false,bool brightForeground=false,bool highMotion=false,int scene=0,bool directSDK=false,bool useFSR=false,float jitterScale=1.f,bool dilateLowMotion=false)
 {
     constexpr unsigned w=742,h=418,ow=1280,oh=720;
     Require(!useFSR||(!linearHDR&&!highMotion&&!directSDK),"Unsupported FSR probe combination");
     Require(!directSDK||(!linearHDR&&!highMotion),"Direct probe requires LDR and low-resolution motion");
     Require(!highMotion||scene==0,"Oracle high-resolution motion supports the base scene only");
+    Require(!dilateLowMotion||!highMotion,"Cannot apply low-resolution dilation to high-resolution vectors");
     Require(std::isfinite(jitterScale)&&jitterScale>0&&jitterScale<=1,"Invalid jitter-scale experiment");
     std::cout<<"Probe provider="<<(useFSR?"FSR":"DLSS K")<<" scene="<<scene
-        <<" bright="<<brightForeground<<" linearHDR="<<linearHDR<<" highMV="<<highMotion<<" jitterScale="<<jitterScale<<"\n";
+        <<" bright="<<brightForeground<<" linearHDR="<<linearHDR<<" highMV="<<highMotion<<" jitterScale="<<jitterScale
+        <<" dilateLow5="<<dilateLowMotion<<"\n";
     oovr_global_configuration.quality=1;oovr_global_configuration.model=11;
     oovr_global_configuration.outputResolutionMotion=highMotion;
     DlssUpscaler nv;Fsr3Upscaler amd;
@@ -48,6 +50,20 @@ static void DisocclusionProbe(ID3D11Device* dev,ID3D11DeviceContext* ctx,const c
             const double z=front?1300.:2400.;viewDepth[n]=float(z);motionPixels[n]=float((mirror?-1.:1.)*speed*(front?6.:3.));depths[n]=float(350000./(350000.-13.)-350000.*13./((350000.-13.)*z));
             reversedDepths[n]=1.f-depths[n];
             if(!highMotion)vectors[n]=MotionHalf(motionPixels[n]/ow); // RG16: y is zero, unjittered current->previous.
+        }
+        if(dilateLowMotion){
+            // Isolate the former application's low-resolution 5x5 pass. Depth
+            // stays standard and unchanged; DLSS still declares MVLowRes.
+            const auto undilated=vectors;
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+                float best=1.f;size_t chosen=size_t(y)*w+x;
+                for(int dy=-2;dy<=2;++dy)for(int dx=-2;dx<=2;++dx){
+                    const auto xx=std::clamp(int(x)+dx,0,int(w)-1),yy=std::clamp(int(y)+dy,0,int(h)-1);
+                    const size_t n=size_t(yy)*w+xx;
+                    if(depths[n]<best){best=depths[n];chosen=n;}
+                }
+                vectors[size_t(y)*w+x]=undilated[chosen];
+            }
         }
         if(highMotion)for(unsigned y=0;y<oh;++y)for(unsigned x=0;x<ow;++x){
             // Exact output-grid geometry, nearest-depth dilation over 3x3 output

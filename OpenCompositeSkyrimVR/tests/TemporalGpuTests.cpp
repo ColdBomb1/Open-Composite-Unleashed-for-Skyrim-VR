@@ -404,13 +404,13 @@ try {
         const std::string mode=argc==4?argv[3]:"ldr";
         const std::vector<std::string> modes{"ldr","linearhdr","ldr-bright","linearhdr-bright","highmv",
             "mirror","stationary","detail","thin","thin-static","direct","fsr","fsr-bright","fsr-thin",
-            "jitter04","thin-jitter04"};
+            "jitter04","thin-jitter04","dilate5","thin-dilate5"};
         Require(std::find(modes.begin(),modes.end(),mode)!=modes.end(),"Unknown disocclusion mode");
         const int scene=mode=="mirror"?1:mode=="stationary"?2:mode=="detail"?3:
-            (mode=="thin"||mode=="fsr-thin"||mode=="thin-jitter04")?4:mode=="thin-static"?5:0;
+            (mode=="thin"||mode=="fsr-thin"||mode=="thin-jitter04"||mode=="thin-dilate5")?4:mode=="thin-static"?5:0;
         DisocclusionProbe(device.Get(),ctx.Get(),argv[2],mode.find("linearhdr")==0,
             mode.find("bright")!=std::string::npos,mode=="highmv",scene,mode=="direct",mode.find("fsr")==0,
-            mode.find("jitter04")!=std::string::npos?.4f:1.f);
+            mode.find("jitter04")!=std::string::npos?.4f:1.f,mode.find("dilate5")!=std::string::npos);
         CheckDebugErrors(device.Get());return 0;
     }
     if((argc==7||argc==11) && std::string(argv[1])=="--native-replay") {

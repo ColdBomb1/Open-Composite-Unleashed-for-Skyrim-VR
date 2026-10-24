@@ -1,0 +1,93 @@
+Bush motion follow-up, 2026-10-24
+================================
+User confirmed both bush screenshots were taken with menus/console closed.
+User then tested LowJitter and NoMipBias independently and reported that neither
+changed the amount of strafing blur. This lowers the priority of those settings
+as the explanation. It does not validate foliage motion or the entire input path.
+
+The prior implementation's extra dilation is 5x5, despite several comments saying
+3x3. It selects the strictly smallest standard depth in dy/dx order -2..2, with
+clamped coordinates, initial best depth 1, and the center as initial coordinate.
+It then takes that neighbor's motion. The new temporal path had removed it in
+favor of the SDK's own low-resolution dilation. This experiment restores only
+that preprocessing operation over the corrected current motion. It is different
+from the previously unsuccessful output-resolution-motion experiment.
+
+Analytic K/Balanced results, no output clamp
+------------------------------------------
+Same two-plane scene, dimensions, input color/depth, jitter and SDK controls as
+TemporalDisocclusionFollowup-20261024.txt. Absolute 8-bit red-channel code errors,
+frames 16..71. Dilation changes only the supplied low-resolution motion field.
+
+                             edge band     adjacent band    persistent band
+wall, no application pass      13.2787        0.347425          0.130521
+wall, application 5x5           4.87286       0.499977          0.132817
+thin, no application pass      19.6922       15.246             9.85788
+thin, application 5x5          15.8849       13.1049             8.98143
+
+These results justify investigating the removed pass; they do not prove a general
+solution. The wall's adjacent band worsens slightly. The prior external color
+clamp is still rejected and is NOT part of these variant-0 results. Controls and
+D3D11 debug checks passed for both new experiments.
+
+Reproduce after building OCUTemporalGpuTest:
+OCUTemporalGpuTest.exe --disocclusion <prefix> dilate5
+OCUTemporalGpuTest.exe --disocclusion <prefix> thin-dilate5
+
+Native replay
+-------------
+Prepared read-only derived motion from Native-20261024-012031-328491296: 19 stereo
+frames, Quality K, 2443x2443 -> 3646x3646. This is the earlier snowy tree capture,
+NOT the green bush in the user's new screenshot. It is not a matched in-game
+old-versus-new replay and cannot establish the reported regression's cause.
+
+prepare_temporal_motion_probe.py generates camera-only and 5x5 jobs plus the
+unmodified captured-motion reference. Camera-only uses recorded VP matrices,
+current/previous world origins and the recorded raster-jitter difference. Frame
+zero retains captured motion because prior jitter is unavailable and history is
+reset. 5x5 follows the original shader's selection and tie order. Original capture
+files are never modified. Captured actors/wind remain in color, so camera-only is
+intentionally not a correct reconstruction of independent object movement.
+
+All three modes completed 38 SDK evaluations with zero D3D11 debug errors. The
+foreground branch image changes under dilation; camera-only looks much closer to
+the current output in the inspected frame. No reference image exists for scoring
+which capture replay is more accurate. Saved crop is x=0,y=1600,w=1800,h=1200.
+Full frame 9/last outputs are also retained by NativeReplay.
+
+On a 4-pixel sample grid excluding sky and invalid depth, near-zero raw vectors
+(squared UV magnitude <=1e-10) cover 0..0.0048% of samples after frame zero. The
+median camera-versus-current-vector difference ranges 0.0188..0.0768 render pixels
+per eye/frame, and p95 ranges 0.224..3.325 pixels. This does not identify individual
+foliage materials, and does not rule out missing/wrong vectors on the green bush.
+5x5 changes 68.0..72.3% of vector texels, often by a small amount; it is not a
+foliage-only filter. Overall sharpness or image difference is not a quality score.
+
+Native commands (run serially with Skyrim closed):
+python -B OpenCompositeSkyrimVR/tests/prepare_temporal_motion_probe.py <capture> build-temporal/bush-motion-analysis
+OCUTemporalGpuTest.exe --native-replay build-temporal/bush-motion-analysis/normal-jobs.txt <prefix> dlss 11 normal 0 1600 1800 1200
+Repeat with camera-jobs.txt and dilate5-jobs.txt, distinct output prefixes.
+
+Next exact-bush test prepared and applied
+----------------------------------------
+Select-TemporalBushProbe.ps1 now supports CameraOnly, changing only actorMV=false
+relative to the changed-build baseline. Verified the config accessor is consumed
+only at BuildTemporalMotion in this code: it disables use of native game motion
+by the compositor, not production/capture of the raw motion texture. The passive
+recorder still saves raw_motion separately. A subsequent replay can reconstruct
+native unjittered motion from that raw texture and the per-eye jitter difference.
+Do not label the processed motion of a CameraOnly capture as native motion.
+
+Applied CameraOnly and armed a 32-frame passive burst after 15 gameplay seconds.
+Restored baseline jitter 1.0 and mip bias enabled; DLSS K/Balanced, AFW/ASW off.
+The camera-only profile deliberately loses independent actor/wind motion and is
+for diagnosis only. It is not a production fix and should not remain the default.
+After the capture, Bush-Test-Baseline.cmd restores the changed baseline exactly.
+
+Installed DLL remains 05DFD3D060C590024EF090D87924A0E2CA263F1D20B057F3A7F26CC89D23E7C9
+in both game and Vortex. No production C++ change, vendor DLL or AFW baseline edit
+was made. CameraOnly INI checksum is
+536031CC6DB8BF4A8D8BB53EF8990C62612722E7CA5FC14506D98959CFF62E94.
+Prior NoMipBias settings and logs were archived by SaveRun before the switch.
+Test sources, evidence and numeric results are preserved; the next required input
+is the user's run at the actual bush, rather than more speculative global tuning.

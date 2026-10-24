@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Baseline','LowJitter','NoMipBias')][string]$Mode,
+    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly')][string]$Mode,
     [string]$KitDirectory = '',
     [switch]$CheckOnly
 )
@@ -23,7 +23,7 @@ $bytes = [IO.File]::ReadAllBytes($reference)
 $text = [Text.Encoding]::UTF8.GetString($bytes)
 $change = 'Exact changed-build baseline'
 if ($Mode -ne 'Baseline') {
-    $key = if ($Mode -eq 'LowJitter') { 'dlssJitterScale' } else { 'mipBiasEnabled' }
+    $key = switch ($Mode) { 'LowJitter' { 'dlssJitterScale' } 'NoMipBias' { 'mipBiasEnabled' } 'CameraOnly' { 'actorMV' } }
     $value = if ($Mode -eq 'LowJitter') { '0.40' } else { 'false' }
     $pattern = '(?m)^' + [regex]::Escape($key) + '=[^\r\n]*'
     if ([regex]::Matches($text,$pattern).Count -ne 1) { throw "Ambiguous baseline key: $key" }
@@ -57,4 +57,7 @@ foreach ($target in $targets) {
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $KitDirectory 'active-profile.json') -Encoding UTF8
 Write-Output "Applied $Mode : $change"
 Write-Output 'DLSS K/Balanced, same changed DLL, AFW/ASW off. Launch normally and compare the same bush while strafing.'
+if ($Mode -eq 'CameraOnly') {
+    Write-Output 'CameraOnly ignores independent object motion, including NPCs and wind deformation. Use only to isolate this bush regression.'
+}
 Write-Output 'This is a diagnostic, not an accepted fix. Close the game and run Bush-Test-Baseline.cmd to return to the changed baseline.'
