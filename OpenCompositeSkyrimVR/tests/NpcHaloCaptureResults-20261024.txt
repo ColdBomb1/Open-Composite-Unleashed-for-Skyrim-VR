@@ -1,0 +1,118 @@
+NPC halo capture and controlled reproduction, 2026-10-24
+======================================================
+
+Finding
+-------
+The capture contains three distant NPCs beneath the stone arch, with independent
+motion on the center/right characters. No broad circular actor-motion assignment
+is apparent in their native vectors. The sampled animated interior vectors align
+the source images better than camera-only vectors. No demonstrated preprocessing
+error explains the halo in this sample.
+
+A separate analytic scene reproduces a soft background border with K/Balanced,
+exact per-surface motion/depth, and NO custom dilation or actor code. An independent
+direct NGX create/evaluate path produces byte-identical output to our production
+wrapper over all 96 eye evaluations. A stationary control with identical final
+color/depth is much sharper around the silhouette. Error also increases in nearby
+background pixels never covered by the moving figure, so this is not solely a
+trailing history remnant on newly exposed background.
+
+This is evidence of motion-boundary reconstruction behavior under the tested K
+contract. It does not identify a tunable internal kernel or prove every NPC edge
+in Skyrim has correct input. No production fix, mask, altered motion convention,
+model switch or reset policy was deployed. Existing K/Balanced control retained.
+
+Live capture
+------------
+NativeROI-20261024-161246-382026203: 32 stereo frames / 64 eye evaluations.
+2114x2114 -> 3644x3644, K/Balanced, LDR, standard depth, flags 66, no mask.
+Full jitter, auto mip bias, actor motion on, 5x5 dilation on, sky extension off.
+Zero reset/menu frames. Eye-0 interval min/median/max 12.319/16.162/17.916 ms.
+Camera origin changes only slightly; the user stood watching distant moving NPCs.
+Run archived in kit/runs/20261024-161407-527-708d0c.
+ROI inputs: left [900,400,800,1000], right [440,400,800,1000].
+Output region includes the characters around ROI-local (650..800,1000..1050).
+Capture has full coordinate metadata but cannot be replayed as a full-frame SDK
+input. Do not fill in missing frame data and claim exact captured-output replay.
+
+Input audit
+-----------
+analyze_npc_roi_inputs.py validates the capture, maps input/output using full-frame
+coordinates plus raster jitter, reconstructs camera flow from depth/matrices and
+origin translation, and reproduces supplied motion from raw motion minus jitter
+followed by the exact 5x5 selection. Maximum reproduction error in the sampled
+NPC region is 0.0001261 render pixels (float/half rounding level).
+
+Both eyes, frames 10/20/31: median raw-minus-camera residual over the broad scene
+ROI is 0.00015..0.00032 render pixels. Animated residuals reach about 0.28..0.32
+pixels and follow the moving silhouettes. This is not proof of every pixel's
+semantic validity; motion support is a diagnostic selection, not ground truth.
+
+Eight-frame backward source-image correspondence on eroded moving interiors:
+                     left eye                 right eye
+frame            native / camera          native / camera
+10                15.86 / 18.73             14.71 / 20.09
+20                15.06 / 20.92             15.53 / 22.06
+31                14.91 / 16.59             15.23 / 16.65
+Numbers are clipped RGB-mean photometric errors in code values, not quality scores.
+Only 78..86 selected interior samples per comparison. Four of six extra-offset
+searches prefer (0,0); the other two prefer small offsets (0,.25), (.5,-.25).
+Sampling, aliasing, occlusion and deformation limit this test; it does not prove
+perfect skinning data. It does argue against replacing all actor vectors with
+camera motion or diagnosing a large uniform scale/sign mistake from this burst.
+
+Controlled SDK test
+-------------------
+probe_npc_motion_footprint.py generates full-frame analytic data; it uses NO Skyrim
+capture. Three independently translating silhouettes about 34/68/102 output pixels
+tall cross a static textured background at .35/.70/1.05 output pixels per frame.
+372x209 -> 640x360, Balanced K, 48 frames, 24-phase Halton jitter, 16ms.
+The color/depth/motion sample uses the same jittered location. Visible foreground
+motion is exact negative translation divided by output width; background is zero.
+Reference integrates the analytic image over a 4x4 output-pixel sample grid.
+Duplicated eyes satisfy the replay harness; this is not a stereo/VR quality test.
+
+Native, custom-5x5, independent direct-native, and stationary-direct runs each
+complete 96 evaluations with zero D3D11 errors. Wrapper vs direct-native outputs
+are byte-identical for every frame/eye. NGX initialization is shared, but direct
+feature creation/evaluation bypasses our compositor, motion shader, feature-key
+logic, staging and Dispatch wrapper. The direct helper now accepts the recorded
+frame interval (its default remains unchanged for older tests).
+
+Motion vs stationary control: freeze geometry at moving frame 47, generate the
+same jitter sequence with zero motion, and accumulate 48 frames. Final color and
+depth files are byte-identical to moving frame 47; history/motion differ correctly.
+For the smallest figure, background never covered at a point sample in frames
+0..47 has the following mean absolute code-value error at final frame 47:
+Distance from silhouette      moving K       stationary K
+0..2 output pixels              15.56             3.39
+2..4                             6.33             0.77
+4..8                             1.81             0.75
+8..16                            1.01             0.75
+The innermost band includes antialiasing/coverage ambiguity; do not treat it as
+all pure background. The farther bands and stationary control support surrounding
+softness beyond just uncovered pixels. Similar behavior occurs at all three sizes.
+This supports a screen-space footprint becoming proportionally larger on distant
+characters; it does not establish an exact fixed radius inside the opaque model.
+
+Custom 5x5 increases errors especially in the 2..4 output-pixel band, but the
+native/direct case still has a border. Combined with the user's no-dilation NPC
+test and foliage regression, removing that pass is not an accepted overall fix.
+
+Reproduction
+------------
+python OpenCompositeSkyrimVR/tests/analyze_npc_roi_inputs.py <NPCcapture> <analysis>
+python OpenCompositeSkyrimVR/tests/probe_npc_motion_footprint.py prepare <synthetic>
+python OpenCompositeSkyrimVR/tests/probe_npc_motion_footprint.py prepare-static <synthetic>
+cmake --build build-temporal --config Release --target OCUTemporalGpuTest
+Use build-temporal/tests/Release/OCUTemporalGpuTest.exe with these arguments:
+  --native-replay <synthetic>/native-jobs.txt <synthetic>/k-native dlss 11 normal 0 0 640 360
+  --native-replay <synthetic>/dilate5-jobs.txt <synthetic>/k-dilate5 dlss 11 normal 0 0 640 360
+  --native-replay <synthetic>/native-jobs.txt <synthetic>/k-direct dlss 11 direct 0 0 640 360
+  --native-replay <synthetic>/static/jobs.txt <synthetic>/k-static dlss 11 direct 0 0 640 360
+python OpenCompositeSkyrimVR/tests/probe_npc_motion_footprint.py analyze <synthetic>
+
+Artifacts: build-temporal/npc-roi-analysis and deployment kit/npc-capture-analysis.
+The synthetic replay CSV's legacy capture_mae column compares against generated
+analytic reference, not a game capture. Provenance explicitly labels this data.
+No new game capture is needed just to repeat these controlled experiments.

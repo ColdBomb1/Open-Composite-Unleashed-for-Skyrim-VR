@@ -1,3 +1,4 @@
+#pragma once
 // Independent, fixed-contract SDK evaluation for the analytic K/Balanced scene.
 // NGX process/device initialization still comes from DlssUpscaler::Initialize.
 // No compositor, motion shader, feature-key logic, staging, or wrapper Dispatch.
@@ -24,12 +25,12 @@ public:
         Check(device->CreateTexture2D(&desc,nullptr,&output));
     }
     ID3D11Texture2D* Evaluate(ID3D11DeviceContext* ctx,ID3D11Texture2D* color,ID3D11Texture2D* depth,
-        ID3D11Texture2D* motion,unsigned w,unsigned h,float jx,float jy,bool reset){
+        ID3D11Texture2D* motion,unsigned w,unsigned h,float jx,float jy,bool reset,float deltaTimeMs=13.889f){
         NVSDK_NGX_D3D11_DLSS_Eval_Params eval{};
         eval.Feature.pInColor=color;eval.Feature.pInOutput=output.Get();eval.pInDepth=depth;eval.pInMotionVectors=motion;
         eval.InJitterOffsetX=jx;eval.InJitterOffsetY=jy;eval.InReset=reset;
         eval.InMVScaleX=float(w);eval.InMVScaleY=float(h);eval.InPreExposure=eval.InExposureScale=1.f;
-        eval.InFrameTimeDeltaInMsec=13.889f;eval.InRenderSubrectDimensions={w,h};
+        eval.InFrameTimeDeltaInMsec=deltaTimeMs;eval.InRenderSubrectDimensions={w,h};
         Require(NVSDK_NGX_SUCCEED(NGX_D3D11_EVALUATE_DLSS_EXT(ctx,handle,parameters,&eval)),"Direct NGX evaluate");
         return output.Get();
     }
