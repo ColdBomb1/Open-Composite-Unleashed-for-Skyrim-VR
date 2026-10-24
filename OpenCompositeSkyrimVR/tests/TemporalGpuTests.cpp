@@ -374,6 +374,7 @@ static void Replay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* jobs,c
 
 
 #include "NativeTemporalReplay.h"
+#include "TemporalDisocclusionTest.h"
 
 static void CheckDebugErrors(ID3D11Device* device) {
     ComPtr<ID3D11InfoQueue> info;
@@ -398,6 +399,9 @@ try {
     HRESULT hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,
         nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx);
     if(FAILED(hr))Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx));
+    if(argc==3 && std::string(argv[1])=="--disocclusion") {
+        DisocclusionProbe(device.Get(),ctx.Get(),argv[2]);CheckDebugErrors(device.Get());return 0;
+    }
     if((argc==7||argc==11) && std::string(argv[1])=="--native-replay") {
         Require(std::string(argv[4])=="fsr"||std::string(argv[4])=="dlss","Unknown replay provider");
         std::array<unsigned,4> crop{};

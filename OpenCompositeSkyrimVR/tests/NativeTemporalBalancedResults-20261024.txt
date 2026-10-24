@@ -1,0 +1,173 @@
+Balanced K wall capture: results, 24 October 2026
+================================================
+
+Conclusion
+----------
+The latest burst is valid and useful. Controlled replay changes demonstrate a
+history-dependent contribution at the exposed wall/background boundary. There
+is no demonstrated fix from replacing native vectors with camera vectors,
+delegating jitter cancellation to DLSS, changing the depth representation, or
+upgrading the DLSS runtime while retaining K. A simple analytic scene with
+known motion/depth/color also reproduces edge residue. This is evidence about
+K's history rejection in the tested conditions, not proof that every remaining
+game integration issue has been excluded or that all NPC/foliage cases share it.
+
+No production rendering code, installed DLL, game INI or AFW baseline changed.
+Do not replace correct motion or reset every frame to disguise the symptom.
+The current case has enough recorded data for further offline experiments;
+another capture is not required merely to repeat these checks.
+
+Capture and preservation
+------------------------
+SkyrimVR/TemporalCaptures/Native-20261024-015053-330312921
+22 stereo frames / 44 evaluations, K(11), Balanced preset 1,
+2114x2114 -> 3644x3644 per eye, no recorded history resets, AFW off.
+Flags 66, standard Z, unjittered SDK vectors, LDR RGBA8, exposure 1, no mask.
+The camera translates sideways while the gate remains visible. The preceding
+screenshot alone does not establish its crop/zoom relative to this full-eye
+capture; the earlier description of it as a closer viewpoint was an assumption.
+The current captured output itself is the comparison reference for replay.
+The capture's opaque initial DLSS history was not recorded.
+
+Latest game logs and INI archived by CheckCapture:
+OCU-Temporal-Test-20261024/runs/20261024-015151-647-bd4423
+Capture remains read-only. Derived motion buffers reside only in the local
+build-temporal/wall-capture-analysis/camera-gate experiment directory.
+
+What 'camera/actor motion cancellation' means here
+------------------------------------------------
+DLSS reprojects its history using the total camera-plus-object motion. The
+ordinary preprocessing shader does not subtract camera motion from that field.
+TemporalMotion.h uses:
+    motion = native - jitterDeltaUV;
+where jitterDeltaUV is previous raster jitter minus current raster jitter.
+The separate residual = motion - camera value is diagnostic; it is not the
+submitted motion. Finite native motion, including zero, is preserved except for
+that jitter removal. Camera motion is a fallback for nonfinite native motion,
+or the configured camera-only path. Actor motion is enabled in the tested INI.
+
+A correct background vector can point to a location where the foreground wall
+was drawn in the previous frame. Reprojection alone cannot supply a previously
+occluded background sample: history rejection must handle that visibility change.
+The current tests concern a static wall; they do not validate animated NPC vectors.
+
+Real-scene comparisons
+----------------------
+All variants use the production DLSS wrapper, captured dimensions and quality,
+the same per-eye input sequence, and independent histories starting fresh.
+K baseline, reset-every-frame, camera-vector gate, raw/jittered vectors, and a
+newer K runtime each complete 44 evaluations with zero D3D11 debug errors.
+
+Baseline replay mean RGB difference from recorded output over frames 10..21:
+0.676848 codes on the 0..255 scale. A selected wall crop at frame 17 differs by
+0.716905 codes. This is agreement with a captured warm history, not a quality
+score or a claim of identical initial SDK state.
+
+Camera-vector gate experiment:
+Independently reconstruct current-to-previous raster motion from captured depth,
+current/previous VP and origin translation; remove the recorded jitter delta;
+quantize to the same RG16 format. Replace only the gate region: left eye
+x=[.55,.85], right eye x=[.35,.67], both y=[.39,.67]. Frame zero retains original
+motion because prior jitter is unavailable. This removes object-motion accuracy
+as an explanation for the static wall within that region, but intentionally does
+not preserve actor/wind motion there and is not a proposed game modification.
+The late left-eye gate crop differs from normal K by 1.01140 RGB codes on average;
+it does not remove the observed history-related boundary difference.
+
+Raw-vector experiment:
+Submit untouched native vectors with DLSS's motion-jitter flag enabled. This is
+the SDK-supported alternative to preprocessing the jitter out. Late left-eye gate
+crop difference from normal K averages 0.123691 RGB codes. No demonstrated remedy
+for the reported edge trail. The two paths need not be bit-identical due to half
+precision and the SDK's internal filtering.
+
+Depth/color check:
+The inspected frame-17 native color and depth step register at the wall silhouette.
+The depth visualization uses the same input pixels and no inferred image warp.
+This is an inspected boundary, not a proof of every material's depth coverage.
+
+Visibility/history diagnostic:
+Project current depth into the previous camera. Compare expected previous view
+depth with sampled previous depth; classify occlusion when the old surface is
+over 4% closer. On selected high-contrast exposed pixels, the normal-versus-reset
+color difference correlates positively with old-versus-current color. The fitted
+projection coefficient ranges about 0.105..0.523 across the burst. It is NOT the
+SDK's history weight: spatial filtering, alpha coverage, exposure and sampling
+also affect these comparisons. Resetting every frame loses temporal detail and
+leaves visibly noisy/aliased foliage. It is a diagnostic, not a candidate fix.
+
+Analytic disocclusion reproducer
+-------------------------------
+TemporalDisocclusionTest.h renders two moving textured planes with known sample
+positions, motion and hardware depth. The foreground edge translates 6 output
+pixels per frame, background 3; all input buffers use the same jittered samples.
+742x418 -> 1280x720, Balanced K, 72 frames, 24-phase jitter, 13.889 ms/frame.
+Reference is 4x4 supersampling of the analytic scene per output pixel. Metrics
+use the red channel of a grayscale scene, on frames 16..71, excluding borders.
+
+Average absolute error in 8-bit code values:
+                        newly visible     adjacent wake    persistent background
+  correct history          13.2787            0.347425             0.130521
+  reset every frame         0.750871          0.410695             0.410985
+  reversed motion           4.27533           0.778040             3.10455
+  equivalent reverse-Z     13.2787            0.347425             0.130521
+
+Newly visible band is 1..2.5 output pixels beyond the moving edge; wake is 3..16;
+persistent region is 32..200. Reversed motion is deliberately incorrect and
+harms persistent detail even though it rejects more history at this particular
+edge. That illustrates why reducing a local trail is not enough to justify an
+incorrect vector convention. Reverse-Z converts depth to 1-Z AND sets the
+matching SDK flag; it is mathematically equivalent and does not improve this case.
+
+This reproduces residue without Skyrim, actors, a bridge, packed-eye crops or
+game postprocessing. It still uses our production SDK wrapper, so it does not
+prove the wrapper or SDK integration is flawless. All four variants report zero
+D3D11 debug errors. The probe asserts correct motion beats reversed motion on
+the persistent signal; it records edge quality rather than claiming perfection.
+
+Runtime comparison
+------------------
+Installed/test baseline DLL: NVIDIA 310.5.3.0
+SHA256 8707E53B26C68C606B98BF31C223485FF30D310A261B1A36D48B2EAABC1507EC
+Trial DLL from NVIDIA's official v310.9.16 tag: 310.9.16.0
+SHA256 D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E
+Authenticode signature valid, NVIDIA Corporation. Trial is isolated under
+build-temporal/vendor-310.9.16; it was never copied to the game or Vortex.
+The loaded module path was verified during its analytic run.
+Its saved full-frame outputs and gate crops match old-runtime K byte-for-byte.
+The analytic history/reset/reversed-motion measurements also match exactly.
+There is no observed K benefit here from deploying that DLL.
+Official release: https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16
+
+Current NVIDIA guidance says low-resolution motion normally needs no application
+dilation; DLSS performs its own. The guide's revision history also records the
+instruction that Bias Current Color should not be used with the newer guidance.
+Earlier all-white-mask replay gave no effect with K. Do not present that mask as
+a working per-pixel reset control for this runtime/model.
+https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf
+
+Reproduce and artifacts
+-----------------------
+python -B OpenCompositeSkyrimVR/tests/prepare_native_temporal_replay.py "<capture>" build-temporal/wall-capture-analysis/jobs.txt
+cmake --build build-temporal --config Release --target OCUTemporalGpuTest
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --native-replay build-temporal/wall-capture-analysis/jobs.txt build-temporal/wall-capture-analysis/k-normal dlss 11 normal 2200 1500 900 850
+Repeat with output prefixes k-reset / k-raw and final variant reset / raw.
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --disocclusion build-temporal/wall-capture-analysis/analytic-z
+
+Run serially with Skyrim closed. Place the chosen licensed vendor DLL beside the
+test EXE. No recorded input is resized for native replay. Model M was not tested
+or selected in this follow-up. No live FSR conclusion follows from these tests.
+
+Local artifacts: build-temporal/wall-capture-analysis. Saved comparisons include
+wall-history-detail.png, depth-color-registration.png and analytic-disocclusion.png.
+Scripts: build-temporal/prepare_wall_camera.py and analyze_wall_disocclusion.py;
+their source and required loader/camera helpers are copied into the deployed kit
+alongside this report and numeric/log evidence under balanced-wall-results.
+
+Remaining limitation
+--------------------
+A further production change needs a demonstrated improvement with correct motion,
+not just a screenshot that looks sharper or a local error reduced by discarding
+history. Selective external spatial replacement at exposed pixels would be a new
+reconstruction path with its own aliasing/stereo/performance risks, not a proven
+DLSS integration correction. No such unvalidated workaround was deployed.
