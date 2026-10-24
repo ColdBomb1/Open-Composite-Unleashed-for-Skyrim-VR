@@ -19,3 +19,11 @@ had mip bias enabled. Neither isolates jitter in this confirmed-clear setup.
 If this stays clear, retain full jitter and isolate mip bias next. If it blurs,
 restore the clear control; do not yet infer a universal optimal jitter value.
 This comparison does not validate FSR or eliminate remaining NPC/edge cases.
+
+Live outcome: user reports "looked clear". Archived run:
+OCU-Temporal-Test-20261024/runs/20261024-125851-106-e4788c.
+Startup 12:56:04 verifies jitter 1.0, mip bias off, modern motion, dilation on.
+Both eyes log applied=1 kernel=5x5 at 12:56:26.011/078. Late dispatch samples
+through 12:58:30.993 show reset=0 at 2114x2114 -> 3644x3644.
+Reduced jitter amplitude is therefore not required for this tested clear result.
+Preserve this as confirmed-clearer-modern-full-jitter-20261024 before next test.

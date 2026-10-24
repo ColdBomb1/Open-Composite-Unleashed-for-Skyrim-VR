@@ -1,0 +1,20 @@
+Isolate automatic mip bias with full jitter and dilation, 2026-10-24
+=================================================================
+ModernFullJitter was reported clear with runtime-confirmed full jitter and
+dilation. ModernMipBias changes ONLY mipBiasEnabled=false -> true from that
+confirmed-clear profile. K/Balanced, jitter 1.0, modern motion/history, actor
+motion and both jitter corrections stay fixed. Existing DLL; AFW/ASW off.
+No capture armed and no rebuild required for this configuration-only test.
+
+Expected INI SHA256:
+ModernFullJitter: 7A5157CE4F6D9ECC3916647DB894929147F24E7AB5690E2D6BA18035D9F585C1
+ModernMipBias: 7536981B96F63B9BEB57BAD92349993EE1D92E1A4BCF0049486A17FF2D7EE06A
+Validate the exact reversible difference and game/Vortex copies. Preserve
+confirmed-clearer-modern-full-jitter-20261024 and restore with
+Bush-Test-ModernFullJitter.cmd if needed.
+
+If blur returns, restore the clear control before accepting mip bias as a
+contributor in this configuration. If it remains clear, reconcile the earlier
+negative MotionDilation-only trial against exact runtime/configuration evidence
+before claiming all prior observations are explained. Do not silently discard
+that conflicting result. Neither outcome is full scene/NPC/FSR validation.

@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter')][string]$Mode,
+    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias')][string]$Mode,
     [string]$KitDirectory = '',
     [switch]$CheckOnly
 )
@@ -22,7 +22,7 @@ foreach ($folder in @($receipt.gameDirectory,$receipt.stagingDirectory)) {
 $bytes = [IO.File]::ReadAllBytes($reference)
 $text = [Text.Encoding]::UTF8.GetString($bytes)
 $change = 'Exact changed-build baseline'
-if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter')) {
+if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias')) {
     if (-not $receipt.PSObject.Properties['legacyInputDiagnostic']) {
         throw 'This deployment has no verified legacy-input diagnostic.'
     }
@@ -34,17 +34,17 @@ if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval',
         $text=[regex]::Replace($text,$pattern,($entry[0]+'='+$entry[1]))
     }
     $text=[regex]::Replace($text,'(?m)^dlssJitterScale=[^\r\n]*',('$0'+"`r`ndlssLegacyInputDiagnostic=true`r`nfsr3LocoInjection=false"))
-    if($Mode -in @('LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter')) {
+    if($Mode -in @('LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias')) {
         if(-not $receipt.PSObject.Properties['legacySdkJitterDiagnostic']) {
             throw 'This deployment has no verified SDK-jitter isolation diagnostic.'
         }
         $text=$text.Replace('dlssLegacyInputDiagnostic=true',"dlssLegacyInputDiagnostic=true`r`ndlssLegacySdkJitter=false")
     }
-    if($Mode -in @('LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter')) {
+    if($Mode -in @('LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias')) {
         if(-not $receipt.PSObject.Properties['legacyMotionJitterDiagnostic']) { throw 'This deployment has no motion-jitter isolation diagnostic.' }
         $text=$text.Replace('dlssLegacySdkJitter=false',"dlssLegacySdkJitter=false`r`ndlssLegacyRemoveMotionJitter=true")
     }
-    if($Mode -in @('ModernMotion','ModernNoDilation','ModernFullJitter')) {
+    if($Mode -in @('ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias')) {
         if(-not $receipt.PSObject.Properties['motionDilationDiagnostic']) { throw 'This deployment has no modern-path dilation support.' }
         # The legacy path always dilates; explicitly enable the same pass on the
         # modern path. Keep the now-proven sampling settings and both corrections.
@@ -53,8 +53,11 @@ if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval',
     if($Mode -eq 'ModernNoDilation') {
         $text=$text.Replace('dlssMotionDilation=true','dlssMotionDilation=false')
     }
-    if($Mode -eq 'ModernFullJitter') {
+    if($Mode -in @('ModernFullJitter','ModernMipBias')) {
         $text=$text.Replace('dlssJitterScale=0.40','dlssJitterScale=1.00')
+    }
+    if($Mode -eq 'ModernMipBias') {
+        $text=$text.Replace('mipBiasEnabled=false','mipBiasEnabled=true')
     }
     $bytes=[Text.UTF8Encoding]::new($false).GetBytes($text)
     $change='Former DLSS motion/jitter/menu-reset conventions; jitter 0.4 and mip bias off; native stereo only'
@@ -63,6 +66,7 @@ if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval',
     if($Mode -eq 'ModernMotion') { $change='Modern motion and history policy; retain jitter 0.4, mip bias off, both jitter corrections and 5x5 dilation' }
     if($Mode -eq 'ModernNoDilation') { $change='Same confirmed-clear ModernMotion profile; ONLY disable 5x5 motion dilation' }
     if($Mode -eq 'ModernFullJitter') { $change='Same confirmed-clear ModernMotion profile; ONLY increase jitter amplitude from 0.4 to 1.0' }
+    if($Mode -eq 'ModernMipBias') { $change='Same confirmed-clear ModernFullJitter profile; ONLY enable automatic mip bias' }
 } elseif ($Mode -eq 'MotionDilation') {
     if (-not $receipt.PSObject.Properties['motionDilationDiagnostic']) {
         throw 'This deployment has no verified motion-dilation diagnostic.'
@@ -110,7 +114,11 @@ Write-Output 'DLSS K/Balanced, same changed DLL, AFW/ASW off. Launch normally an
 if ($Mode -eq 'CameraOnly') {
     Write-Output 'CameraOnly ignores independent object motion, including NPCs and wind deformation. Use only to isolate this bush regression.'
 }
-if ($Mode -in @('ModernNoDilation','ModernFullJitter')) {
+if ($Mode -eq 'ModernMipBias') {
+    Write-Output 'Close the game and run Bush-Test-ModernFullJitter.cmd to restore the latest confirmed-clear profile.'
+} elseif ($Mode -eq 'ModernFullJitter') {
+    Write-Output 'Restored the confirmed-clear full-jitter profile. Compare during normal gameplay with menus closed.'
+} elseif ($Mode -eq 'ModernNoDilation') {
     Write-Output 'Close the game and run Bush-Test-ModernMotion.cmd to restore the last confirmed-clear profile.'
 } elseif ($Mode -eq 'ModernMotion') {
     Write-Output 'Restored the confirmed-clear modern profile. Compare during normal gameplay with menus closed.'
