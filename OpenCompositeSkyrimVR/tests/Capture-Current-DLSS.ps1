@@ -1,8 +1,10 @@
-param([string]$KitDirectory = $PSScriptRoot,[switch]$BranchRegion)
+param([string]$KitDirectory = $PSScriptRoot,[switch]$BranchRegion,[switch]$NpcRegion)
 $ErrorActionPreference = 'Stop'
 $receipt = Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
 $game = $receipt.gameDirectory
-if($BranchRegion -and -not $receipt.roiCaptureDiagnostic) { throw 'This runtime has no verified ROI capture support.' }
+if($BranchRegion -and $NpcRegion) { throw 'Choose one capture region.' }
+$regionCapture=$BranchRegion -or $NpcRegion
+if($regionCapture -and -not $receipt.roiCaptureDiagnostic) { throw 'This runtime has no verified ROI capture support.' }
 if ((Get-Process SkyrimVR -ErrorAction SilentlyContinue) -or
     (Get-Process 'OC Unleashed Configurator for Skyrim VR' -ErrorAction SilentlyContinue)) {
     throw 'Exit Skyrim VR and close the configurator before arming the capture.'
@@ -29,7 +31,7 @@ foreach ($key in @('fsrEnabled','afwEnabled','aswEnabled')) {
 if ($values['dlssEnabled'] -ne 'true' -or $values['dlssModel'] -ne 'K') {
     throw 'This diagnostic requires DLSS enabled with model K; settings were not changed.'
 }
-if($BranchRegion -and $values['dlssPreset'] -ne '1') { throw 'These tree regions were selected for the Balanced test; keep that preset.' }
+if($regionCapture -and $values['dlssPreset'] -ne '1') { throw 'These regions were selected for the Balanced test; keep that preset.' }
 if(Test-Path -LiteralPath (Join-Path $game 'TemporalCapture.request')) { throw 'A capture is already armed; do not overwrite it.' }
 # SaveRun only archives current settings/logs. Do not invoke a profile-switching
 # mode: those intentionally select Quality and would invalidate a Balanced test.
@@ -37,13 +39,21 @@ if(Test-Path -LiteralPath (Join-Path $game 'TemporalCapture.request')) { throw '
 if ($LASTEXITCODE -ne 0) { throw 'Could not archive the current run.' }
 if ((Get-FileHash -LiteralPath $ini).Hash -ne $before) { throw 'Settings changed while arming; try again after closing the configurator.' }
 $utf8 = [Text.UTF8Encoding]::new($false)
-$requestText=if($BranchRegion){'32 15 roi 500 250 650 950 100 250 650 950'}else{'32 15'}
+# NPC regions center on the recent headset's measured straight-ahead projection:
+# approximately (1296,881) left and (838,884) right in the 2114-square render grid.
+# Include surrounding background; do not center on the square texture midpoint.
+$requestText=if($BranchRegion){'32 15 roi 500 250 650 950 100 250 650 950'}elseif($NpcRegion){'32 15 roi 900 400 800 1000 440 400 800 1000'}else{'32 15'}
 [IO.File]::WriteAllText((Join-Path $game 'TemporalCapture.request'),$requestText,$utf8)
 [ordered]@{ armedAtUtc=[datetime]::UtcNow.ToString('o'); iniSha256=$before;
-    model=$values['dlssModel']; preset=$values['dlssPreset']; settingsPreserved=$true; regionCapture=[bool]$BranchRegion; request=$requestText } |
+    model=$values['dlssModel']; preset=$values['dlssPreset']; settingsPreserved=$true; regionCapture=[bool]$regionCapture;
+    regionKind=$(if($NpcRegion){'npc'}elseif($BranchRegion){'branch'}else{'full'}); request=$requestText } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $KitDirectory 'current-settings-capture.json') -Encoding UTF8
 Write-Host "Capture armed: DLSS K, preset $($values['dlssPreset']). Existing INI preserved exactly; AFW/ASW off."
-if($BranchRegion) {
+if($NpcRegion) {
+    Write-Host 'NPC-region capture: stand still facing a walking NPC against detailed terrain or a wall. Keep the NPC near the center of your headset view.'
+    Write-Host 'Prefer a medium/distant NPC with a visible halo. Keep menus/console closed and watch from 5 to 25 seconds into gameplay; let the NPC move.'
+    Write-Host 'Saves NativeROI-*; input/output crops preserve pixels and full-frame coordinates. This is not a full-frame SDK replay capture.'
+} elseif($BranchRegion) {
     Write-Host 'Tree-region capture: use the same snow tree and viewpoint. Keep it in view and strafe slowly from 5 to 25 seconds into gameplay.'
     Write-Host 'Saves NativeROI-* with explicit crop coordinates. This is not a full-frame SDK replay capture; timing overhead must still be measured.'
 } else { Write-Host 'Launch normally. Face the wall edge; from about 10 seconds into gameplay, strafe steadily with your head still for 10 seconds.' }

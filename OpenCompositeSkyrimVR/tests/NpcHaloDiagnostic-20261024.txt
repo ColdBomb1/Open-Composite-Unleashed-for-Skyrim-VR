@@ -60,3 +60,83 @@ If off materially reduces the band, repeat on to confirm. If the band persists,
 capture raw color/depth/native motion/supplied motion/output around an NPC before
 designing another motion heuristic. No global actorMV=false experiment: that
 would remove independent actor motion and confound the boundary comparison.
+
+
+Follow-up: dilation-off result and capture preparation
+----------------------------------------------------
+User reports foliage regression and a strong NPC blur bubble remains, most
+obvious on a distant character. Three screenshot crops retained with run
+runs/20261024-160134-482-fc7df1. Parsed log confirms dilation=false, actorMV=true,
+biasBase=0, biasEdgeBoost=0; active INI is the expected no-dilation hash.
+This rules out our 5x5 pass as a necessary cause of the observed halo, not all
+possible contribution from it. The displayed halo has not been measured in
+render/output coordinates; differently cropped screenshots cannot prove a fixed
+width. Do not keep disabling dilation when the reported result costs foliage
+quality without resolving the NPC issue.
+
+Restore exact ModernMipBias control (sky extension remains off). Prepare a
+32-stereo-frame central NPC ROI capture using the unchanged runtime. Inputs are
+800x1000 per eye, covering straight-ahead projection centers measured from the
+recent capture: approximately left (1296,881), right (838,884) at 2114x2114.
+Requests: left (900,400,800,1000), right (440,400,800,1000), 15 gameplay-second
+warmup. Runtime still validates crop bounds. Fixed crops assume the same headset
+projection/render resolution; reselect if those change. Recording overhead must
+be measured. There is no SDK replay from these cropped inputs.
+
+User should stand still facing a walking medium/distant NPC near the center of
+headset view, with detailed terrain/wall behind it. Keep menus/console closed
+and allow actor movement rather than rotating to follow a close actor. Inspect
+input color vs output, silhouette/depth alignment, native-minus-camera motion
+inside and outside the actor, supplied motion, and previous-frame correspondence.
+Do not infer a new actor mask or prescribe another radius from screenshots alone.
+
+
+Historical NPC implementation audit (user follow-up)
+---------------------------------------------------
+1eeb238 (2026-03-26, "feat: DLSS Resolve npc movement") added native-motion
+selection and experiments including world-space actor bounding-sphere motion
+replacement and an NPC reactive-mask boost. bb75334, "feat: DLSS Clean up",
+removed the sphere shader, dispatch code and NPC boost later the same day.
+Those removed experiments cannot run from the current source.
+
+de1863b (2026-05-15, "Experiment with actor motion vector refinement") on
+codex/experimental-skeletal-mv is NOT an ancestor of this worktree. This branch
+contains CS_SkeletalMV: it blends projected skeleton-node displacement into
+circular screen-space areas. Default skeletalMVRadiusPx is 18; nodeRadiusPx is
+radiusPx * (1 + 0.65 * distanceBoost), with distanceBoost clamped from
+(curW - 1800) / 4200. Thus default radius grows to 29.7 render pixels at distance.
+The shader lerps existing motion toward the selected node motion with radial
+weight. Default nonlinear depth tolerance 0.035 grows by up to 75% with distance.
+This is a specific implementation capable of contaminating background motion
+around a small distant NPC if enabled (skeletalMV defaults false). It fits the
+user's fixed-width concern, but is not present in the active source/ancestry.
+Both installed DLLs still hash to 1EC0FB74B71F808E36D2CEEAA651157B9BC0630D0DCCC9239E67E071BBA12B0F.
+Neither contains the distinctive CS_SkeletalMV/SkeletalMV: applied/ActorMV:
+Dispatched shader/log strings; current source and routing are the primary proof.
+
+The pre-rework AFW baseline dd80f73 instead used a camera/native selection
+heuristic: game magnitude >1e-10 and residual squared >max(1e-10,
+camera magnitude squared *0.0025). This did not identify actual NPC coverage.
+Our modern TemporalMotion.h now accepts every finite native vector and removes
+raster-jitter displacement. actorMV=true chooses this data for all pixels; it
+is not per-actor radius control. The legacy heuristic remains only on inactive
+legacy/other routed paths, not ordinary modern DLSS in the tested profile.
+
+Concrete current vulnerability to investigate: finite does not mean correct.
+Missing-but-finite, stale, wrongly aligned, or background-contaminated native
+motion is passed to DLSS without a semantic material/actor coverage check.
+That is an unverified data-quality assumption, not proof such bad pixels exist
+in this NPC. Zero motion cannot simply be rejected: it is valid for some tracked
+surfaces. A guessed NPC radius or threshold could reintroduce the old problem.
+
+Installed Data/Shaders/Lighting.hlsl computes SKINNED current/previous world
+positions from Bones/PreviousBones and their pivots; its pixel shader calls
+Common/MotionBlur.hlsli with those positions. The bridge exposes kMOTION_VECTOR.
+This is intended to provide actual animated per-pixel motion, unlike node
+splats. Source presence alone does not establish which variants rendered this
+NPC or that previous-bone constants were correct. Existing static-wall/tree
+validation cannot establish animated character correctness. Check motion at
+limbs, silhouette and surrounding background against consecutive captured frames.
+The on-disk SkyrimPrefs.ini has bUseTAA=0 and bDoDepthOfField=1; no effect setting
+was changed. Input-vs-output capture can localize upstream blur without guessing
+that depth of field is the cause or blaming DLSS in advance.
