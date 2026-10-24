@@ -373,6 +373,7 @@ static void Replay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* jobs,c
 }
 
 
+#include "TemporalColorExperiment.h"
 #include "NativeTemporalReplay.h"
 #include "TemporalDisocclusionTest.h"
 
@@ -399,8 +400,16 @@ try {
     HRESULT hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,
         nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx);
     if(FAILED(hr))Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx));
-    if(argc==3 && std::string(argv[1])=="--disocclusion") {
-        DisocclusionProbe(device.Get(),ctx.Get(),argv[2]);CheckDebugErrors(device.Get());return 0;
+    if((argc==3||argc==4) && std::string(argv[1])=="--disocclusion") {
+        const std::string mode=argc==4?argv[3]:"ldr";
+        const std::vector<std::string> modes{"ldr","linearhdr","ldr-bright","linearhdr-bright","highmv",
+            "mirror","stationary","detail","thin","thin-static","direct","fsr","fsr-bright","fsr-thin"};
+        Require(std::find(modes.begin(),modes.end(),mode)!=modes.end(),"Unknown disocclusion mode");
+        const int scene=mode=="mirror"?1:mode=="stationary"?2:mode=="detail"?3:
+            (mode=="thin"||mode=="fsr-thin")?4:mode=="thin-static"?5:0;
+        DisocclusionProbe(device.Get(),ctx.Get(),argv[2],mode.find("linearhdr")==0,
+            mode.find("bright")!=std::string::npos,mode=="highmv",scene,mode=="direct",mode.find("fsr")==0);
+        CheckDebugErrors(device.Get());return 0;
     }
     if((argc==7||argc==11) && std::string(argv[1])=="--native-replay") {
         Require(std::string(argv[4])=="fsr"||std::string(argv[4])=="dlss","Unknown replay provider");

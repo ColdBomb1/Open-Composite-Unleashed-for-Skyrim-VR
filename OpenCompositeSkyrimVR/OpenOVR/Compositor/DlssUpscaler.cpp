@@ -378,9 +378,14 @@ bool DlssUpscaler::EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
 		modeOverride = -1;
 	D3D11_TEXTURE2D_DESC sourceDesc{}; params.color->GetDesc(&sourceDesc);
 	const auto outputFormat = temporal_input::StorageFormat(sourceDesc.Format);
+	uint32_t flags=dlss_contract::FeatureFlags(params.depthInverted, params.motionVectorsJittered, params.highDynamicRange);
+#ifdef OCU_DLSS_SELF_TEST
+    // Isolated experiment. No production setting or behavior change.
+    if(oovr_global_configuration.outputResolutionMotion)flags&=~dlss_contract::kMVLowRes;
+#endif
 	const dlss_contract::FeatureKey key { renderW, renderH, outputW, outputH,
 	    presetIdx, renderPreset, modeOverride,
-	    dlss_contract::FeatureFlags(params.depthInverted, params.motionVectorsJittered, params.highDynamicRange), static_cast<uint32_t>(outputFormat) };
+	    flags, static_cast<uint32_t>(outputFormat) };
 	if (m_handle[eyeIdx] && m_featureKey[eyeIdx] == key)
 		return true;
 	DestroyFeature(eyeIdx);

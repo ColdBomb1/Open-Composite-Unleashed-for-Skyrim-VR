@@ -1,0 +1,172 @@
+DLSS K / FSR visibility-change investigation, continued 2026-10-24
+================================================================
+
+Result
+------
+The analytic K wall residue is reproduced byte-for-byte through a minimal direct
+NVIDIA SDK evaluation. It does not require our motion preprocessing, compositor,
+staging copies, feature-key selection, or Dispatch implementation. Direct and
+wrapper output match on every byte of all 72 frames, including initialization.
+The direct path still shares process/device initialization and the analytic input
+generator. This is evidence about the reproduced wall case, not proof that every
+Skyrim input, material or actor has correct motion/coverage.
+
+No additional production correction was deployed. Three candidate changes were
+rejected: linear-FP16 processing changes which contrast direction suffers, output-
+resolution motion worsens the wall test, and a conservative spatial color clamp
+helps broad walls but damages thin geometry. Model K remains the user's choice.
+
+Environment and method
+----------------------
+RTX 4090, driver 617.42. NVIDIA DLL 310.5.3.0. FidelityFX provider DLL 4.1.0.0,
+bundled API 4.0.3; the provider-internal FSR algorithm is not identified here.
+742x418 input -> 1280x720 output, Balanced hint, 24-phase Halton jitter, 72 frames,
+13.889 ms/frame. Metrics average frames 16..71, excluding the image border.
+Four-by-four spatial samples per output pixel define the analytic reference.
+All color comparisons below are absolute errors in 0..255 red-channel codes for
+a grayscale scene. They are not perceptual scores, game framerates, or headset
+acceptance. Normal history, per-frame reset, wrong-sign motion and equivalent
+reverse-Z remain independent controls.
+
+Direct SDK isolation
+--------------------
+DirectDlssProbe.h allocates its own parameter object, feature handle and UAV output.
+It sets the Balanced K hint, MVLowRes and AutoExposure flags, then supplies color,
+standard depth, unjittered current-to-previous UV motion, actual pixel motion
+scales, jitter, unit pre-exposure, render subrect and frame time directly to NGX.
+It does not set our optional DLSSMode override. Only the first frame resets.
+There were zero differing output bytes versus the wrapper's normal-history path.
+Newly exposed wall error is 13.2787 in both paths. Persistent error is 0.130521.
+
+This strengthens the earlier finding that camera/actor motion subtraction is not
+needed to reproduce this edge residue. Production removes raster jitter from the
+native TOTAL motion; it does not subtract camera movement from the submitted
+motion. The camera-subtracted residual is diagnostic only. A background pixel's
+correct vector can point into a previously covering wall; visibility rejection is
+a separate problem from correctly transporting the surface's motion.
+
+Supported input experiments
+---------------------------
+                               newly exposed wall error
+                               dark foreground    bright foreground
+  K, original LDR                    13.2787             3.60028
+  K, linear FP16 + HDR flag            7.86569            6.26905
+
+The HDR experiment decodes the SAME quantized sRGB input, dispatches linear FP16,
+and encodes the output back to sRGB. It cannot recover pre-tonemap scene color.
+The inverted contrast result rejects this as a general remedy. A 44-evaluation
+stereo replay of the captured gate was also completed, without a clear complete
+remedy. Capture-to-replay error is agreement with a recorded output, not truth.
+
+An oracle output-resolution motion field with nearest-depth 3x3 dilation and the
+matching SDK flag produced wall error 17.3577, worse than 13.2787. It uses exact
+geometry unavailable in the capture; it is not an implemented real-scene MV
+reconstruction. The flag override exists only under OCU_DLSS_SELF_TEST.
+
+Localized color rectification: useful result, rejected general solution
+---------------------------------------------------------------------
+CPU prototype conditions: all four current bilinear-footprint depth samples are
+within 2%; motion is coherent; all four reprojected previous depth samples are
+at least 4% closer. At selected output pixels only, clamp RGB to the min/max of
+four current color samples plus/minus one code. These are heuristic thresholds,
+not proof of geometric coverage. The planar analytic scene has no radial motion;
+real geometry requires transformed expected depth. This changes displayed output,
+not DLSS's internal history.
+
+                         K before    K after     adjacent/persistent changes
+  dark foreground         13.2787     4.43587             none
+  bright foreground        3.60028    1.81762             none
+  mirrored movement       11.8870     4.04176             none
+  high-frequency texture  22.4712    17.0153              none
+  stationary wall          0.274027   0.274027            none
+
+The stationary wall selected and changed zero pixels over all 72 frames. These
+promising results do not survive the thin-geometry counterexample: 1.25-output-
+pixel-wide foreground strips spaced 3.1 pixels apart, with the same two depth
+layers and correctly matched color/depth/motion. Low-resolution samples can miss
+strips even when their four depths agree. The prototype then clips valid temporal
+reconstruction toward the incorrectly inferred background.
+
+On 7,009 changed pixels in frames 16..71, K reference error rose from 25.0512 to
+65.9073; 5,609 of those changes worsened the result. The correction is sparse, so
+these are changed-pixel statistics, NOT whole-image error. The adjacent spatial
+band also worsened, from 15.246 to 15.8734. A separate 32x32 spatial-reference
+check of saved frame 40 confirmed the failure: 23.8165 -> 60.3945 on 109 changed
+pixels. It is not an artifact of the initial 4x4 reference. Stationary strips
+selected zero pixels; movement exposes the weakness.
+
+Native gate replay used current/previous raster VP matrices and world-origin
+translation, conservative expected previous depth, the same footprint tests and
+agreement between native and camera motion within 0.25 render pixels at all four
+samples. Across 42 eye views (frames 1..21), 90,508 pixels passed the heuristic
+and 11,180 changed in 900x850 gate crops. This affects only 0.035% of the evaluated
+crop pixels. It does not visibly resolve the whole trail. Reset output was only
+a diagnostic comparison, never treated as a reference image. The word "certified"
+in the original exploratory JSON means passing these tests, not true coverage;
+the thin-strip experiment explicitly disproves such a guarantee.
+
+FSR comparison
+--------------
+Same generated inputs and dimensions, through the production FSR wrapper and
+its default accumulation settings, with actual near/far, FOV and view units.
+These results do not recommend a headset switch or establish overall superiority.
+
+                               exposed band    adjacent band    persistent band
+  dark wall, K                    13.2787          0.347425          0.130521
+  dark wall, FSR                   5.28916         0.966729          1.27561
+  bright wall, K                   3.60028         0.360422          0.106709
+  bright wall, FSR                 5.31678         0.810058          0.547832
+  moving thin geometry, K         19.6922         15.246             9.85788
+  moving thin geometry, FSR       17.4347         18.629            13.0353
+
+For thin/static scenes the band names retain the wall-test coordinates; not every
+pixel in those bands is newly exposed. With FSR, the rejected clamp increased
+changed-pixel error from 26.0331 to 66.7287 (6,885 changes; 5,788 worsened). The
+same lack of true coverage information affects both reconstruction paths.
+
+Validation and preserved state
+------------------------------
+Built OCUTemporalGpuTest with MSVC. Every completed SDK experiment reported zero
+D3D11 debug errors; FSR debug-error checks also passed. Existing motion, FSR
+wrapper, both-provider accumulation and DLSS contract tests passed afterward.
+No runtime feature, config default, capture mode or deployed binary was changed.
+Installed openvr_api.dll SHA256:
+05DFD3D060C590024EF090D87924A0E2CA263F1D20B057F3A7F26CC89D23E7C9
+Installed INI SHA256:
+4B02FAD743154BF06DEDD2FF3CFDFC39E6FCA9D3CFF903FB70B215F13B6DF6B8
+Vendor DLLs, SKSE companion and all 169 archived AFW V333 assets matched recorded
+hashes. The AFW checkout remains at dd80f738e04d90c07e14062495483a1e1cb42c2f with
+no tracked diff. Existing K/Balanced settings remain in place.
+
+Reproduction
+------------
+From the worktree root, with Skyrim closed:
+cmake --build build-temporal --config Release --target OCUTemporalGpuTest --parallel 4
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --disocclusion <existing-output-folder>/direct direct
+
+Other final mode arguments: ldr, ldr-bright, linearhdr, linearhdr-bright, highmv,
+mirror, stationary, detail, thin, thin-static, fsr, fsr-bright, fsr-thin.
+Each writes CSV, frame-40 truth, and frame-40 outputs. Variant 0 is normal history,
+1 is reset, 2 is deliberately wrong motion, 3 is reverse-Z, 4 is the CPU clamp,
+and 5 is direct SDK evaluation (direct mode only). Keep a separate prefix per run.
+
+For native linear-FP16 replay, use the existing prepared native jobs and variant
+linearhdr with provider dlss and model 11; normal captures are not modified.
+See NativeTemporalBalancedResults-20261024.txt for preparation and crop arguments.
+
+Local numeric logs, exploratory scripts, comparison images and a copy of this
+report are preserved in the test kit's disocclusion-followup folder. The synthetic
+test sources require no game capture to reproduce the primary findings. The
+vendor runtime must be provided locally; no vendor report was sent or published.
+
+Remaining work
+--------------
+The remaining wall behavior has a minimal K reproduction suitable for SDK-level
+investigation. Correct vectors alone do not guarantee rejection of old occluders.
+The current evidence does not justify subtracting actor/camera motion, resetting
+all history, switching away from K, or adding a blind post-DLSS spatial clamp.
+Moving-NPC and wind-animated foliage coverage still require material-specific
+evidence; this capture/test set does not certify those inputs. A renderer-derived
+coverage/visibility signal would be needed to safely distinguish some cases the
+rejected clamp cannot separate. No new user capture is required to reproduce the
+isolated wall issue, and no complete in-game fix is claimed.

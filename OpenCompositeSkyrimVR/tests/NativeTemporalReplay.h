@@ -3,7 +3,8 @@
 static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* jobs,
     const char* output,bool fsr,int model,const std::string& variant,std::array<unsigned,4> crop={})
 {
-    Require(variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw","Unknown replay variant");
+    Require(variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw"||variant=="linearhdr","Unknown replay variant");
+    const bool hdr=variant=="linearhdr";Require(!hdr||!fsr,"Linear HDR experiment is DLSS-only");
     oovr_global_configuration.quality=0;oovr_global_configuration.model=model;
     Fsr3Upscaler amd;DlssUpscaler nv;
     if(fsr)Require(amd.Initialize(dev),"Native replay FSR init");
@@ -34,6 +35,7 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
         Require(w&&h&&ow&&oh&&ow<=16384&&oh<=16384,"Invalid replay dimensions");
         Require(crop[0]<=ow&&crop[1]<=oh&&crop[2]<=ow-crop[0]&&crop[3]<=oh-crop[1],"Crop outside output");
         auto color=ReadAFW(dev,colorFile),depth=ReadAFW(dev,depthFile),motion=ReadAFW(dev,variant=="raw"?rawFile:motionFile);
+        if(hdr)color=ProbeLinearTexture(dev,ctx,color.Get());
         ComPtr<ID3D11Texture2D> mask;
         if(variant=="bias") {std::vector<uint8_t> ones(size_t(w)*h,255);mask=Texture(dev,w,h,DXGI_FORMAT_R8_UNORM,ones.data(),w);}
         ID3D11Texture2D* result=nullptr;bool actualReset=false;uint32_t flags=0;
@@ -48,6 +50,7 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
             actualReset=amd.LastDispatchReset(eye);flags=amd.LastFeatureFlags(eye);
         } else {
             DlssUpscaler::DispatchParams p{};p.color=color.Get();p.depth=depth.Get();p.motionVectors=motion.Get();p.biasMask=mask.Get();
+            p.highDynamicRange=hdr;
             p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.cameraNear=nearZ;p.cameraFar=farZ;
             p.deltaTimeMs=dt;p.jitterX=jx;p.jitterY=jy;p.mvScaleX=mx;p.mvScaleY=my;
             p.motionVectorsJittered=variant=="raw"||jittered;p.reset=reset||variant=="reset";
@@ -55,7 +58,7 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
             actualReset=nv.LastDispatchReset(eye);flags=nv.LastFeatureFlags(eye);
         }
         ctx->End(end.Get());ctx->End(disjoint.Get());
-        auto pixels=Readback(dev,ctx,result);
+        auto pixels=hdr?ProbeReadbackSRGB(dev,ctx,result):Readback(dev,ctx,result);
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT timing{};UINT64 t0=0,t1=0;
         Require(ctx->GetData(disjoint.Get(),&timing,sizeof(timing),0)==S_OK&&!timing.Disjoint,"Disjoint replay timestamps");
         Require(ctx->GetData(start.Get(),&t0,sizeof(t0),0)==S_OK&&ctx->GetData(end.Get(),&t1,sizeof(t1),0)==S_OK,"Timestamp read");

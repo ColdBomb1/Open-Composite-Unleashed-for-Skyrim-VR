@@ -20,6 +20,7 @@ struct DlssTestConfig {
     float Fsr3MinDisocclusionAccumulation() const { return -.333f; }
     float Fsr3VelocityFactor() const { return 1; }
     int quality = 1, model = 11, mode = 3;
+    bool outputResolutionMotion = false; // Test-only SDK contract experiment.
     int DlssPreset() const { return quality; }
     int DlssRenderPreset() const { return model; }
     int DlssModeOverride() const { return mode; }
