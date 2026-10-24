@@ -1,0 +1,84 @@
+{
+  "date": "2026-10-24",
+  "base_commit": "dd80f738e04d90c07e14062495483a1e1cb42c2f",
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "driver": "617.42",
+  "runtimes": [
+    {
+      "Name": "nvngx_dlss.dll",
+      "FileVersion": "310,5,3,0",
+      "SHA256": "8707E53B26C68C606B98BF31C223485FF30D310A261B1A36D48B2EAABC1507EC"
+    },
+    {
+      "Name": "amd_fidelityfx_upscaler_dx12.dll",
+      "FileVersion": "4.1.0.0",
+      "SHA256": "EC7ED3CA674E288240E6F04B986342AECE47454C41D9B0959449E82E22BD7F6D"
+    }
+  ],
+  "native_build": "passed",
+  "configurator_build": "passed; 7 existing warnings",
+  "dlss_contract_tests": "passed",
+  "dlss_wrapper_gpu_evaluations": 29,
+  "fsr_wrapper_gpu_evaluations": 19,
+  "motion_shader_max_uv_error": 5.21541e-08,
+  "dx11_debug_errors": 0,
+  "dx12_debug_errors": 0,
+  "analytic_accumulation": {
+    "frames": 48,
+    "scored_frames": "32-47",
+    "render_size": [
+      320,
+      180
+    ],
+    "output_size": [
+      640,
+      360
+    ],
+    "signal": "known band-limited high-frequency signal; not Skyrim perceptual quality",
+    "results": {
+      "FSR": {
+        "correct_raster_jitter_mse": 553.644,
+        "reversed_jitter_mse": 1743.5,
+        "reset_each_frame_mse": 1154.9,
+        "jittered_motion_sdk_cancellation_mse": 558.984,
+        "reduction_vs_reversed_percent": 68.24525379982794
+      },
+      "DLSS": {
+        "correct_raster_jitter_mse": 192.904,
+        "reversed_jitter_mse": 2377.86,
+        "reset_each_frame_mse": 1375.23,
+        "jittered_motion_sdk_cancellation_mse": 192.938,
+        "reduction_vs_reversed_percent": 91.88749547912829
+      }
+    }
+  },
+  "scene_replay": {
+    "capture": "Temporal-20260906-185916",
+    "frames": "000-003 only; later payloads absent",
+    "size": [
+      2578,
+      2578
+    ],
+    "mode": "native AA",
+    "jitter": false,
+    "opaque_initial_history": false,
+    "motion": "already processed by capture build",
+    "results": {
+      "fsr": {
+        "eye_evaluations_per_history_mode": 8,
+        "first_frame_max_difference": 0,
+        "maximum_history_vs_reset_mean_code_difference": 1.83382
+      },
+      "dlss": {
+        "eye_evaluations_per_history_mode": 8,
+        "first_frame_max_difference": 0,
+        "maximum_history_vs_reset_mean_code_difference": 1.92504
+      }
+    }
+  },
+  "live_game_tested": false,
+  "deployed": false,
+  "limitations": [
+    "See ../../TemporalUpscalingValidation.txt; native material coverage and pre-temporal UI separation remain architectural limits."
+  ]
+}

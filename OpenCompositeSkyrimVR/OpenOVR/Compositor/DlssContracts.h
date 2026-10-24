@@ -5,14 +5,15 @@
 // GPU-independent parts of the NGX contract, shared by runtime and unit tests.
 // Bit values are checked against the installed NGX SDK in DlssUpscaler.cpp.
 namespace dlss_contract {
+constexpr uint32_t kHDR = 1u;
 constexpr uint32_t kMVLowRes = 1u << 1;
 constexpr uint32_t kMVJittered = 1u << 2;
 constexpr uint32_t kDepthInverted = 1u << 3;
 constexpr uint32_t kAutoExposure = 1u << 6;
 
-constexpr uint32_t FeatureFlags(bool invertedDepth, bool jitteredMotion)
+constexpr uint32_t FeatureFlags(bool invertedDepth, bool jitteredMotion, bool hdr = false)
 {
-    return kMVLowRes | kAutoExposure
+    return kMVLowRes | kAutoExposure | (hdr ? kHDR : 0u)
         | (invertedDepth ? kDepthInverted : 0u)
         | (jitteredMotion ? kMVJittered : 0u);
 }
@@ -21,13 +22,14 @@ struct FeatureKey {
     uint32_t renderW = 0, renderH = 0, outputW = 0, outputH = 0;
     int quality = 0, model = 0, mode = -1;
     uint32_t flags = 0;
+    uint32_t colorFormat = 0;
 
     constexpr bool operator==(const FeatureKey& b) const
     {
         return renderW == b.renderW && renderH == b.renderH
             && outputW == b.outputW && outputH == b.outputH
             && quality == b.quality && model == b.model
-            && mode == b.mode && flags == b.flags;
+            && mode == b.mode && flags == b.flags && colorFormat == b.colorFormat;
     }
 };
 

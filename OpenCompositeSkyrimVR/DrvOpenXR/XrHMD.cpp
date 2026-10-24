@@ -4,6 +4,7 @@
 
 #include "XrHMD.h"
 #include "AFWSourceCanvas.h"
+#include "../OpenOVR/Compositor/TemporalProjection.h"
 
 #include "../OpenOVR/Misc/Config.h"
 #include "../OpenOVR/Misc/xrmoreutils.h"
@@ -120,7 +121,7 @@ void XrHMD::GetRecommendedRenderTargetSize(uint32_t* width, uint32_t* height)
 	needsDownscale = needsDownscale || oovr_global_configuration.DlssEnabled();
 #endif
 	if (needsDownscale && oovr_global_configuration.FsrRenderScale() < 0.99f) {
-		scale *= std::max(0.5f, oovr_global_configuration.FsrRenderScale());
+		scale *= std::max(0.33f, oovr_global_configuration.FsrRenderScale());
 	}
 
 	*width = (uint32_t)((float)xr_main_view(XruEyeLeft).recommendedImageRectWidth * scale);
@@ -320,6 +321,7 @@ void XrHMD::GetProjectionRaw(vr::EVREye eEye, float* pfLeft, float* pfRight, flo
 	// builds its own projection. Shifting both left/right (or top/bottom) by the
 	// same amount changes the projection center without altering FOV extent:
 	//   ndcJitter = 2 * shift / (pfRight - pfLeft) = 2 * jitterPixels / renderWidth
+	temporal_projection::Jitter rasterJitter{};
 	if (g_fsr3JitterEnabled) {
 		uint32_t renderW = 0, renderH = 0;
 		GetRecommendedRenderTargetSize(&renderW, &renderH);
@@ -328,6 +330,7 @@ void XrHMD::GetProjectionRaw(vr::EVREye eEye, float* pfLeft, float* pfRight, flo
 			float vSpan = *pfBottom - *pfTop;
 			float shiftX = g_fsr3JitterX * hSpan / static_cast<float>(renderW);
 			float shiftY = g_fsr3JitterY * vSpan / static_cast<float>(renderH);
+			rasterJitter = {-shiftX / hSpan, shiftY / vSpan};
 			*pfLeft  += shiftX;
 			*pfRight += shiftX;
 			*pfTop    += shiftY;
@@ -340,6 +343,7 @@ void XrHMD::GetProjectionRaw(vr::EVREye eEye, float* pfLeft, float* pfRight, flo
 			}}
 		}
 	}
+	temporal_projection::Record(static_cast<unsigned>(eEye), rasterJitter);
 #endif
 }
 

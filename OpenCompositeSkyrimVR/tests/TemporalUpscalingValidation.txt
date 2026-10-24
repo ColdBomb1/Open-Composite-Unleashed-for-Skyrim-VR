@@ -1,0 +1,119 @@
+Temporal upscaling correctness revision — 2026-10-24
+
+Base: dd80f738e04d90c07e14062495483a1e1cb42c2f (accepted V333 AFW performance baseline)
+Branch: codex/temporal-upscaling-correctness
+Scope: isolated checkout; no game deployment, no changes to the AFW task's checkout.
+See baselines/temporal-20261024/validation.json for measured results and runtime hashes.
+
+Changes
+-------
+* Record raster displacement when GetProjectionRaw actually returns the projection.
+  Convert that UV displacement to the submitted eye's real pixel dimensions.
+  Both vendor SDKs consume raster displacement, not its negative. The analytic
+  accumulation test verifies the sign with the real DLLs.
+* Build camera motion from actual current/previous renderer VP matrices and
+  per-eye PosAdjust origins. Reconstruct at the raster sample, then remove
+  previous-minus-current jitter displacement once. No actor-position approximation.
+* Treat finite engine motion as total current-to-previous per-eye UV displacement.
+  Preserve zero motion and small animation residuals. Do not add camera motion
+  to engine total motion. Invalid/nonfinite native motion falls back to camera flow.
+* Feed undilated motion at the same pixel as depth. The SDK owns its dilation.
+  Legacy AFW/ASW shader paths retain their own processing.
+* Use standard-Z for Skyrim FSR, and extract near/far and vertical focal length
+  from the actual renderer projection. Cache the same planes for temporal warp
+  inputs. FSR's scalar FOV interface still cannot encode an entire asymmetric
+  VR projection; focal-length-equivalent FOV is the closest supported input.
+* FSR validates required inputs, formats, dimensions, regions, samples, planes,
+  scales and timing before any copy. D32 is copied whole to R32 before cropping.
+  sRGB bits stage through UAV-compatible UNORM. Floating-point output is preserved.
+* FSR normal and synthetic histories are separate per eye. Failed/skipped inputs
+  invalidate the affected history. Context flags are keyed, partial allocations
+  cannot be reused, and configuration failures are not reported as success.
+* Check cross-API signals, waits, allocator/list reset and close, and fence events.
+  Flush the DX11 signal before DX12 depends on it. A timeout never authorizes
+  reuse or release of in-flight resources. Failed recording recreates the context.
+* Remove FSR's unused second normal output; allocate synthetic outputs lazily.
+  The actual pipeline returns current-frame output ordered on the DX11 context.
+* Keep reactive and transparency/composition signals distinct. Constrain optional
+  DLSS bias-mask neighborhood reads to the current eye. Upload failures do not
+  expose stale masks or motion.
+* Validate DLSS formats/scales, preserve FP16 output, key HDR/format changes, and
+  use DLAA when input and output dimensions match. Clamp legacy sharpness.
+* Support the configured 0.33 scale consistently, select one temporal provider,
+  use actual output size for jitter phase count, reset on menu transitions rather
+  than every inventory frame, and measure synthetic FSR cadence.
+* Default to full jitter coverage, standard FSR accumulation parameters, zero
+  heuristic masks on opaque content, and AMD's log2(scale)-1 mip bias.
+  Configurator defaults match; motion jitter correction is automatic.
+  Explicit existing INI tuning values are retained.
+
+Validation
+----------
+Hardware: RTX 4090, driver 617.42. Windows, MSVC 19.44.
+DLSS runtime file version 310.5.3.0, model K for accumulation tests.
+FidelityFX provider DLL file version 4.1.0.0; bundled API version 4.0.3.
+No claim is made about which provider-internal FSR algorithm ran on this GPU.
+
+Built the native OCOVR target and the net9.0-windows configurator.
+Passed existing DLSS contract tests and 29 real-NGX wrapper evaluations.
+Passed FSR wrapper tests (19 evaluations), analytic camera/NPC motion tests,
+and 48-frame real-SDK accumulation tests for both vendors.
+DX11 and DX12 debug layers reported no errors in the temporal GPU tests.
+
+The analytic test uses a known band-limited high-resolution signal sampled at
+jittered lower-resolution locations. It compares the correct convention,
+reversed jitter, reset-every-frame, and jitter-containing motion with SDK
+cancellation. It is a regression oracle, not an estimate of Skyrim visual quality.
+
+Recorded-scene replay:
+Temporal-20260905-083624 now contains metadata only.
+Temporal-20260906-185916 retains texture payloads for frames 000–003 only.
+Replayed that intact four-frame prefix: eight eye evaluations in each history
+mode for each vendor, at 2578x2578 native AA. The capture had jitter disabled.
+Fresh histories match explicit resets exactly; later frames show accumulation.
+This verifies real-scene history use, not the visual superiority of accumulated
+pixels or the new motion shader on a live renderer. Captured motion had already
+been processed by the capture build. Missing frames are never fabricated.
+
+Reproduce from the repository root on Windows
+---------------------------------------------
+cmake -S OpenCompositeSkyrimVR -B build-temporal -G "Visual Studio 17 2022" -A x64
+cmake --build build-temporal --config Release --target OCOVR OCUDlssContractTest OCUDlssGpuTest OCUTemporalGpuTest
+dotnet build "OpenCompositeSkyrimVR/OC Unleashed Configurator/OpenCompositeConfigurator.csproj" -c Release
+
+Place the licensed nvngx_dlss.dll and amd_fidelityfx_upscaler_dx12.dll beside the
+test executables in build-temporal/tests/Release. Then run:
+build-temporal/tests/Release/OCUDlssContractTest.exe
+build-temporal/tests/Release/OCUDlssGpuTest.exe
+build-temporal/tests/Release/OCUTemporalGpuTest.exe
+
+python OpenCompositeSkyrimVR/tests/prepare_temporal_replay.py "<capture directory>" build-temporal/replay --prefix-frames 4
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --replay build-temporal/replay/jobs.txt build-temporal/replay/fsr fsr
+build-temporal/tests/Release/OCUTemporalGpuTest.exe --replay build-temporal/replay/jobs.txt build-temporal/replay/dlss dlss
+
+The full native build uses the baseline's local Vulkan/NVAPI libraries and
+precompile_afw.py / precompile_finished_eye.py build scripts. Those ignored
+dependencies were copied from the existing checkout, not changed by this work.
+The focused SDK tests do not depend on the AFW build scripts.
+
+Remaining verification and architectural limits
+-----------------------------------------------
+* A fresh in-headset check is still required for walking, smooth turns, tracked
+  NPCs, foliage, hands, menus, loading and AFW+upscaling. No live game performance
+  or visual acceptance is claimed by these offline tests.
+* The native MV bridge has no per-material coverage mask. A finite zero vector
+  can mean a stationary/tracked pixel or an unwritten pixel. The implementation
+  preserves valid motion; it cannot infer missing material coverage from magnitude.
+  A coverage signal from the renderer, with raw-motion captures, is the next step
+  if missing-vector materials remain visible.
+* Submitted color already contains HUD and some transparency without matching
+  depth/motion. Correct reconstruction of those layers requires separating them
+  before temporal upscaling, then compositing them afterward.
+* Heuristic reactive masks remain opt-in diagnostics. A production transparency
+  mask should come from material/coverage data or opaque-versus-composited color,
+  not merely image contrast or arbitrary nonlinear-depth thresholds.
+* The four captured frames are stationary, nonjittered and lack opaque initial
+  SDK history. They cannot validate locomotion ghosting, long-term convergence,
+  or live NPC motion. The synthetic test supplies the longer jittered history.
+* Synchronization timeout/actual device-loss and allocation-exhaustion paths were
+  reviewed and fail closed, but were not forced on the real driver.

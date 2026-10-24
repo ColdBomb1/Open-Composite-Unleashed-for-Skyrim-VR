@@ -646,6 +646,15 @@ add_custom_command(TARGET OCOVR
 
 # Focused test targets, excluded from normal builds.
 if (WIN32)
+    add_executable(OCUTemporalGpuTest EXCLUDE_FROM_ALL
+        tests/TemporalGpuTests.cpp OpenOVR/Compositor/Fsr3Upscaler.cpp OpenOVR/Compositor/DlssUpscaler.cpp)
+    target_compile_definitions(OCUTemporalGpuTest PRIVATE
+        OCU_DLSS_SELF_TEST OCU_FSR_SELF_TEST SUPPORT_DX SUPPORT_DX11 OC_HAS_FSR3 OC_HAS_DLSS)
+    target_include_directories(OCUTemporalGpuTest PRIVATE
+        libs/fidelityfx/api/include libs/fidelityfx/upscalers/include libs/dlss/include)
+    target_link_libraries(OCUTemporalGpuTest PRIVATE d3d11 d3d12 d3dcompiler dxgi
+        "${CMAKE_CURRENT_SOURCE_DIR}/libs/dlss/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+    set_target_properties(OCUTemporalGpuTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
 	add_executable(OCUAFWBurleyContextTest EXCLUDE_FROM_ALL tests/AFWBurleyContextTest.cpp)
 	target_link_libraries(OCUAFWBurleyContextTest PRIVATE d3d11 d3dcompiler dxgi)
 	set_target_properties(OCUAFWBurleyContextTest PROPERTIES

@@ -7,6 +7,7 @@
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11) && defined(OC_HAS_DLSS)
 
 #include "DlssUpscaler.h"
+#include "TemporalInput.h"
 #ifndef OCU_DLSS_SELF_TEST
 #include "../Misc/Config.h"
 #include "../logging.h"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <string>
 
+static_assert(dlss_contract::kHDR == NVSDK_NGX_DLSS_Feature_Flags_IsHDR);
 static_assert(dlss_contract::kMVLowRes == NVSDK_NGX_DLSS_Feature_Flags_MVLowRes);
 static_assert(dlss_contract::kMVJittered == NVSDK_NGX_DLSS_Feature_Flags_MVJittered);
 static_assert(dlss_contract::kDepthInverted == NVSDK_NGX_DLSS_Feature_Flags_DepthInverted);
@@ -39,13 +41,15 @@ static float DlssHalton(int index, int base)
 
 void DlssUpscaler::GetJitterOffset(float* outX, float* outY, int frameIndex, int phaseCount)
 {
-	int idx = (frameIndex % phaseCount) + 1; // 1-based for Halton
+	phaseCount = std::max(1, phaseCount);
+	int idx = ((frameIndex % phaseCount + phaseCount) % phaseCount) + 1; // 1-based for Halton
 	*outX = DlssHalton(idx, 2) - 0.5f;
 	*outY = DlssHalton(idx, 3) - 0.5f;
 }
 
 int DlssUpscaler::GetJitterPhaseCount(uint32_t renderWidth, uint32_t displayWidth)
 {
+	if (!renderWidth || !displayWidth) return 1;
 	float ratio = static_cast<float>(displayWidth) / static_cast<float>(renderWidth);
 	return std::max(1, static_cast<int>(8.0f * ratio * ratio + 0.5f));
 }
@@ -232,10 +236,10 @@ DlssUpscaler::~DlssUpscaler()
 // Feature management
 // ============================================================================
 
-bool DlssUpscaler::EnsureOutputTexture(int eyeIdx, uint32_t outputW, uint32_t outputH)
+bool DlssUpscaler::EnsureOutputTexture(int eyeIdx, uint32_t outputW, uint32_t outputH, DXGI_FORMAT format)
 {
 	if (m_output[eyeIdx] &&
-	    m_outputW[eyeIdx] == outputW && m_outputH[eyeIdx] == outputH)
+	    m_outputW[eyeIdx] == outputW && m_outputH[eyeIdx] == outputH && m_outputFormat[eyeIdx] == format)
 		return true;
 
 	DestroyOutputTexture(eyeIdx);
@@ -245,7 +249,7 @@ bool DlssUpscaler::EnsureOutputTexture(int eyeIdx, uint32_t outputW, uint32_t ou
 	desc.Height           = outputH;
 	desc.MipLevels        = 1;
 	desc.ArraySize        = 1;
-	desc.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+	desc.Format           = format;
 	desc.SampleDesc.Count = 1;
 	desc.Usage            = D3D11_USAGE_DEFAULT;
 	desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -257,6 +261,7 @@ bool DlssUpscaler::EnsureOutputTexture(int eyeIdx, uint32_t outputW, uint32_t ou
 	}
 	m_outputW[eyeIdx] = outputW;
 	m_outputH[eyeIdx] = outputH;
+	m_outputFormat[eyeIdx] = format;
 	return true;
 }
 
@@ -276,7 +281,7 @@ bool DlssUpscaler::EnsureStagingTextures(uint32_t renderW, uint32_t renderH,
 	if (mvSrc)    mvSrc->GetDesc(&mvDesc);
 	if (depthSrc) depthSrc->GetDesc(&depthDesc);
 
-	DXGI_FORMAT newColorFmt = colorSrc ? colorDesc.Format : DXGI_FORMAT_R8G8B8A8_UNORM;
+	DXGI_FORMAT newColorFmt = colorSrc ? temporal_input::StorageFormat(colorDesc.Format) : DXGI_FORMAT_R8G8B8A8_UNORM;
 	DXGI_FORMAT newMVFmt    = mvSrc    ? mvDesc.Format    : DXGI_FORMAT_R16G16_FLOAT;
 	DXGI_FORMAT newDepthFmt = depthSrc ? depthDesc.Format : DXGI_FORMAT_R32_FLOAT;
 	// Typed D32 cannot be created with SHADER_RESOURCE binding. These formats
@@ -365,15 +370,17 @@ bool DlssUpscaler::EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
 		NVSDK_NGX_PerfQuality_Value_MaxQuality,        // 5 = Ultra Quality (NGX has no UltraQuality mode; 0.77 scale comes from explicit render dims, not this hint)
 	};
 	int preset = (m_presetOverride >= 0) ? m_presetOverride : oovr_global_configuration.DlssPreset();
-	int presetIdx = std::max(0, std::min(5, preset));
+	int presetIdx = (renderW==outputW && renderH==outputH) ? 4 : std::max(0, std::min(5, preset));
 	NVSDK_NGX_PerfQuality_Value perfQuality = presetMap[presetIdx];
 	int renderPreset = NormalizeDlssRenderPreset(oovr_global_configuration.DlssRenderPreset());
 	int modeOverride = oovr_global_configuration.DlssModeOverride();
 	if (modeOverride < -1 || modeOverride > NVSDK_NGX_DLSS_Mode_DLSS)
 		modeOverride = -1;
+	D3D11_TEXTURE2D_DESC sourceDesc{}; params.color->GetDesc(&sourceDesc);
+	const auto outputFormat = temporal_input::StorageFormat(sourceDesc.Format);
 	const dlss_contract::FeatureKey key { renderW, renderH, outputW, outputH,
 	    presetIdx, renderPreset, modeOverride,
-	    dlss_contract::FeatureFlags(params.depthInverted, params.motionVectorsJittered) };
+	    dlss_contract::FeatureFlags(params.depthInverted, params.motionVectorsJittered, params.highDynamicRange), static_cast<uint32_t>(outputFormat) };
 	if (m_handle[eyeIdx] && m_featureKey[eyeIdx] == key)
 		return true;
 	DestroyFeature(eyeIdx);
@@ -382,7 +389,7 @@ bool DlssUpscaler::EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
 		return false;
 	}
 
-	if (!EnsureOutputTexture(eyeIdx, outputW, outputH))
+	if (!EnsureOutputTexture(eyeIdx, outputW, outputH, outputFormat))
 		return false;
 
 	NVSDK_NGX_Result result = NVSDK_NGX_D3D11_AllocateParameters(&m_featureParams[eyeIdx]);
@@ -452,30 +459,6 @@ void DlssUpscaler::InvalidateHistory(int eyeIdx)
 		m_history[eyeIdx].Invalidate();
 }
 
-static bool ValidDlssInput(ID3D11Texture2D* texture, const D3D11_BOX* region,
-    uint32_t renderW, uint32_t renderH)
-{
-	if (!texture) return false;
-	D3D11_TEXTURE2D_DESC desc = {};
-	texture->GetDesc(&desc);
-	dlss_contract::Region box = {};
-	if (region) box = { region->left, region->top, region->front,
-	    region->right, region->bottom, region->back };
-	return desc.ArraySize == 1 && desc.SampleDesc.Count == 1
-	    && dlss_contract::ValidInputRegion(desc.Width, desc.Height,
-	        renderW, renderH, region ? &box : nullptr);
-}
-
-static bool ValidDlssDepth(ID3D11Texture2D* texture)
-{
-	if (!texture) return false;
-	D3D11_TEXTURE2D_DESC desc = {};
-	texture->GetDesc(&desc);
-	// Other encodings (e.g. D24S8) need an explicit conversion, not a bit copy.
-	return desc.Format == DXGI_FORMAT_R32_FLOAT
-	    || desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_D32_FLOAT;
-}
-
 // ============================================================================
 // Dispatch
 // ============================================================================
@@ -484,21 +467,24 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 {
 	if (eyeIdx < 0 || eyeIdx >= kHandleCount) return false;
 	dlss_contract::EvaluationAttempt attempt { m_history[eyeIdx] };
-	if (!m_ready || !m_device || !ctx) return false;
+	if (!m_ready || !m_device || !ctx || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
 
 	// Debug bypass: skip DLSS, return false so caller uses fallback
 	if (params.debugMode == 2) return false;
 	// Never let an invalid copy leave old pixels in staging and then report a
 	// successful temporal input. Depth and motion are mandatory NGX SR inputs.
-	if (!params.outputWidth || !params.outputHeight
-	    || !ValidDlssInput(params.color, params.colorSourceRegion, params.renderWidth, params.renderHeight)
-	    || !ValidDlssInput(params.motionVectors, params.mvSourceRegion, params.renderWidth, params.renderHeight)
-	    || !ValidDlssInput(params.depth, params.depthSourceRegion, params.renderWidth, params.renderHeight)
-	    || !ValidDlssDepth(params.depth)
-	    || (params.biasMask && !ValidDlssInput(params.biasMask, params.biasMaskSourceRegion,
-	        params.renderWidth, params.renderHeight))
+	using namespace temporal_input;
+	if (!Dimensions(params.renderWidth,params.renderHeight,params.outputWidth,params.outputHeight)
+	    || !Valid(params.color, params.colorSourceRegion, params.renderWidth, params.renderHeight, Kind::Color)
+	    || !Valid(params.motionVectors, params.mvSourceRegion, params.renderWidth, params.renderHeight, Kind::Motion)
+	    || !Valid(params.depth, params.depthSourceRegion, params.renderWidth, params.renderHeight, Kind::Depth)
+	    || (params.biasMask && !Valid(params.biasMask, params.biasMaskSourceRegion,
+	        params.renderWidth, params.renderHeight, Kind::Mask))
 	    || !std::isfinite(params.jitterX) || !std::isfinite(params.jitterY)
 	    || !std::isfinite(params.mvScaleX) || !std::isfinite(params.mvScaleY)
+	    || params.mvScaleX==0 || params.mvScaleY==0
+	    || !std::isfinite(params.preExposure) || params.preExposure<=0
+	    || !std::isfinite(params.sharpness)
 	    || !std::isfinite(params.deltaTimeMs) || params.deltaTimeMs <= 0) {
 		static unsigned s_invalidInputs = 0;
 		if (s_invalidInputs++ < 10)
@@ -539,15 +525,19 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 		depthIn = m_depthCopy;
 	}
 
-	if (params.colorSourceRegion || params.mvSourceRegion || params.depthSourceRegion) {
+	D3D11_TEXTURE2D_DESC colorDesc{};params.color->GetDesc(&colorDesc);
+    const bool stageColor=params.colorSourceRegion || colorDesc.Format!=StorageFormat(colorDesc.Format)
+        || !(colorDesc.BindFlags&D3D11_BIND_SHADER_RESOURCE);
+    if (stageColor || params.mvSourceRegion || params.depthSourceRegion) {
 		// Need staging textures for sub-region copies
 		if (!EnsureStagingTextures(params.renderWidth, params.renderHeight,
 		    params.color, params.motionVectors, depthIn))
 			return false;
 
-		if (params.color && params.colorSourceRegion) {
+		if (stageColor) {
+			const D3D11_BOX full{0,0,0,params.renderWidth,params.renderHeight,1};
 			ctx->CopySubresourceRegion(m_stagingColor, 0, 0, 0, 0,
-			    params.color, 0, params.colorSourceRegion);
+			    params.color, 0, params.colorSourceRegion ? params.colorSourceRegion : &full);
 			colorIn = m_stagingColor;
 		}
 		if (params.motionVectors && params.mvSourceRegion) {
@@ -600,9 +590,9 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	evalParams.InFrameTimeDeltaInMsec   = std::max(1.0f, params.deltaTimeMs);
 	evalParams.InMVScaleX               = params.mvScaleX;
 	evalParams.InMVScaleY               = params.mvScaleY;
-	evalParams.InPreExposure            = 1.0f;
+	evalParams.InPreExposure            = params.preExposure;
 	evalParams.InExposureScale          = 1.0f;
-	evalParams.Feature.InSharpness      = params.sharpness;
+	evalParams.Feature.InSharpness      = std::clamp(params.sharpness, 0.0f, 1.0f);
 
 	// CRITICAL: InRenderSubrectDimensions tells DLSS the actual render area within the
 	// input textures. Without this (0x0), DLSS sees an invalid empty region → 0xBAD00005.

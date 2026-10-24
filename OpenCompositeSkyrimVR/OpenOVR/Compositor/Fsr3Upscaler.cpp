@@ -1,9 +1,17 @@
+#ifdef OCU_FSR_SELF_TEST
+#include "../../tests/FsrTestSupport.h"
+#else
 #include "stdafx.h"
+#endif
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11) && defined(OC_HAS_FSR3)
 
 #include "Fsr3Upscaler.h"
+#ifndef OCU_FSR_SELF_TEST
 #include "../Misc/Config.h"
+#endif
+#include "TemporalInput.h"
+#include <wrl/client.h>
 
 // FidelityFX SDK headers (high-level API)
 #include <ffx_api.h>
@@ -34,13 +42,15 @@ static float HaltonSequence(int index, int base)
 
 void Fsr3Upscaler::GetJitterOffset(float* outX, float* outY, int frameIndex, int phaseCount)
 {
-	int idx = (frameIndex % phaseCount) + 1; // 1-based for Halton
+	phaseCount = std::max(1, phaseCount);
+	int idx = ((frameIndex % phaseCount + phaseCount) % phaseCount) + 1; // 1-based for Halton
 	*outX = HaltonSequence(idx, 2) - 0.5f;
 	*outY = HaltonSequence(idx, 3) - 0.5f;
 }
 
 int Fsr3Upscaler::GetJitterPhaseCount(uint32_t renderWidth, uint32_t displayWidth)
 {
+	if (!renderWidth || !displayWidth) return 1;
 	float ratio = static_cast<float>(displayWidth) / static_cast<float>(renderWidth);
 	return std::max(1, static_cast<int>(8.0f * ratio * ratio + 0.5f));
 }
@@ -58,6 +68,8 @@ bool Fsr3Upscaler::Initialize(ID3D11Device* d3d11Device)
 {
 	if (m_ready) return true;
 	if (!d3d11Device) return false;
+	if (m_d3d12Device) { Shutdown(); if (m_d3d12Device) return false; }
+	m_syncFailed = false;
 
 	m_d3d11Device = d3d11Device;
 
@@ -115,9 +127,15 @@ void Fsr3Upscaler::Shutdown()
 {
 	m_ready = false;
 
-	DestroyFsrContexts();
+	if (!DestroyFsrContexts()) {
+		OOVR_LOG("FSR3: retaining in-flight resources after failed GPU drain");
+		return;
+	}
 	DestroySharedTextures();
 
+#ifdef OCU_FSR_SELF_TEST
+    fsrTestRecorder.CheckMessages(m_d3d12Device);
+#endif
 	// Fence cleanup
 	if (m_d3d11Fence) { m_d3d11Fence->Release(); m_d3d11Fence = nullptr; }
 	if (m_d3d12Fence) { m_d3d12Fence->Release(); m_d3d12Fence = nullptr; }
@@ -175,7 +193,9 @@ bool Fsr3Upscaler::LoadFfxDll()
 		return false;
 	}
 
-	OOVR_LOG("FSR3: FidelityFX upscaler DLL loaded directly (bypassing loader)");
+	wchar_t path[MAX_PATH]{};
+	GetModuleFileNameW(m_ffxModule, path, MAX_PATH);
+	OOVR_LOGF("FSR3: loaded provider %ls", path);
 	return true;
 }
 
@@ -215,7 +235,7 @@ bool Fsr3Upscaler::CreateDX12Device(IDXGIAdapter* adapter)
 		}
 
 		// Command lists start in recording state; close until first use
-		m_cmdList[i]->Close();
+		if (FAILED(m_cmdList[i]->Close())) return false;
 	}
 
 	OOVR_LOG("FSR3: DX12 device + DIRECT queue created on same adapter");
@@ -247,6 +267,7 @@ bool Fsr3Upscaler::CreateSharedFence()
 
 	// CPU-side wait event (used for GPU drain in DestroyFsrContexts)
 	m_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	if (!m_fenceEvent) return false;
 
 	OOVR_LOG("FSR3: Cross-API shared fence created");
 	return true;
@@ -326,510 +347,281 @@ void Fsr3Upscaler::DestroySharedTexture(ID3D12Resource** dx12, ID3D11Texture2D**
 	if (*dx12) { (*dx12)->Release(); *dx12 = nullptr; }
 }
 
-bool Fsr3Upscaler::EnsureSharedTextures(uint32_t renderW, uint32_t renderH,
-    uint32_t outputW, uint32_t outputH, DXGI_FORMAT colorFormat)
+bool Fsr3Upscaler::WaitForFence(uint64_t value)
 {
-	// Reuse if dimensions + format unchanged
-	if (m_eye[0].colorDX12 && m_renderWidth == renderW && m_renderHeight == renderH
-	    && m_outputWidth == outputW && m_outputHeight == outputH
-	    && m_colorFormat == colorFormat) {
-		return true;
-	}
-
-	// Dimensions changed — recreate everything
-	DestroyFsrContexts();
-	DestroySharedTextures();
-
-	m_renderWidth = renderW;
-	m_renderHeight = renderH;
-	m_outputWidth = outputW;
-	m_outputHeight = outputH;
-	m_colorFormat = colorFormat;
-
-	for (int eye = 0; eye < 2; eye++) {
-		auto& e = m_eye[eye];
-
-		// Color: render resolution, same format as game texture
-		if (!CreateSharedTexture(renderW, renderH, colorFormat, false,
-		        &e.colorDX12, &e.colorDX11, &e.colorHandle))
-			return false;
-
-		// Motion vectors: render resolution, R16G16_FLOAT
-		if (!CreateSharedTexture(renderW, renderH, DXGI_FORMAT_R16G16_FLOAT, false,
-		        &e.mvDX12, &e.mvDX11, &e.mvHandle))
-			return false;
-
-		// Depth: render resolution, R32_FLOAT (compatible with D32_FLOAT for copy)
-		if (!CreateSharedTexture(renderW, renderH, DXGI_FORMAT_R32_FLOAT, false,
-		        &e.depthDX12, &e.depthDX11, &e.depthHandle))
-			return false;
-
-		// Reactive mask: render resolution, R8_UNORM (depth-edge reactiveness for ghosting reduction)
-		if (!CreateSharedTexture(renderW, renderH, DXGI_FORMAT_R8_UNORM, false,
-		        &e.reactiveDX12, &e.reactiveDX11, &e.reactiveHandle))
-			return false;
-
-		// Output: output resolution, same format as color, with UAV for FSR writes
-		// Double-buffered: DX12 writes one while DX11 reads the other (async pipeline)
-		for (int buf = 0; buf < 2; buf++) {
-			if (!CreateSharedTexture(outputW, outputH, colorFormat, true,
-			        &e.outputDX12[buf], &e.outputDX11[buf], &e.outputHandle[buf]))
-				return false;
-		}
-
-		// ASW warp output: single buffer (dispatch is synchronous). Kept separate
-		// from the game output — sharing one buffer let synthetic-frame dispatches
-		// clobber the game frame ASW caches, producing double vision.
-		if (!CreateSharedTexture(outputW, outputH, colorFormat, true,
-		        &e.warpOutputDX12, &e.warpOutputDX11, &e.warpOutputHandle))
-			return false;
-	}
-
-	OOVR_LOGF("FSR3: Shared textures created — render=%ux%u output=%ux%u fmt=%u",
-	    renderW, renderH, outputW, outputH, colorFormat);
-	return true;
+    if (!value) return true;
+    const uint64_t complete = m_d3d12Fence->GetCompletedValue();
+    if (complete == UINT64_MAX) return false; // device removed, not "all work finished"
+    if (complete >= value) return true;
+    HRESULT hr = m_d3d12Fence->SetEventOnCompletion(value, m_fenceEvent);
+    if (FAILED(hr) || WaitForSingleObject(m_fenceEvent, 5000) != WAIT_OBJECT_0
+        || m_d3d12Fence->GetCompletedValue() < value
+        || m_d3d12Fence->GetCompletedValue() == UINT64_MAX) {
+        OOVR_LOG("FSR3: GPU completion failed; stopping dispatch rather than reusing in-flight resources");
+        m_ready = false; m_syncFailed = true;
+        return false;
+    }
+    return true;
 }
-
+bool Fsr3Upscaler::Drain()
+{
+    if (!m_cmdQueue || !m_d3d12Fence) return true;
+    // Initialization can fail before creating the event. No command or fence
+    // signal has been submitted in that case, so there is nothing to drain.
+    if (m_fenceValue==0 && !m_syncFailed) return true;
+    if (FAILED(m_d3d12Device->GetDeviceRemovedReason())) return true; // no live GPU work
+    // An immediate-context signal may still be batched by D3D11.
+    ID3D11DeviceContext* ctx = nullptr;
+    m_d3d11Device->GetImmediateContext(&ctx);
+    ctx->Flush(); ctx->Release();
+    const uint64_t value = ++m_fenceValue;
+    if (FAILED(m_cmdQueue->Signal(m_d3d12Fence,value))) return false;
+    return WaitForFence(value);
+}
+bool Fsr3Upscaler::EnsureSharedTextures(uint32_t w, uint32_t h,
+    uint32_t outW, uint32_t outH, DXGI_FORMAT format)
+{
+    if (m_texturesReady && m_renderWidth==w && m_renderHeight==h
+        && m_outputWidth==outW && m_outputHeight==outH && m_colorFormat==format) return true;
+    if (!DestroyFsrContexts()) return false;
+    DestroySharedTextures();
+    for (auto& e : m_eye) {
+        if (!CreateSharedTexture(w,h,format,false,&e.colorDX12,&e.colorDX11,&e.colorHandle)
+            || !CreateSharedTexture(w,h,DXGI_FORMAT_R16G16_FLOAT,false,&e.mvDX12,&e.mvDX11,&e.mvHandle)
+            || !CreateSharedTexture(w,h,DXGI_FORMAT_R32_FLOAT,false,&e.depthDX12,&e.depthDX11,&e.depthHandle)
+            || !CreateSharedTexture(w,h,DXGI_FORMAT_R8_UNORM,false,&e.reactiveDX12,&e.reactiveDX11,&e.reactiveHandle)
+            || !CreateSharedTexture(outW,outH,format,true,&e.outputDX12,&e.outputDX11,&e.outputHandle)) {
+            DestroySharedTextures(); // partial allocations are never reusable
+            return false;
+        }
+    }
+    m_renderWidth=w; m_renderHeight=h; m_outputWidth=outW; m_outputHeight=outH;
+    m_colorFormat=format; m_texturesReady=true;
+    return true;
+}
 void Fsr3Upscaler::DestroySharedTextures()
 {
-	for (int eye = 0; eye < 2; eye++) {
-		auto& e = m_eye[eye];
-		DestroySharedTexture(&e.colorDX12, &e.colorDX11, &e.colorHandle);
-		DestroySharedTexture(&e.mvDX12, &e.mvDX11, &e.mvHandle);
-		DestroySharedTexture(&e.depthDX12, &e.depthDX11, &e.depthHandle);
-		DestroySharedTexture(&e.reactiveDX12, &e.reactiveDX11, &e.reactiveHandle);
-		for (int buf = 0; buf < 2; buf++)
-			DestroySharedTexture(&e.outputDX12[buf], &e.outputDX11[buf], &e.outputHandle[buf]);
-		DestroySharedTexture(&e.warpOutputDX12, &e.warpOutputDX11, &e.warpOutputHandle);
-
-		// Reset async pipeline state
-		m_outputWrite[eye] = 0;
-		m_hasOutput[eye] = false;
-		m_eyeFence[eye] = 0;
-	}
-	m_renderWidth = m_renderHeight = m_outputWidth = m_outputHeight = 0;
-	m_colorFormat = DXGI_FORMAT_UNKNOWN;
+    for (auto& e : m_eye) {
+        DestroySharedTexture(&e.colorDX12,&e.colorDX11,&e.colorHandle);
+        DestroySharedTexture(&e.mvDX12,&e.mvDX11,&e.mvHandle);
+        DestroySharedTexture(&e.depthDX12,&e.depthDX11,&e.depthHandle);
+        DestroySharedTexture(&e.reactiveDX12,&e.reactiveDX11,&e.reactiveHandle);
+        DestroySharedTexture(&e.outputDX12,&e.outputDX11,&e.outputHandle);
+        DestroySharedTexture(&e.warpOutputDX12,&e.warpOutputDX11,&e.warpOutputHandle);
+        if (e.depthCopy) { e.depthCopy->Release(); e.depthCopy=nullptr; }
+    }
+    for (auto& history : m_history) history.Invalidate();
+    m_eyeFence[0]=m_eyeFence[1]=0;
+    m_renderWidth=m_renderHeight=m_outputWidth=m_outputHeight=0;
+    m_colorFormat=DXGI_FORMAT_UNKNOWN; m_texturesReady=false;
 }
-
-// ============================================================================
-// FSR 3 context management
-// ============================================================================
-
-bool Fsr3Upscaler::EnsureFsrContexts(uint32_t renderW, uint32_t renderH,
-    uint32_t outputW, uint32_t outputH, bool jitterCancellation)
+bool Fsr3Upscaler::EnsureContext(int index, const DispatchParams& p)
 {
-	if (m_fsrContextsCreated) return true;
-
-	for (int eye = 0; eye < 2; eye++) {
-		// High-level API: chain upscale descriptor + version + DX12 backend descriptor
-		ffxCreateContextDescUpscale upscaleDesc = {};
-		upscaleDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-		upscaleDesc.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE
-		    | FFX_UPSCALE_ENABLE_DEPTH_INVERTED
-		    | FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION
-		    | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
-		if (jitterCancellation)
-			upscaleDesc.flags |= FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
-		OOVR_LOGF("FSR3: Context creation flags=0x%X (jitterCancel=%s)",
-		    upscaleDesc.flags, jitterCancellation ? "ON" : "OFF");
-		// Skyrim VR uses reversed-Z depth [1=near, 0=far] — confirmed by
-		// ReverbG2OpenXr FSR2 depth dilation (closestDepth = max in 3×3 neighbourhood).
-		// Note: NOT setting DEPTH_INFINITE — Skyrim VR uses finite far plane
-		upscaleDesc.maxRenderSize = { renderW, renderH };
-		upscaleDesc.maxUpscaleSize = { outputW, outputH };
-		upscaleDesc.fpMessage = nullptr;
-
-		// Version descriptor — required by FFX SDK v4.0.3 for proper provider initialization
-		ffxCreateContextDescUpscaleVersion versionDesc = {};
-		versionDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
-		versionDesc.version = FFX_UPSCALER_VERSION;
-
-		ffxCreateBackendDX12Desc backendDesc = {};
-		backendDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
-		backendDesc.device = m_d3d12Device;
-
-		// Chain: upscale → version → backend
-		upscaleDesc.header.pNext = &versionDesc.header;
-		versionDesc.header.pNext = &backendDesc.header;
-
-		ffxReturnCode_t rc = m_ffxCreateContext(&m_fsrContext[eye], &upscaleDesc.header, nullptr);
-		if (rc != 0) {
-			OOVR_LOGF("FSR3: ffxCreateContext eye=%d failed (rc=%u)", eye, rc);
-			DestroyFsrContexts();
-			return false;
-		}
-	}
-
-	m_fsrContextsCreated = true;
-	OOVR_LOGF("FSR3: Upscaler contexts created — render=%ux%u output=%ux%u", renderW, renderH, outputW, outputH);
-
-	return true;
+    const uint32_t flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE
+        | (p.depthInverted ? FFX_UPSCALE_ENABLE_DEPTH_INVERTED : 0)
+        | (p.colorSRGB ? FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE : 0)
+        | (p.highDynamicRange ? FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE : 0)
+        | (p.jitterCancellation ? FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION : 0)
+        | (p.debugMode==1 ? FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION : 0);
+    if (m_context[index] && m_contextFlags[index] != flags) {
+        if (!Drain()) return false;
+        if (m_ffxDestroyContext(&m_context[index],nullptr)!=0) return false;
+        m_context[index]=nullptr; m_history[index].Invalidate(); m_configApplied[index]=false;
+    }
+    if (!m_context[index]) {
+        ffxCreateContextDescUpscale desc{};
+        desc.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+        desc.flags=flags;
+        desc.maxRenderSize={p.renderWidth,p.renderHeight};
+        desc.maxUpscaleSize={p.outputWidth,p.outputHeight};
+        ffxCreateContextDescUpscaleVersion version{};
+        version.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
+        version.version=FFX_UPSCALER_VERSION;
+        ffxCreateBackendDX12Desc backend{};
+        backend.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+        backend.device=m_d3d12Device;
+        desc.header.pNext=&version.header; version.header.pNext=&backend.header;
+        const auto rc=m_ffxCreateContext(&m_context[index],&desc.header,nullptr);
+        if (rc!=0 || !m_context[index]) {
+            OOVR_LOGF("FSR3: create context %d failed (%u)",index,rc);
+            if (m_context[index] && m_ffxDestroyContext(&m_context[index],nullptr)!=0) {
+                m_ready=false;
+                return false;
+            }
+            m_context[index]=nullptr;
+            return false;
+        }
+        m_contextFlags[index]=flags; m_history[index].Invalidate(); m_configApplied[index]=false;
+        OOVR_LOGF("FSR3: context %d %ux%u -> %ux%u flags=0x%X API=%u.%u.%u",
+            index,p.renderWidth,p.renderHeight,p.outputWidth,p.outputHeight,flags,
+            FFX_UPSCALER_VERSION_MAJOR,FFX_UPSCALER_VERSION_MINOR,FFX_UPSCALER_VERSION_PATCH);
+    }
+    const std::array<float,5> config {
+        oovr_global_configuration.Fsr3ShadingChangeScale(),
+        oovr_global_configuration.Fsr3ReactivenessScale(),
+        oovr_global_configuration.Fsr3AccumulationPerFrame(),
+        oovr_global_configuration.Fsr3MinDisocclusionAccumulation(),
+        oovr_global_configuration.Fsr3VelocityFactor()
+    };
+    if (m_ffxConfigure && (!m_configApplied[index] || config!=m_config[index])) {
+        // Configuration can touch provider state; the prior dispatch must be done.
+        if (!WaitForFence(m_eyeFence[index%2])) return false;
+        constexpr uint64_t keys[] {
+            FFX_API_CONFIGURE_UPSCALE_KEY_FSHADINGCHANGESCALE,
+            FFX_API_CONFIGURE_UPSCALE_KEY_FREACTIVENESSSCALE,
+            FFX_API_CONFIGURE_UPSCALE_KEY_FACCUMULATIONADDEDPERFRAME,
+            FFX_API_CONFIGURE_UPSCALE_KEY_FMINDISOCCLUSIONACCUMULATION,
+            FFX_API_CONFIGURE_UPSCALE_KEY_FVELOCITYFACTOR
+        };
+        for (unsigned i=0;i<config.size();++i) {
+            if (!std::isfinite(config[i])) return false;
+            float value=config[i];
+            ffxConfigureDescUpscaleKeyValue desc{};
+            desc.header.type=FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
+            desc.key=keys[i]; desc.ptr=&value;
+            const auto rc=m_ffxConfigure(&m_context[index],&desc.header);
+            if (rc!=0) {
+                OOVR_LOGF("FSR3: configuration %u failed (%u)",i,rc);
+                return false; // retry, never claim the configuration was applied
+            }
+        }
+        m_config[index]=config; m_configApplied[index]=true;
+    }
+    return true;
 }
-
-bool Fsr3Upscaler::EnsureWarpFsrContexts(uint32_t renderW, uint32_t renderH,
-    uint32_t outputW, uint32_t outputH)
+bool Fsr3Upscaler::DestroyFsrContexts()
 {
-	if (m_warpFsrContextsCreated) return true;
-
-	for (int eye = 0; eye < 2; eye++) {
-		ffxCreateContextDescUpscale upscaleDesc = {};
-		upscaleDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-		upscaleDesc.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE
-		    | FFX_UPSCALE_ENABLE_DEPTH_INVERTED
-		    | FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION
-		    | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
-		OOVR_LOGF("FSR3 warp: Context creation flags=0x%X", upscaleDesc.flags);
-
-		upscaleDesc.maxRenderSize = { renderW, renderH };
-		upscaleDesc.maxUpscaleSize = { outputW, outputH };
-		upscaleDesc.fpMessage = nullptr;
-
-		ffxCreateContextDescUpscaleVersion versionDesc = {};
-		versionDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
-		versionDesc.version = FFX_UPSCALER_VERSION;
-
-		ffxCreateBackendDX12Desc backendDesc = {};
-		backendDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
-		backendDesc.device = m_d3d12Device;
-
-		upscaleDesc.header.pNext = &versionDesc.header;
-		versionDesc.header.pNext = &backendDesc.header;
-
-		ffxReturnCode_t rc = m_ffxCreateContext(&m_warpFsrContext[eye], &upscaleDesc.header, nullptr);
-		if (rc != 0) {
-			OOVR_LOGF("FSR3 warp: ffxCreateContext eye=%d failed (rc=%u)", eye, rc);
-			for (int e = 0; e <= eye; e++) {
-				if (m_warpFsrContext[e] && m_ffxDestroyContext) {
-					m_ffxDestroyContext(&m_warpFsrContext[e], nullptr);
-					m_warpFsrContext[e] = nullptr;
-				}
-			}
-			return false;
-		}
-	}
-
-	m_warpFsrContextsCreated = true;
-	OOVR_LOGF("FSR3 warp: Upscaler contexts created - render=%ux%u output=%ux%u",
-	    renderW, renderH, outputW, outputH);
-	return true;
+    if (!Drain()) return false;
+    bool ok=true;
+    for (unsigned i=0;i<4;++i) {
+        // Inspect handles themselves, including partially created contexts.
+        if (m_context[i] && m_ffxDestroyContext) {
+            if (m_ffxDestroyContext(&m_context[i],nullptr)!=0) { ok=false; continue; }
+            m_context[i]=nullptr;
+        }
+        m_history[i].Invalidate(); m_configApplied[i]=false; m_contextFlags[i]=0;
+    }
+    return ok;
 }
+bool Fsr3Upscaler::Dispatch(int eye,ID3D11DeviceContext* ctx,const DispatchParams& p)
+{ return DispatchInternal(eye,ctx,p,false); }
+bool Fsr3Upscaler::DispatchWarp(int eye,ID3D11DeviceContext* ctx,const DispatchParams& p)
+{ return DispatchInternal(eye,ctx,p,true); }
+void Fsr3Upscaler::InvalidateHistory(int eye)
+{ if (eye>=0 && eye<4) m_history[eye].Invalidate(); }
 
-void Fsr3Upscaler::DestroyFsrContexts()
+bool Fsr3Upscaler::DispatchInternal(int eyeIndex, ID3D11DeviceContext* ctx,
+    const DispatchParams& p, bool warp)
 {
-	if (!m_fsrContextsCreated && !m_warpFsrContextsCreated) return;
+    if (eyeIndex<0 || eyeIndex>1) return false;
+    const int index=eyeIndex+(warp?2:0);
+    dlss_contract::EvaluationAttempt attempt{m_history[index]};
+    if (!m_ready || m_syncFailed || !ctx || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
+    using namespace temporal_input;
+    if (!Dimensions(p.renderWidth,p.renderHeight,p.outputWidth,p.outputHeight)
+        || !Valid(p.color,p.colorSourceRegion,p.renderWidth,p.renderHeight,Kind::Color)
+        || !Valid(p.motionVectors,p.mvSourceRegion,p.renderWidth,p.renderHeight,Kind::Motion)
+        || !Valid(p.depth,p.depthSourceRegion,p.renderWidth,p.renderHeight,Kind::Depth)
+        || (p.reactiveMask && !Valid(p.reactiveMask,p.reactiveSourceRegion,p.renderWidth,p.renderHeight,Kind::Mask))
+        || !std::isfinite(p.jitterX) || !std::isfinite(p.jitterY)
+        || !std::isfinite(p.mvScale) || p.mvScale==0
+        || !std::isfinite(p.deltaTimeMs) || p.deltaTimeMs<=0
+        || !std::isfinite(p.cameraNear) || !std::isfinite(p.cameraFar)
+        || p.cameraNear<=0 || p.cameraFar<=p.cameraNear
+        || !std::isfinite(p.cameraFovY) || p.cameraFovY<=0 || p.cameraFovY>=3.14159265f
+        || !std::isfinite(p.viewToMeters) || p.viewToMeters<=0
+        || !std::isfinite(p.preExposure) || p.preExposure<=0
+        || !std::isfinite(p.sharpness) || p.sharpness<0 || p.sharpness>1
+        || p.debugMode==2) return false;
+    D3D11_TEXTURE2D_DESC colorDesc{}; p.color->GetDesc(&colorDesc);
+    if (!EnsureSharedTextures(p.renderWidth,p.renderHeight,p.outputWidth,p.outputHeight,StorageFormat(colorDesc.Format))
+        || !WaitForFence(m_eyeFence[eyeIndex]) || !EnsureContext(index,p)) return false;
+    auto& eye=m_eye[eyeIndex];
+    if (warp && !eye.warpOutputDX12 && !CreateSharedTexture(p.outputWidth,p.outputHeight,
+        m_colorFormat,true,&eye.warpOutputDX12,&eye.warpOutputDX11,&eye.warpOutputHandle)) return false;
 
-	// GPU must be idle before destroying contexts
-	if (m_cmdQueue && m_d3d12Fence && m_fenceEvent) {
-		m_cmdQueue->Signal(m_d3d12Fence, ++m_fenceValue);
-		m_d3d12Fence->SetEventOnCompletion(m_fenceValue, m_fenceEvent);
-		WaitForSingleObject(m_fenceEvent, 5000);
-	}
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext4> ctx4;
+    if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&ctx4)))) return false;
+    // A typed/depth-bound D32 source can only be copied as a whole subresource.
+    // First reinterpret its bits in full-size R32 storage, then crop that copy.
+    D3D11_TEXTURE2D_DESC depthDesc{}; p.depth->GetDesc(&depthDesc);
+    ID3D11Texture2D* depth=p.depth;
+    if (depthDesc.Format==DXGI_FORMAT_D32_FLOAT || (depthDesc.BindFlags&D3D11_BIND_DEPTH_STENCIL)) {
+        D3D11_TEXTURE2D_DESC old{};
+        if (eye.depthCopy) eye.depthCopy->GetDesc(&old);
+        if (old.Width!=depthDesc.Width || old.Height!=depthDesc.Height) {
+            if (eye.depthCopy) { eye.depthCopy->Release(); eye.depthCopy=nullptr; }
+            depthDesc.Format=DXGI_FORMAT_R32_FLOAT; depthDesc.Usage=D3D11_USAGE_DEFAULT;
+            depthDesc.BindFlags=D3D11_BIND_SHADER_RESOURCE; depthDesc.MiscFlags=0; depthDesc.CPUAccessFlags=0;
+            if (FAILED(m_d3d11Device->CreateTexture2D(&depthDesc,nullptr,&eye.depthCopy))) return false;
+        }
+        ctx->CopySubresourceRegion(eye.depthCopy,0,0,0,0,p.depth,0,nullptr);
+        depth=eye.depthCopy;
+    }
+    const D3D11_BOX full{0,0,0,p.renderWidth,p.renderHeight,1};
+    const auto copy=[&](ID3D11Texture2D* dst,ID3D11Texture2D* src,const D3D11_BOX* box) {
+        ctx->CopySubresourceRegion(dst,0,0,0,0,src,0,box?box:&full);
+    };
+    copy(eye.colorDX11,p.color,p.colorSourceRegion);
+    copy(eye.mvDX11,p.motionVectors,p.mvSourceRegion);
+    copy(eye.depthDX11,depth,p.depthSourceRegion);
+    if (p.reactiveMask) copy(eye.reactiveDX11,p.reactiveMask,p.reactiveSourceRegion);
 
-	for (int eye = 0; eye < 2; eye++) {
-		if (m_fsrContext[eye] && m_ffxDestroyContext) {
-			m_ffxDestroyContext(&m_fsrContext[eye], nullptr);
-			m_fsrContext[eye] = nullptr;
-		}
-		if (m_warpFsrContext[eye] && m_ffxDestroyContext) {
-			m_ffxDestroyContext(&m_warpFsrContext[eye], nullptr);
-			m_warpFsrContext[eye] = nullptr;
-		}
-	}
-
-	m_fsrContextsCreated = false;
-	m_warpFsrContextsCreated = false;
-	m_fsrConfigApplied = false;
+    const uint64_t inputsReady=++m_fenceValue;
+    if (FAILED(ctx4->Signal(m_d3d11Fence,inputsReady))) return false;
+    ctx->Flush(); // submit the signal before any CPU wait on dependent DX12 work
+    if (FAILED(m_cmdQueue->Wait(m_d3d12Fence,inputsReady))
+        || FAILED(m_cmdAlloc[eyeIndex]->Reset())
+        || FAILED(m_cmdList[eyeIndex]->Reset(m_cmdAlloc[eyeIndex],nullptr))) return false;
+    auto* list=m_cmdList[eyeIndex];
+    ffxDispatchDescUpscale desc{};
+    desc.header.type=FFX_API_DISPATCH_DESC_TYPE_UPSCALE; desc.commandList=list;
+    desc.color=ffxApiGetResourceDX12(eye.colorDX12,FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    desc.depth=ffxApiGetResourceDX12(eye.depthDX12,FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    desc.depth.description.usage=FFX_API_RESOURCE_USAGE_DEPTHTARGET;
+    desc.motionVectors=ffxApiGetResourceDX12(eye.mvDX12,FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    if (p.reactiveMask) desc.reactive=ffxApiGetResourceDX12(eye.reactiveDX12,FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    // No transparency/composition signal is available. It is not a second
+    // name for the reactive mask; leave the optional input unbound.
+    desc.output=ffxApiGetResourceDX12(warp?eye.warpOutputDX12:eye.outputDX12,
+        FFX_API_RESOURCE_STATE_UNORDERED_ACCESS,FFX_API_RESOURCE_USAGE_UAV);
+    desc.jitterOffset={p.jitterX,p.jitterY};
+    desc.motionVectorScale={p.renderWidth*p.mvScale,p.renderHeight*p.mvScale};
+    desc.renderSize={p.renderWidth,p.renderHeight}; desc.upscaleSize={p.outputWidth,p.outputHeight};
+    desc.frameTimeDelta=p.deltaTimeMs;
+    desc.cameraNear=p.cameraNear; desc.cameraFar=p.cameraFar; desc.cameraFovAngleVertical=p.cameraFovY;
+    desc.reset=m_history[index].NeedsReset(p.reset); desc.preExposure=p.preExposure;
+    desc.enableSharpening=p.sharpness>0; desc.sharpness=p.sharpness;
+    desc.viewSpaceToMetersFactor=p.viewToMeters;
+    desc.flags=(p.debugMode==1?FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW:0)
+        | (p.colorSRGB?FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB:0);
+    const auto rc=m_ffxDispatch(&m_context[index],&desc.header);
+    const HRESULT closed=list->Close();
+    if (rc!=0 || FAILED(closed)) {
+        // The provider may have advanced CPU-side resource state for commands
+        // that were never submitted. A history reset alone cannot undo that.
+        if (m_ffxDestroyContext(&m_context[index],nullptr)==0) m_context[index]=nullptr;
+        else m_ready=false;
+        m_configApplied[index]=false;
+        OOVR_LOGF("FSR3: dispatch/close failed (rc=%u hr=0x%08X)",rc,closed);
+        return false;
+    }
+    ID3D12CommandList* lists[]{list}; m_cmdQueue->ExecuteCommandLists(1,lists);
+    const uint64_t done=++m_fenceValue;
+    if (FAILED(m_cmdQueue->Signal(m_d3d12Fence,done)) || FAILED(ctx4->Wait(m_d3d11Fence,done))) {
+        m_ready=false; m_syncFailed=true; // submitted work must not be overwritten
+        return false;
+    }
+    m_eyeFence[eyeIndex]=done;
+#ifdef OCU_FSR_SELF_TEST
+    fsrTestRecorder.Record(index,desc.reset,m_contextFlags[index],desc.flags,eye.depthDX11,
+        desc.transparencyAndComposition.resource!=nullptr);
+#endif
+    attempt.Accept();
+    return true;
 }
-
-// ============================================================================
-// Dispatch — the main per-eye upscaling call
-// ============================================================================
-
-bool Fsr3Upscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* d3d11Ctx, const DispatchParams& params)
-{
-	return DispatchInternal(eyeIdx, d3d11Ctx, params, false);
-}
-
-bool Fsr3Upscaler::DispatchWarp(int eyeIdx, ID3D11DeviceContext* d3d11Ctx, const DispatchParams& params)
-{
-	return DispatchInternal(eyeIdx, d3d11Ctx, params, true);
-}
-
-bool Fsr3Upscaler::DispatchInternal(int eyeIdx, ID3D11DeviceContext* d3d11Ctx,
-    const DispatchParams& params, bool warpContext)
-{
-	if (!m_ready || eyeIdx < 0 || eyeIdx > 1 || !d3d11Ctx) return false;
-
-	// Get color format from the game texture
-	D3D11_TEXTURE2D_DESC colorDesc;
-	params.color->GetDesc(&colorDesc);
-	DXGI_FORMAT colorFormat = colorDesc.Format;
-
-	// Lazy-create shared textures and FSR contexts on first frame or resolution change
-	if (!EnsureSharedTextures(params.renderWidth, params.renderHeight,
-	        params.outputWidth, params.outputHeight, colorFormat))
-		return false;
-
-	if (warpContext) {
-		if (!EnsureWarpFsrContexts(params.renderWidth, params.renderHeight,
-		        params.outputWidth, params.outputHeight))
-			return false;
-	} else {
-		if (!EnsureFsrContexts(params.renderWidth, params.renderHeight,
-		        params.outputWidth, params.outputHeight, params.jitterCancellation))
-			return false;
-	}
-
-	auto& eye = m_eye[eyeIdx];
-	ffxContext* contexts = warpContext ? m_warpFsrContext : m_fsrContext;
-
-	// ── Synchronous wait: ensure previous DX12 work for this eye is complete ──
-	// Must complete before resetting command allocator or submitting new work.
-	if (m_eyeFence[eyeIdx] > 0) {
-		uint64_t completed = m_d3d12Fence->GetCompletedValue();
-		if (completed < m_eyeFence[eyeIdx]) {
-			// DX12 still processing — CPU-wait for completion
-			m_d3d12Fence->SetEventOnCompletion(m_eyeFence[eyeIdx], m_fenceEvent);
-			WaitForSingleObject(m_fenceEvent, 5000);
-		}
-	}
-
-	// Previous DX12 work is complete (or this is the first frame).
-	// Determine which buffer DX12 will write to, and which has the completed output.
-	int writeBuf = m_outputWrite[eyeIdx];
-	bool hasValidOutput = m_hasOutput[eyeIdx]; // true after first DX12 dispatch completes
-
-	// ── Step 1: Tell DX11 GPU that DX12 is done with the read buffer ──
-	// This ensures DX11 pipeline ordering: the caller's read of outputDX11[readBuf]
-	// (which happens AFTER Dispatch returns) will see DX12's completed writes.
-	ID3D11DeviceContext4* ctx4 = nullptr;
-	HRESULT hr = d3d11Ctx->QueryInterface(IID_PPV_ARGS(&ctx4));
-	if (FAILED(hr)) {
-		OOVR_LOGF("FSR3: QueryInterface(ID3D11DeviceContext4) failed (hr=0x%08X)", hr);
-		return false;
-	}
-
-	if (m_eyeFence[eyeIdx] > 0) {
-		// DX11 GPU waits for previous DX12 completion — should be instant since CPU check passed
-		ctx4->Wait(m_d3d11Fence, m_eyeFence[eyeIdx]);
-	}
-
-	// ── Step 2: DX11 copies input data → shared staging textures ──
-
-	// Color: per-eye sub-region copy (stereo-combined) or full copy
-	if (params.colorSourceRegion) {
-		d3d11Ctx->CopySubresourceRegion(eye.colorDX11, 0, 0, 0, 0,
-		    params.color, 0, params.colorSourceRegion);
-	} else {
-		d3d11Ctx->CopyResource(eye.colorDX11, params.color);
-	}
-
-	// Motion vectors: sub-region copy for per-eye extraction from stereo-combined texture
-	if (params.motionVectors) {
-		if (params.mvSourceRegion) {
-			d3d11Ctx->CopySubresourceRegion(eye.mvDX11, 0, 0, 0, 0,
-			    params.motionVectors, 0, params.mvSourceRegion);
-		} else {
-			d3d11Ctx->CopyResource(eye.mvDX11, params.motionVectors);
-		}
-	}
-
-	// Depth: copy R32_FLOAT source → R32_FLOAT shared staging
-	// NOTE: Caller (dx11compositor) must pre-convert D24/R24G8 depth to R32F
-	// via the DepthExtract compute shader — CopySubresourceRegion requires
-	// format-compatible textures (R24G8 → R32F is NOT copy-compatible).
-	if (params.depth) {
-		if (params.depthSourceRegion) {
-			d3d11Ctx->CopySubresourceRegion(eye.depthDX11, 0, 0, 0, 0,
-			    params.depth, 0, params.depthSourceRegion);
-		} else {
-			d3d11Ctx->CopySubresourceRegion(eye.depthDX11, 0, 0, 0, 0,
-			    params.depth, 0, nullptr);
-		}
-	}
-
-	// Reactive mask: copy R8_UNORM source → R8_UNORM shared staging (same sub-region as depth)
-	if (params.reactiveMask) {
-		if (params.reactiveSourceRegion) {
-			d3d11Ctx->CopySubresourceRegion(eye.reactiveDX11, 0, 0, 0, 0,
-			    params.reactiveMask, 0, params.reactiveSourceRegion);
-		} else {
-			d3d11Ctx->CopySubresourceRegion(eye.reactiveDX11, 0, 0, 0, 0,
-			    params.reactiveMask, 0, nullptr);
-		}
-	}
-
-	// ── Step 3: DX11 signals fence → DX12 can read inputs ──
-
-	ctx4->Signal(m_d3d11Fence, ++m_fenceValue);
-	uint64_t dx11DoneValue = m_fenceValue;
-
-	// ── Step 4: DX12 waits for DX11 inputs, dispatches FSR 3 (fire-and-forget) ──
-
-	m_cmdQueue->Wait(m_d3d12Fence, dx11DoneValue);
-
-	// Reset command allocator and list for this eye (safe: previous work is complete)
-	m_cmdAlloc[eyeIdx]->Reset();
-	m_cmdList[eyeIdx]->Reset(m_cmdAlloc[eyeIdx], nullptr);
-	auto cmdList = m_cmdList[eyeIdx];
-
-	// Apply runtime tuning once per context lifetime (reduces ghosting on thin geometry)
-	if (!warpContext && !m_fsrConfigApplied && m_ffxConfigure) {
-		m_fsrConfigApplied = true;
-		struct { uint64_t key; float value; const char* name; } cfgEntries[] = {
-			{ FFX_API_CONFIGURE_UPSCALE_KEY_FSHADINGCHANGESCALE,
-			  oovr_global_configuration.Fsr3ShadingChangeScale(), "fShadingChangeScale" },
-			{ FFX_API_CONFIGURE_UPSCALE_KEY_FREACTIVENESSSCALE,
-			  oovr_global_configuration.Fsr3ReactivenessScale(), "fReactivenessScale" },
-			{ FFX_API_CONFIGURE_UPSCALE_KEY_FACCUMULATIONADDEDPERFRAME,
-			  oovr_global_configuration.Fsr3AccumulationPerFrame(), "fAccumulationAddedPerFrame" },
-			{ FFX_API_CONFIGURE_UPSCALE_KEY_FMINDISOCCLUSIONACCUMULATION,
-			  oovr_global_configuration.Fsr3MinDisocclusionAccumulation(), "fMinDisocclusionAccumulation" },
-			{ FFX_API_CONFIGURE_UPSCALE_KEY_FVELOCITYFACTOR,
-			  oovr_global_configuration.Fsr3VelocityFactor(), "fVelocityFactor" },
-		};
-		for (auto& entry : cfgEntries) {
-			ffxConfigureDescUpscaleKeyValue cfg = {};
-			cfg.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
-			cfg.key = entry.key;
-			cfg.ptr = &entry.value;
-			for (int e = 0; e < 2; e++) {
-				ffxReturnCode_t rc = m_ffxConfigure(&m_fsrContext[e], &cfg.header);
-				if (rc != 0) {
-					OOVR_LOGF("FSR3: ffxConfigure %s eye=%d failed (rc=%d)", entry.name, e, (int)rc);
-				}
-			}
-			OOVR_LOGF("FSR3: Configured %s=%.3f", entry.name, entry.value);
-		}
-	}
-
-	// Build FSR 3 dispatch descriptor (high-level API)
-	ffxDispatchDescUpscale dispatchDesc = {};
-	dispatchDesc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
-	dispatchDesc.commandList = cmdList;
-
-	// Input resources — shared textures with implicit state promotion (ALLOW_SIMULTANEOUS_ACCESS)
-	dispatchDesc.color = ffxApiGetResourceDX12(
-	    eye.colorDX12, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	dispatchDesc.depth = ffxApiGetResourceDX12(
-	    eye.depthDX12, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	dispatchDesc.depth.description.usage = FFX_API_RESOURCE_USAGE_DEPTHTARGET;
-	dispatchDesc.motionVectors = ffxApiGetResourceDX12(
-	    eye.mvDX12, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-
-	// Reactive mask: depth-edge detection (reduces ghosting on thin geometry like trees)
-	if (params.reactiveMask) {
-		dispatchDesc.reactive = ffxApiGetResourceDX12(
-		    eye.reactiveDX12, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-		// Also pass as transparencyAndComposition — this gives FSR3 an additional
-		// signal for disocclusion handling at alpha-tested/object edges against sky.
-		dispatchDesc.transparencyAndComposition = dispatchDesc.reactive;
-	}
-
-	// Output resource — game dispatches use the double-buffered game output;
-	// warp dispatches write to their own buffer so GetOutputDX11 keeps returning
-	// the last real game frame (see SharedEyeTextures::warpOutput*).
-	dispatchDesc.output = ffxApiGetResourceDX12(
-	    warpContext ? eye.warpOutputDX12 : eye.outputDX12[writeBuf],
-	    FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);
-
-	// Jitter and motion vector parameters
-	dispatchDesc.jitterOffset = { params.jitterX, params.jitterY };
-	// Skyrim's kMOTION_VECTOR RT stores screen-space velocity in UV-space [0..1].
-	// Scale converts UV→pixel: motionVectorScale = {perEyeRenderW, perEyeRenderH}.
-	// Note: The FSR2 reference project negates MVs in its custom accumulate shader,
-	// but it uses a custom FSR2 implementation. Testing confirmed that negating MVs
-	// with AMD's FSR3 SDK causes full-screen smearing when turning — the SDK's
-	// convention expects positive scale for Skyrim's MV format.
-	float mvScale = params.mvScale;
-	dispatchDesc.motionVectorScale = { (float)params.renderWidth * mvScale, (float)params.renderHeight * mvScale };
-
-	dispatchDesc.renderSize = { params.renderWidth, params.renderHeight };
-	dispatchDesc.upscaleSize = { params.outputWidth, params.outputHeight };
-	dispatchDesc.frameTimeDelta = params.deltaTimeMs;
-	dispatchDesc.cameraNear = params.cameraNear;
-	dispatchDesc.cameraFar = params.cameraFar;
-	dispatchDesc.cameraFovAngleVertical = params.cameraFovY;
-	dispatchDesc.reset = params.reset;
-	dispatchDesc.preExposure = 1.0f;
-	dispatchDesc.enableSharpening = (params.sharpness > 0.0f);
-	dispatchDesc.sharpness = params.sharpness;
-	dispatchDesc.viewSpaceToMetersFactor = params.viewToMeters;
-	// IMPORTANT: dispatch flags use FFX_UPSCALE_FLAG_* constants, NOT creation-time
-	// FFX_UPSCALE_ENABLE_* constants! These share the same bit positions but mean
-	// different things. Jitter cancellation is a creation-time-only flag (already set
-	// in EnsureFsrContexts). Setting it here would accidentally enable
-	// FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_PQ (also bit 2), causing FSR3 to treat
-	// SDR color as HDR PQ and breaking temporal accumulation.
-	dispatchDesc.flags = (params.debugMode == 1 ? FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW : 0)
-	    | FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
-
-
-	// DIAG: log the actual dispatch params once per ~30 stereo frames per eye
-	{
-		static int s_fsr3DispDiag[2] = { 0, 0 };
-		s_fsr3DispDiag[eyeIdx]++;
-		if (s_fsr3DispDiag[eyeIdx] % 30 == 0) {
-			OOVR_LOGF("FSR3-DISPATCH: eye=%d frame=%d jitter=(%.4f,%.4f) mvScale=(%.3f,%.3f) "
-			          "render=%ux%u upscale=%ux%u dt=%.3fms sharpening=%d sharp=%.3f reset=%d",
-			    eyeIdx, s_fsr3DispDiag[eyeIdx],
-			    dispatchDesc.jitterOffset.x, dispatchDesc.jitterOffset.y,
-			    dispatchDesc.motionVectorScale.x, dispatchDesc.motionVectorScale.y,
-			    dispatchDesc.renderSize.width, dispatchDesc.renderSize.height,
-			    dispatchDesc.upscaleSize.width, dispatchDesc.upscaleSize.height,
-			    dispatchDesc.frameTimeDelta,
-			    dispatchDesc.enableSharpening ? 1 : 0, dispatchDesc.sharpness,
-			    dispatchDesc.reset ? 1 : 0);
-		}
-	}
-
-	// Record FSR 3 commands onto our command list
-	ffxReturnCode_t rc = m_ffxDispatch(&contexts[eyeIdx], &dispatchDesc.header);
-	if (rc != 0) {
-		OOVR_LOGF("%s: ffxDispatch eye=%d failed (rc=%u)",
-		    warpContext ? "FSR3 warp" : "FSR3", eyeIdx, rc);
-		cmdList->Close();
-		ctx4->Release();
-		return false;
-	}
-
-	// Close and execute
-	cmdList->Close();
-	ID3D12CommandList* cmdLists[] = { cmdList };
-	m_cmdQueue->ExecuteCommandLists(1, cmdLists);
-
-	// ── Step 5: SYNCHRONOUS wait — DX12 must finish before DX11 reads output ──
-	// (Temporary for debugging: eliminates 1-frame delay to test visual correctness)
-
-	m_cmdQueue->Signal(m_d3d12Fence, ++m_fenceValue);
-	m_eyeFence[eyeIdx] = m_fenceValue;
-
-	// DX11 GPU waits for DX12 completion (synchronous — ensures output is ready NOW)
-	ctx4->Wait(m_d3d11Fence, m_fenceValue);
-
-	ctx4->Release();
-
-	// Output is in outputDX12[writeBuf] / outputDX11[writeBuf] — ready to read immediately
-	// (No double-buffering for now: always read what we just wrote)
-	// Warp dispatches must not touch game-output bookkeeping.
-	if (!warpContext) {
-		m_outputWrite[eyeIdx] = writeBuf; // Keep pointing to current buffer for GetOutputDX11
-		m_hasOutput[eyeIdx] = true;
-	}
-	return true;
-}
-
-ID3D11Texture2D* Fsr3Upscaler::GetOutputDX11(int eyeIdx) const
-{
-	if (eyeIdx < 0 || eyeIdx > 1) return nullptr;
-	// Synchronous mode: return the buffer we just wrote to (DX12 already completed)
-	return m_eye[eyeIdx].outputDX11[m_outputWrite[eyeIdx]];
-}
-
-ID3D11Texture2D* Fsr3Upscaler::GetWarpOutputDX11(int eyeIdx) const
-{
-	if (eyeIdx < 0 || eyeIdx > 1) return nullptr;
-	return m_eye[eyeIdx].warpOutputDX11;
-}
-
-#endif // defined(SUPPORT_DX) && defined(SUPPORT_DX11) && defined(OC_HAS_FSR3)
+ID3D11Texture2D* Fsr3Upscaler::GetOutputDX11(int eye) const
+{ return eye>=0 && eye<2 && m_history[eye].valid ? m_eye[eye].outputDX11 : nullptr; }
+ID3D11Texture2D* Fsr3Upscaler::GetWarpOutputDX11(int eye) const
+{ return eye>=0 && eye<2 && m_history[eye+2].valid ? m_eye[eye].warpOutputDX11 : nullptr; }
+#endif

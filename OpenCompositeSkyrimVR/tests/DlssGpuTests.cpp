@@ -109,7 +109,7 @@ try {
         Require(upscaler.Dispatch(eye,ctx.Get(),p), "DLSS dispatch failed");
         Require(dlssTestRecorder.last.reset == reset,"Unexpected history reset");
         Require(dlssTestRecorder.last.handleIndex == eye,"Wrong NGX handle");
-        Require(dlssTestRecorder.last.featureFlags == dlss_contract::FeatureFlags(p.depthInverted,p.motionVectorsJittered),
+        Require(dlssTestRecorder.last.featureFlags == dlss_contract::FeatureFlags(p.depthInverted,p.motionVectorsJittered,p.highDynamicRange),
             "Wrong depth/motion feature flags");
     };
     dispatch(0,true);
@@ -163,6 +163,20 @@ try {
     Require(!upscaler.Dispatch(-1,ctx.Get(),p),"Negative eye index accepted");
     Require(!upscaler.DispatchWarp(2,ctx.Get(),p),"Invalid warp eye accepted");
     Require(!upscaler.GetOutputDX11(99),"Invalid output eye accepted");
+    p.depth=z.Get();p.depthSourceRegion=nullptr;
+    p.motionVectors=z.Get();
+    Require(!upscaler.Dispatch(0,ctx.Get(),p),"Wrong motion format accepted");
+    p.motionVectors=mv.Get();dispatch(0,true);
+    auto srgb=Texture(device.Get(),w*2,h,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,rgba.data(),w*8);
+    p.color=srgb.Get();dispatch(0,false);
+    std::vector<uint16_t> hdr(w*2*h*4,0x3c00); // linear 1.0 in every RGBA16F component
+    auto hdrColor=Texture(device.Get(),w*2,h,DXGI_FORMAT_R16G16B16A16_FLOAT,hdr.data(),w*2*8);
+    p.color=hdrColor.Get();p.highDynamicRange=true;dispatch(0,true);
+    D3D11_TEXTURE2D_DESC hdrDesc{};upscaler.GetOutputDX11(0)->GetDesc(&hdrDesc);
+    Require(hdrDesc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT,"HDR output silently quantized to RGBA8");
+    p.color=color.Get();p.highDynamicRange=false;dispatch(0,true);
+    p.outputWidth=w;p.outputHeight=h;dispatch(0,true);
+    Require(dlssTestRecorder.last.preset==4,"Equal input/output dimensions must use DLAA");
     upscaler.Shutdown(); upscaler.Shutdown(); // no double NGX shutdown
     std::cout << "DLSS production-wrapper GPU tests passed; evaluations="
         << dlssTestRecorder.evaluations << ", rightRGB=" << rgb[0] << "," << rgb[1] << "," << rgb[2] << "\n";

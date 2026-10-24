@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -5052,7 +5052,7 @@ namespace OpenCompositeConfigurator
                 _nudDlssJitterScale = new NumericUpDown
                 {
                     Location = new Point(220, ap), Width = 65,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 1.00m, Value = 0.40m,
+                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 1.00m, Value = 1.00m,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White,
                     Enabled = false
                 };
@@ -5210,20 +5210,21 @@ namespace OpenCompositeConfigurator
                 _nudFsr3JitterScale = new NumericUpDown
                 {
                     Location = new Point(120, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 1.00m, Value = 0.30m,
+                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 1.00m, Value = 1.00m,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 fsrAdv.Controls.Add(_nudFsr3JitterScale);
-                var lblJitterDesc = MakeLabel("Sub-pixel jitter amplitude (lower = more stable, less temporal detail).", 195, ap + 3, advW - 211);
+                var lblJitterDesc = MakeLabel("Sub-pixel coverage. Use 1.0 for full temporal detail; lower values undersample.", 195, ap + 3, advW - 211);
                 lblJitterDesc.ForeColor = Color.FromArgb(130, 130, 130);
                 lblJitterDesc.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
                 fsrAdv.Controls.Add(lblJitterDesc);
                 ap += 26;
 
                 // Jitter Cancellation checkbox
-                _chkFsr3JitterCancellation = MakeCheckBox("MV Jitter Cancellation", 20, ap);
+                _chkFsr3JitterCancellation = MakeCheckBox("Automatic jitter correction", 20, ap);
+                _chkFsr3JitterCancellation.Enabled = false;
                 fsrAdv.Controls.Add(_chkFsr3JitterCancellation);
-                var lblJcDesc = MakeLabel("Game MVs include jitter \u2014 FSR3 compensates. Disable if you see double-jitter artifacts.", 224, ap + 3, advW - 240);
+                var lblJcDesc = MakeLabel("Correction follows the motion-vector source automatically.", 224, ap + 3, advW - 240);
                 lblJcDesc.ForeColor = Color.FromArgb(130, 130, 130);
                 lblJcDesc.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
                 fsrAdv.Controls.Add(lblJcDesc);
@@ -5249,7 +5250,7 @@ namespace OpenCompositeConfigurator
                 _nudFsr3ReactivenessScale = new NumericUpDown
                 {
                     Location = new Point(120, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.10m, Minimum = 0.00m, Maximum = 8.00m, Value = 2.00m,
+                    DecimalPlaces = 2, Increment = 0.10m, Minimum = 0.00m, Maximum = 8.00m, Value = 1.00m,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 fsrAdv.Controls.Add(_nudFsr3ReactivenessScale);
@@ -5258,7 +5259,7 @@ namespace OpenCompositeConfigurator
                 _nudFsr3ShadingChangeScale = new NumericUpDown
                 {
                     Location = new Point(272, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.10m, Minimum = 0.00m, Maximum = 8.00m, Value = 2.00m,
+                    DecimalPlaces = 2, Increment = 0.10m, Minimum = 0.00m, Maximum = 8.00m, Value = 1.00m,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 fsrAdv.Controls.Add(_nudFsr3ShadingChangeScale);
@@ -5267,7 +5268,7 @@ namespace OpenCompositeConfigurator
                 _nudFsr3AccumulationPerFrame = new NumericUpDown
                 {
                     Location = new Point(448, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 1.00m, Value = 0.20m,
+                    DecimalPlaces = 3, Increment = 0.05m, Minimum = 0.00m, Maximum = 1.00m, Value = 0.333m,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 fsrAdv.Controls.Add(_nudFsr3AccumulationPerFrame);
@@ -5714,7 +5715,7 @@ namespace OpenCompositeConfigurator
             _nudFsr3MipBiasOffset = new NumericUpDown
             {
                 Location = new Point(leftMargin + 465, y), Width = 70,
-                DecimalPlaces = 2, Increment = 0.05m, Minimum = -3.00m, Maximum = 3.00m, Value = 1.00m,
+                DecimalPlaces = 2, Increment = 0.05m, Minimum = -3.00m, Maximum = 3.00m, Value = -1.00m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             container.Controls.Add(_nudFsr3MipBiasOffset);
@@ -7234,7 +7235,7 @@ namespace OpenCompositeConfigurator
                 _nudDlssRenderScaleOverride.Value = (decimal)Math.Clamp(drso, 0f, 1f);
             if (float.TryParse(_ini.Get("", "dlssMvScale", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float dmv))
                 _nudDlssMvScale.Value = (decimal)Math.Clamp(dmv, 0f, 2f);
-            if (float.TryParse(_ini.Get("", "dlssJitterScale", "0.4"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float djs))
+            if (float.TryParse(_ini.Get("", "dlssJitterScale", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float djs))
                 _nudDlssJitterScale.Value = (decimal)Math.Clamp(djs, 0f, 1f);
             _chkDlssNgxVerboseLogging.Checked = ParseBool(_ini.Get("", "dlssNgxVerboseLogging", "false"));
             { bool en = _chkDlssEnabled.Checked; _cmbDlssPreset.Enabled = en; _cmbDlssModel.Enabled = en; _nudDlssRenderScaleOverride.Enabled = en; _nudDlssMvScale.Enabled = en; _nudDlssJitterScale.Enabled = en; }
@@ -7278,17 +7279,17 @@ namespace OpenCompositeConfigurator
                 _triggerMax = Math.Clamp(tmax, 0.5f, 1.0f);
             if (float.TryParse(_ini.Get("", "fsr3Sharpness", "0.3"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f3s))
                 _nudFsr3Sharpness.Value = (decimal)Math.Clamp(f3s, 0f, 1f);
-            if (float.TryParse(_ini.Get("", "fsr3JitterScale", "0.3"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fjs))
+            if (float.TryParse(_ini.Get("", "fsr3JitterScale", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fjs))
                 _nudFsr3JitterScale.Value = (decimal)Math.Clamp(fjs, 0f, 1f);
-            _chkFsr3JitterCancellation.Checked = ParseBool(_ini.Get("", "fsr3JitterCancellation", "false"));
+            _chkFsr3JitterCancellation.Checked = true;
             _chkFsr3CameraMV.Checked = ParseBool(_ini.Get("", "fsr3CameraMV", "true"));
             if (float.TryParse(_ini.Get("", "fsr3ViewToMeters", "0.01428"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fv2m))
                 _nudFsr3ViewToMeters.Value = (decimal)Math.Clamp(fv2m, 0.001f, 0.1f);
-            if (float.TryParse(_ini.Get("", "fsr3ReactivenessScale", "2.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float frct))
+            if (float.TryParse(_ini.Get("", "fsr3ReactivenessScale", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float frct))
                 _nudFsr3ReactivenessScale.Value = (decimal)Math.Clamp(frct, 0f, 8f);
-            if (float.TryParse(_ini.Get("", "fsr3ShadingChangeScale", "2.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fshade))
+            if (float.TryParse(_ini.Get("", "fsr3ShadingChangeScale", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fshade))
                 _nudFsr3ShadingChangeScale.Value = (decimal)Math.Clamp(fshade, 0f, 8f);
-            if (float.TryParse(_ini.Get("", "fsr3AccumulationPerFrame", "0.20"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float facc))
+            if (float.TryParse(_ini.Get("", "fsr3AccumulationPerFrame", "0.333"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float facc))
                 _nudFsr3AccumulationPerFrame.Value = (decimal)Math.Clamp(facc, 0f, 1f);
             if (int.TryParse(_ini.Get("", "fsr3DebugMode", "0"), out int fdbg))
                 _cmbFsr3DebugMode.SelectedIndex = Math.Clamp(fdbg, 0, _cmbFsr3DebugMode.Items.Count - 1);
@@ -7338,7 +7339,7 @@ namespace OpenCompositeConfigurator
                 _nudMipBiasOffset.Value = (decimal)Math.Clamp(mbo, -3f, 3f);
             if (float.TryParse(_ini.Get("", "dlssMipBiasOffset", "0.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float dmbo))
                 _nudDlssMipBiasOffset.Value = (decimal)Math.Clamp(dmbo, -3f, 3f);
-            if (float.TryParse(_ini.Get("", "fsr3MipBiasOffset", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fmbo))
+            if (float.TryParse(_ini.Get("", "fsr3MipBiasOffset", "-1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fmbo))
                 _nudFsr3MipBiasOffset.Value = (decimal)Math.Clamp(fmbo, -3f, 3f);
             {
                 bool en = _chkMipBiasEnabled.Checked;
@@ -7556,12 +7557,12 @@ namespace OpenCompositeConfigurator
             _ini.Set("", "triggerMax", _triggerMax.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "fsr3Sharpness", _nudFsr3Sharpness.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "fsr3JitterScale", _nudFsr3JitterScale.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-            _ini.Set("", "fsr3JitterCancellation", _chkFsr3JitterCancellation.Checked ? "true" : "false");
+            _ini.Remove("", "fsr3JitterCancellation"); // Runtime derives this from the actual input.
             _ini.Set("", "fsr3CameraMV", _chkFsr3CameraMV.Checked ? "true" : "false");
             _ini.Set("", "fsr3ViewToMeters", _nudFsr3ViewToMeters.Value.ToString("0.00000", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "fsr3ReactivenessScale", _nudFsr3ReactivenessScale.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "fsr3ShadingChangeScale", _nudFsr3ShadingChangeScale.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-            _ini.Set("", "fsr3AccumulationPerFrame", _nudFsr3AccumulationPerFrame.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+            _ini.Set("", "fsr3AccumulationPerFrame", _nudFsr3AccumulationPerFrame.Value.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "fsr3DebugMode", _cmbFsr3DebugMode.SelectedIndex.ToString());
 
             // CAS settings

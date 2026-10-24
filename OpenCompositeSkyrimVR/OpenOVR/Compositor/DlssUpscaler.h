@@ -47,6 +47,8 @@ public:
 		int debugMode;                       ///< 0=off, 2=bypass (raw game image)
 		bool captureTemporalAFW = false;     ///< Diagnostic provenance; does not alter evaluation
 		bool depthInverted = false;          ///< Skyrim's captured hardware depth is standard Z
+		bool highDynamicRange = false;
+		float preExposure = 1.0f;
 		bool motionVectorsJittered = false;  ///< Camera motion excludes projection jitter
 	};
 
@@ -78,7 +80,7 @@ private:
 	bool EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
 	    const DispatchParams& params);
 	void DestroyFeature(int eyeIdx);
-	bool EnsureOutputTexture(int eyeIdx, uint32_t outputW, uint32_t outputH);
+	bool EnsureOutputTexture(int eyeIdx, uint32_t outputW, uint32_t outputH, DXGI_FORMAT format);
 	void DestroyOutputTexture(int eyeIdx);
 	bool EnsureStagingTextures(uint32_t renderW, uint32_t renderH,
 	    ID3D11Texture2D* colorSrc, ID3D11Texture2D* mvSrc, ID3D11Texture2D* depthSrc);
@@ -104,6 +106,7 @@ private:
 	// Per-eye output texture (display resolution, UA-bindable for DLSS write)
 	// [0-1] = game output, [2-3] = warp output
 	ID3D11Texture2D* m_output[kHandleCount] = {};
+	DXGI_FORMAT m_outputFormat[kHandleCount] = {};
 
 	// Staging textures for per-eye copy from stereo-combined inputs
 	ID3D11Texture2D* m_stagingColor = nullptr;

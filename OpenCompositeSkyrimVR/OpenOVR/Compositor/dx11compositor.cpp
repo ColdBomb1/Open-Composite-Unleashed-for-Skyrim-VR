@@ -50,6 +50,8 @@
 
 #include "../Misc/Config.h"
 #include "../Misc/MipBiasHook.h"
+#include "TemporalProjection.h"
+#include "TemporalMotion.h"
 #include "../Misc/xr_ext.h"
 #include "generated/static_bases.gen.h"
 
@@ -1189,6 +1191,8 @@ static std::chrono::steady_clock::time_point s_fsr3LastFrameTime;
 static float s_fsr3CameraFovY = 1.57f; // Radians, updated from XR view each frame
 #endif
 static bool s_fsr3FirstDispatch = true;
+static bool s_fsr3MainOutputFresh[2] = {};
+static temporal_projection::Jitter s_submittedRasterJitter[2], s_previousRasterJitter[2];
 static float s_fsr3RenderJitterX = 0.0f; // Jitter that was applied to current frame's rendering
 static float s_fsr3RenderJitterY = 0.0f;
 static uint8_t s_temporalJitterSubmittedEyeMask = 0;
@@ -2829,6 +2833,7 @@ static ID3D11Buffer* s_reactiveMaskCB = nullptr;
 // Uses depth buffer + current/previous view-projection matrices to compute per-pixel
 // screen-space motion in UV space — directly usable by FSR3 temporal upscaler.
 static ID3D11ComputeShader* s_cameraMVCS = nullptr;
+static ID3D11ComputeShader* s_temporalMVCS = nullptr;
 static ID3D11Texture2D* s_cameraMVTex = nullptr;
 static ID3D11UnorderedAccessView* s_cameraMVUAV = nullptr;
 static ID3D11Texture2D* s_cameraMVResidualTex = nullptr;
@@ -4221,7 +4226,8 @@ static bool GenerateReactiveMask(ID3D11DeviceContext* context, ID3D11ShaderResou
     float depthFalloffStart = 0.0f, float depthFalloffEnd = 0.0f)
 {
 	D3D11_MAPPED_SUBRESOURCE mapped;
-	if (SUCCEEDED(context->Map(s_reactiveMaskCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+	if (FAILED(context->Map(s_reactiveMaskCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+	{
 		float* cb = (float*)mapped.pData;
 		cb[0] = baseReactiveness;
 		cb[1] = edgeBoost;
@@ -4301,7 +4307,7 @@ static ID3D11Texture2D* GenerateASWWarpReactiveMask(ID3D11Device* device,
 	                                       : oovr_global_configuration.Fsr3ReactiveDepthFalloffEnd();
 	const float colorBoost = dlssBias ? 0.0f : oovr_global_configuration.Fsr3ReactiveColorBoost();
 
-	GenerateReactiveMask(context, depthSRV, colorSRV,
+	const bool generated = GenerateReactiveMask(context, depthSRV, colorSRV,
 	    width, height, width, height, 0, 0,
 	    base, edgeBoost, 0.005f, 30.0f,
 	    colorBoost,
@@ -4309,7 +4315,7 @@ static ID3D11Texture2D* GenerateASWWarpReactiveMask(ID3D11Device* device,
 	    oovr_global_configuration.Fsr3ReactiveColorScale(),
 	    depthFalloffStart, depthFalloffEnd);
 
-	return s_reactiveMaskTex;
+	return generated ? s_reactiveMaskTex : nullptr;
 }
 
 // ── Camera MV matrix helpers + generation ──
@@ -4631,11 +4637,12 @@ static bool GenerateCameraMVs(ID3D11DeviceContext* context, ID3D11ShaderResource
     int depthOffsetX, int depthOffsetY, float jitterDeltaUVx, float jitterDeltaUVy,
     float currJitterUVx, float currJitterUVy,
     ID3D11ShaderResourceView* gameMVSRV, int gameMVOffsetX, int gameMVOffsetY,
-    bool useGameMV, bool enableStats, int eyeForStats)
+    bool useGameMV, bool enableStats, int eyeForStats, bool temporal = false)
 {
 	// Update constant buffer: clipToClip + params = 112 bytes
 	D3D11_MAPPED_SUBRESOURCE mapped;
-	if (SUCCEEDED(context->Map(s_cameraMVCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+	if (FAILED(context->Map(s_cameraMVCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+	{
 		float* cb = (float*)mapped.pData;
 		int32_t* cbi = (int32_t*)mapped.pData;
 		uint32_t* cbu = (uint32_t*)mapped.pData;
@@ -4672,7 +4679,7 @@ static bool GenerateCameraMVs(ID3D11DeviceContext* context, ID3D11ShaderResource
 		context->ClearUnorderedAccessViewUint(s_cameraMVStatsUAV, zero);
 	}
 
-	context->CSSetShader(s_cameraMVCS, nullptr, 0);
+	context->CSSetShader(temporal ? s_temporalMVCS : s_cameraMVCS, nullptr, 0);
 	ID3D11ShaderResourceView* srvs[2] = { depthSRV, gameMVSRV };
 	context->CSSetShaderResources(0, 2, srvs);
 	ID3D11UnorderedAccessView* uavs[4] = { s_cameraMVUAV, s_cameraMVResidualUAV, s_cameraMVFallbackMaskUAV, s_cameraMVStatsUAV };
@@ -4702,6 +4709,57 @@ static bool GenerateCameraMVs(ID3D11DeviceContext* context, ID3D11ShaderResource
 }
 
 // ── MV Dilation (3x3 closest-depth) ──
+
+
+// The renderer matrices already contain projection jitter. Reconstruct from the
+// raster pixel with those matrices and remove only the jitter displacement from
+// the final motion. This also keeps the depth and motion samples co-located.
+static temporal_projection::Lens ReadTemporalLens(int eye)
+{
+    temporal_projection::Lens lens{};
+    if (s_pBridge && s_pBridge->rssBasePtr) {
+        const auto* camera=reinterpret_cast<const uint8_t*>(
+            static_cast<uintptr_t>(s_pBridge->rssBasePtr))+0x3E0+eye*0x250;
+        temporal_projection::ExtractLens(reinterpret_cast<const float*>(camera+0x30),
+            reinterpret_cast<const float*>(camera+0x130),lens);
+    }
+    return lens;
+}
+static ID3D11Texture2D* BuildTemporalMotion(ID3D11Device* device,ID3D11DeviceContext* context,
+    ID3D11Texture2D* depth,ID3D11Texture2D* motion,ID3D11ShaderResourceView* motionSRV,
+    uint32_t width,uint32_t height,int eye)
+{
+    if (!depth || !s_pBridge || !s_pBridge->rssBasePtr
+        || !oovr_global_configuration.Fsr3CameraMV()) return nullptr;
+    D3D11_TEXTURE2D_DESC dd{},md{};depth->GetDesc(&dd);
+    if (motion)motion->GetDesc(&md);
+    if(dd.Height!=height || (dd.Width!=width && dd.Width!=width*2))return nullptr;
+    const int depthX=dd.Width==width*2?eye*width:0;
+    const bool nativeValid=motionSRV && md.Format==DXGI_FORMAT_R16G16_FLOAT
+        && md.Height==height && (md.Width==width || md.Width==width*2);
+    const int motionX=md.Width==width*2?eye*width:0;
+    const auto* rss=reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(s_pBridge->rssBasePtr));
+    const auto* camera=rss+0x3E0+eye*0x250;
+    float transform[16]{};
+    if(!temporal_projection::ClipToPrevious(
+        reinterpret_cast<const float*>(camera+0x130),reinterpret_cast<const float*>(camera+0x170),
+        reinterpret_cast<const float*>(rss+0x3A4+eye*12),reinterpret_cast<const float*>(rss+0x3BC+eye*12),
+        transform) || !EnsureCameraMVResources(device,width,height))return nullptr;
+    if(!s_temporalMVCS) {
+        ComPtr<ID3DBlob> blob;
+        if(!CompileOrLoadCached(kTemporalMotionHLSL,sizeof(kTemporalMotionHLSL)-1,
+            "CS_TemporalMV","cs_5_0",0,&blob))return nullptr;
+        if(FAILED(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),
+            nullptr,&s_temporalMVCS)))return nullptr;
+    }
+    auto* depthSRV=GetOrCreateCameraMVDepthSRV(device,depth);
+    if(!depthSRV)return nullptr;
+    const auto current=s_submittedRasterJitter[eye],previous=s_previousRasterJitter[eye];
+    if(!GenerateCameraMVs(context,depthSRV,width,height,transform,depthX,0,
+        previous.x-current.x,previous.y-current.y,0,0,motionSRV,motionX,0,
+        nativeValid && oovr_global_configuration.ActorMV(),false,eye,true))return nullptr;
+    return s_cameraMVTex; // raw, undilated motion: each SDK does its own dilation
+}
 
 static bool EnsureMVDilateResources(ID3D11Device* device, uint32_t w, uint32_t h)
 {
@@ -5029,9 +5087,7 @@ float g_fsr3CameraFar = 100000.0f;
 #ifdef OC_HAS_FSR3
 static bool Fsr3TemporalRequested()
 {
-	return oovr_global_configuration.FsrEnabled()
-	    && (oovr_global_configuration.FsrRenderScale() < 0.99f
-	        || oovr_global_configuration.FsrNativeAA());
+	return oovr_global_configuration.FsrEnabled();
 }
 
 static float Fsr3EffectiveRenderScale()
@@ -5100,9 +5156,7 @@ static bool TemporalUpscalerRequestedForMipBias(float& renderScale, MipBiasUpsca
 #endif
 
 #ifdef OC_HAS_DLSS
-	if (oovr_global_configuration.DlssEnabled()
-	    && (oovr_global_configuration.FsrRenderScale() < 0.99f
-	        || oovr_global_configuration.DlssPreset() == 4)) {
+	if (oovr_global_configuration.DlssEnabled()) {
 		renderScale = oovr_global_configuration.FsrRenderScale();
 		upscaler = MipBiasUpscaler::Dlss;
 		return true;
@@ -5466,13 +5520,14 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 		}
 
 		// No jitter in warp output → zero jitter delta and zero current jitter
-		GenerateCameraMVs(p.ctx, depthSRV, p.renderW, p.renderH,
+		const bool generated = GenerateCameraMVs(p.ctx, depthSRV, p.renderW, p.renderH,
 		    clipToClip,
 		    0, 0,           // depthOffset: 0 (per-eye texture)
 		    0.0f, 0.0f,     // jitterDeltaUV: 0 (no jitter in warp)
 		    0.0f, 0.0f,     // currJitterUV: 0 (no jitter in warp)
 		    nullptr, 0, 0,  // no game MVs
 		    false, false, p.eye);
+		if (!generated) { dev->Release(); return false; }
 		mvTex = s_cameraMVTex;
 	}
 
@@ -5569,8 +5624,12 @@ static bool DlssWarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p, ID3
 static bool Fsr3WarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p,
     ID3D11Texture2D** outResult)
 {
-	if (!s_fsr3Upscaler || !s_fsr3Upscaler->IsReady() || !p.warpedColor || !outResult)
-		return false;
+	if (!s_fsr3Upscaler || p.eye<0 || p.eye>1) return false;
+    struct Attempt {
+        Fsr3Upscaler* upscaler;int eye;bool accepted=false;
+        ~Attempt() { if (!accepted) upscaler->InvalidateHistory(eye+2); }
+    } attempt{s_fsr3Upscaler,p.eye};
+    if (!s_fsr3Upscaler->IsReady() || !p.warpedColor || !p.ctx || !outResult) return false;
 	*outResult = nullptr;
 
 	ID3D11Device* dev = nullptr;
@@ -5609,13 +5668,14 @@ static bool Fsr3WarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p,
 			return false;
 		}
 
-		GenerateCameraMVs(p.ctx, depthSRV, p.renderW, p.renderH,
+		const bool generated = GenerateCameraMVs(p.ctx, depthSRV, p.renderW, p.renderH,
 		    clipToClip,
 		    0, 0,
 		    0.0f, 0.0f,
 		    0.0f, 0.0f,
 		    nullptr, 0, 0,
 		    false, false, p.eye);
+		if (!generated) { dev->Release(); return false; }
 		mvTex = s_cameraMVTex;
 	}
 
@@ -5633,14 +5693,19 @@ static bool Fsr3WarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p,
 	params.reactiveSourceRegion = nullptr;
 	params.jitterX = 0.0f;
 	params.jitterY = 0.0f;
-	params.deltaTimeMs = 11.1f;
+	static std::chrono::steady_clock::time_point previousWarp[2];
+    const auto warpNow=std::chrono::steady_clock::now();
+    params.deltaTimeMs=previousWarp[p.eye].time_since_epoch().count()>0
+        ? std::clamp(std::chrono::duration<float,std::milli>(warpNow-previousWarp[p.eye]).count(),1.f,100.f)
+        : 22.2f;
+    previousWarp[p.eye]=warpNow;
 	params.renderWidth = p.renderW;
 	params.renderHeight = p.renderH;
 	params.outputWidth = p.outputW;
 	params.outputHeight = p.outputH;
 	params.cameraNear = p.nearZ;
 	params.cameraFar = p.farZ;
-	params.cameraFovY = fabsf(p.cachedFov.angleUp) + fabsf(p.cachedFov.angleDown);
+	params.cameraFovY = 2.0f * atanf((tanf(p.cachedFov.angleUp)-tanf(p.cachedFov.angleDown))*0.5f);
 	params.sharpness = oovr_global_configuration.Fsr3Sharpness();
 	params.reset = oovr_global_configuration.ASWUpscalerReset()
 	    || (!hasValidMVs && !aswProvidedMVs);
@@ -5676,7 +5741,8 @@ static bool Fsr3WarpUpscaleCallback(const ASWProvider::WarpUpscaleParams& p,
 	}
 
 	*outResult = s_fsr3Upscaler->GetWarpOutputDX11(p.eye);
-	return (*outResult != nullptr);
+	attempt.accepted=(*outResult != nullptr);
+	return attempt.accepted;
 }
 #endif
 
@@ -6347,7 +6413,6 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
 #ifdef OC_HAS_DLSS
 	bool dlssNeedsInflation = !fsrActive && s_dlssUpscaler && s_dlssUpscaler->IsReady()
 	    && oovr_global_configuration.DlssEnabled()
-	    && (oovr_global_configuration.FsrRenderScale() < 0.99f || oovr_global_configuration.DlssPreset() == 4)
 	    && !cube && !isOverlay;
 #else
 	bool dlssNeedsInflation = false;
@@ -6358,7 +6423,7 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
 	if (fsrActive || dlssNeedsInflation) {
 		// FSR / DLSS: inflate swapchain to display resolution so the
 		// upscaler has room to write the full-res output.
-		float invScale = 1.0f / std::max(0.5f, Fsr3EffectiveRenderScale());
+		float invScale = 1.0f / std::max(0.33f, Fsr3EffectiveRenderScale());
 		outWidth = (uint32_t)(srcDesc.Width * invScale);
 		outHeight = (uint32_t)(srcDesc.Height * invScale);
 	}
@@ -6827,9 +6892,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 #endif
 #ifdef OC_HAS_DLSS
 	bridgeResourcesNeeded = bridgeResourcesNeeded ||
-	    (!isOverlay && oovr_global_configuration.DlssEnabled() &&
-	        (oovr_global_configuration.FsrRenderScale() < 0.99f ||
-	            oovr_global_configuration.DlssPreset() == 4));
+	    (!isOverlay && oovr_global_configuration.DlssEnabled());
 #endif
 	OCBridgeResourceSnapshot localBridgeResources;
 	const auto& bridgeResources =
@@ -7214,7 +7277,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 					if (EnsureReactiveMaskResources(device, perEyeRenderW, perEyeRenderH)) {
 						auto* rmDepthSRV = GetOrCreateReactiveMaskDepthSRV(device, depthTex);
 						if (rmDepthSRV) {
-							GenerateReactiveMask(context, rmDepthSRV, rmColorSRV,
+							const bool generated = GenerateReactiveMask(context, rmDepthSRV, rmColorSRV,
 							    perEyeRenderW, perEyeRenderH,
 							    perEyeRenderW, perEyeRenderH,
 							    reactiveDepthOffX, reactiveDepthOffY,
@@ -7227,7 +7290,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 							    oovr_global_configuration.Fsr3ReactiveColorScale(),
 							    oovr_global_configuration.Fsr3ReactiveDepthFalloffStart(),
 							    oovr_global_configuration.Fsr3ReactiveDepthFalloffEnd());
-							reactiveMaskTex = s_reactiveMaskTex;
+							reactiveMaskTex = generated ? s_reactiveMaskTex : nullptr;
 							{
 								static bool s = false;
 								if (!s) {
@@ -7244,221 +7307,8 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 					}
 				}
 
-				// ── Camera MV generation ──
-				// RSS VP from RendererShadowState captures HMD rotation, HMD tracking,
-				// and thumbstick locomotion. Double-precision clip-to-clip reprojection
-				// avoids float32 catastrophic cancellation from large game-unit coordinates.
-				//
-				// RendererShadowState layout (VR):
-				//   +0x3E0: cameraData (EYE_POSITION<ViewData, 2>), each ViewData = 0x250
-				//     ViewData+0x130: viewProjMatrixUnjittered (4x4 row-major)
-				ID3D11Texture2D* cameraMVTex = nullptr;
-				if (depthTex && oovr_global_configuration.Fsr3CameraMV()
-				    && s_pBridge && s_pBridge->rssBasePtr) {
-					int eye = s_currentEyeIdx;
-					const uint8_t* rssBase = reinterpret_cast<const uint8_t*>(
-					    static_cast<uintptr_t>(s_pBridge->rssBasePtr));
-
-					// Game matrices are DirectX row-major (row-vector: clip = v * M).
-					// Our column-vector convention needs M^T. Row-major raw bytes
-					// reinterpreted as column-major ARE the transpose — just memcpy.
-					const float* rssVPRM = reinterpret_cast<const float*>(
-					    rssBase + 0x3E0 + eye * 0x250 + 0x130);
-					float curVP[16];
-					memcpy(curVP, rssVPRM, sizeof(curVP));
-
-					// Store UNADJUSTED curVP for next frame BEFORE locomotion injection.
-					// prevVP must be in the unadjusted coordinate space so that next frame's
-					// locomotion delta is correctly computed from the raw RSS matrices.
-					float unadjustedCurVP[16];
-					memcpy(unadjustedCurVP, curVP, sizeof(curVP));
-
-					// ── Locomotion injection ──
-					// Skyrim uses camera-relative rendering: the VP matrix origin shifts
-					// with the FULL camera position each frame. prevVP * inv(curVP) only
-					// captures rotation — ALL camera translation is invisible.
-					//
-					// Horizontal (dx, dy): from actorPos — stick locomotion only.
-					// Vertical (dz): from NiCamera::world.translate.z — includes terrain,
-					// jumping, walk-cycle camera bob, AND HMD physical tracking. Single
-					// float read, no matrix extraction noise.
-					if (eye == 0) {
-						s_cmvLocoDx = 0.0f; s_cmvLocoDy = 0.0f; s_cmvLocoDz = 0.0f;
-
-						// Horizontal (dx,dy) from actorPos
-						if (s_pBridge->actorPosPtr) {
-							const float* actorPos = reinterpret_cast<const float*>(
-							    static_cast<uintptr_t>(s_pBridge->actorPosPtr));
-							float px = actorPos[0], py = actorPos[1];
-							if (s_cmvHasPrevActorPos) {
-								float dx = px - s_cmvPrevActorPos[0];
-								float dy = py - s_cmvPrevActorPos[1];
-								float hDist2 = dx * dx + dy * dy;
-								if (hDist2 > 0.0001f && hDist2 < 225.0f) {
-									s_cmvLocoDx = dx; s_cmvLocoDy = dy;
-								}
-							}
-							s_cmvPrevActorPos[0] = px;
-							s_cmvPrevActorPos[1] = py;
-							s_cmvHasPrevActorPos = true;
-						}
-
-						// Vertical (dz) from NiCamera world position Z.
-						// Captures terrain + jumping + walk-cycle bob + HMD tracking.
-						if (s_pBridge->cameraPosPtr) {
-							const float* camPos = reinterpret_cast<const float*>(
-							    static_cast<uintptr_t>(s_pBridge->cameraPosPtr));
-							float cz = camPos[2]; // NiCamera::world.translate.z
-							if (s_cmvHasPrevCamZ) {
-								float dz = cz - s_cmvPrevCamZ;
-								if (fabsf(dz) < 50.0f) {
-									s_cmvLocoDz = dz;
-								}
-							}
-							s_cmvPrevCamZ = cz;
-							s_cmvHasPrevCamZ = true;
-						}
-
-						{
-							static int s_locoLog = 0;
-							if ((s_locoLog < 30 || s_locoLog % 300 == 0)
-							    && (s_cmvLocoDx != 0.0f || s_cmvLocoDy != 0.0f || s_cmvLocoDz != 0.0f)) {
-								OOVR_LOGF("CameraMV LOCO: hDelta(%.4f,%.4f) vDelta(%.4f) camZ=%.2f",
-								    s_cmvLocoDx, s_cmvLocoDy, s_cmvLocoDz, s_cmvPrevCamZ);
-							}
-							s_locoLog++;
-						}
-					}
-
-					// Apply locomotion injection to curVP (OFF by default — see fsr3LocoInjection
-					// in Config.h. The raw VP delta already carries camera translation, so this
-					// double-counted it and produced the FSR/ASW+MV double image while moving.)
-					if (oovr_global_configuration.Fsr3LocoInjection()
-					    && (s_cmvLocoDx != 0.0f || s_cmvLocoDy != 0.0f || s_cmvLocoDz != 0.0f)) {
-						InjectLocoIntoVP(curVP, s_cmvLocoDx, s_cmvLocoDy, s_cmvLocoDz);
-					}
-
-					if (s_hasPrevVP[eye]) {
-						// Compute clip-to-clip M = prevVP * inv(curVP) in double precision.
-						// curVP includes horizontal locomotion (actorPos) + vertical
-						// camera delta (NiCamera Z), so clipToClip captures
-						// rotation + full 3-axis camera translation.
-						float clipToClipMat[16];
-						if (ComputeClipToClip(curVP, s_prevVP[eye], clipToClipMat)) {
-							D3D11_TEXTURE2D_DESC dDesc;
-							depthTex->GetDesc(&dDesc);
-							int depthOffX = 0, depthOffY = 0;
-							bool depthIsStereo = (dDesc.Width >= perEyeRenderW * 2 - 4);
-							if (depthIsStereo && s_currentEyeIdx == 1)
-								depthOffX = (int)(dDesc.Width / 2);
-
-							// Match DLSS camera-MV jitter handling: RSS matrices are unjittered,
-							// so unjitter the current pixel coordinates before reprojection and
-							// pass the jitter offset to the temporal upscaler separately.
-							float curJitterX = s_fsr3RenderJitterX;
-							float curJitterY = s_fsr3RenderJitterY;
-							float jdUVx = 0.0f;
-							float jdUVy = 0.0f;
-							float currJUVx = curJitterX / (float)perEyeRenderW;
-							float currJUVy = curJitterY / (float)perEyeRenderH;
-
-							// DIAG: head-motion magnitude. Measure clipToClip deviation
-							// from identity — proxies total camera transform between frames.
-							// Also extract translation portion (entries 3,7,11).
-							{
-								static int s_fsr3MVDiagCounter = 0;
-								s_fsr3MVDiagCounter++;
-								if (s_fsr3MVDiagCounter % 30 == 0 && eye == 0) {
-									float identDev = 0.0f;
-									float identity[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
-									for (int i = 0; i < 16; i++)
-										identDev += fabsf(clipToClipMat[i] - identity[i]);
-									// Translation column (column-major): entries 12,13,14
-									float tx = clipToClipMat[12], ty = clipToClipMat[13], tz = clipToClipMat[14];
-									int menuFlag = (s_pBridge && s_pBridge->isMainMenu) ? 1 : 0;
-									int loadFlag = (s_pBridge && s_pBridge->isLoadingScreen) ? 1 : 0;
-									int firstDisp = s_fsr3FirstDispatch ? 1 : 0;
-									int jitEn = g_fsr3JitterEnabled ? 1 : 0;
-									OOVR_LOGF("FSR3-MVDIAG: eye=%d frame=%d c2c_devFromIdent=%.6f c2c_trans=(%.6f,%.6f,%.6f) "
-									          "jitterCurr=(%.4f,%.4f) currJitterUV=(%.6f,%.6f) loco=(%.4f,%.4f,%.4f) "
-									          "menu=%d load=%d firstDisp=%d jitEn=%d gJ=(%.4f,%.4f)",
-									    eye, s_fsr3MVDiagCounter,
-									    identDev, tx, ty, tz,
-									    curJitterX, curJitterY,
-									    jdUVx, jdUVy,
-									    s_cmvLocoDx, s_cmvLocoDy, s_cmvLocoDz,
-									    menuFlag, loadFlag, firstDisp, jitEn,
-									    g_fsr3JitterX, g_fsr3JitterY);
-								}
-							}
-
-							auto* gameMVSRV = bridgeResources.mvSRV;
-							int gameMVOffX = 0;
-							if (gameMVSRV && (mvDesc.Width >= perEyeRenderW * 2 - 4) && eye == 1)
-								gameMVOffX = (int)(mvDesc.Width / 2);
-							bool useGameMV = oovr_global_configuration.ActorMV() && gameMVSRV;
-
-							if (EnsureCameraMVResources(device, perEyeRenderW, perEyeRenderH)) {
-								auto* cmvDepthSRV = GetOrCreateCameraMVDepthSRV(device, depthTex);
-								if (cmvDepthSRV) {
-									static int s_fsr3CameraMVStatsCounter = 0;
-									static bool s_fsr3CameraMVStatsWasGameplay = false;
-									bool enableStats = false;
-									bool inGameplay = !(s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen));
-									if (!inGameplay) {
-										s_fsr3CameraMVStatsWasGameplay = false;
-									} else if (!s_fsr3CameraMVStatsWasGameplay) {
-										s_fsr3CameraMVStatsWasGameplay = true;
-										s_fsr3CameraMVStatsCounter = 0;
-									}
-									if (oovr_global_configuration.Fsr3DebugMode() == 7 && eye == 0 && inGameplay) {
-										s_fsr3CameraMVStatsCounter++;
-										enableStats = (s_fsr3CameraMVStatsCounter <= 10
-										    || (s_fsr3CameraMVStatsCounter % 120) == 0);
-									}
-									GenerateCameraMVs(context, cmvDepthSRV,
-									    perEyeRenderW, perEyeRenderH,
-									    clipToClipMat,
-									    depthOffX, depthOffY,
-									    jdUVx, jdUVy,
-									    currJUVx, currJUVy,
-									    gameMVSRV, gameMVOffX, 0,
-									    useGameMV, enableStats, eye);
-
-									// Dilate MVs: 3x3 closest-depth gives alpha-tested pixels
-									// (tree branches with sky depth) the foreground neighbor's MV.
-									if (EnsureMVDilateResources(device, perEyeRenderW, perEyeRenderH)) {
-										auto* mvSRV = GetOrCreateMVDilateMVSRV(device, s_cameraMVTex);
-										auto* dilDepthSRV = GetOrCreateMVDilateDepthSRV(device, depthTex);
-										if (mvSRV && dilDepthSRV) {
-											DilateCameraMVs(context, mvSRV, dilDepthSRV,
-											    perEyeRenderW, perEyeRenderH,
-											    depthOffX, depthOffY);
-											cameraMVTex = s_mvDilateTex;
-										} else {
-											cameraMVTex = s_cameraMVTex;
-										}
-									} else {
-										cameraMVTex = s_cameraMVTex;
-									}
-
-									{
-										static bool s = false;
-										if (!s) {
-											s = true;
-											OOVR_LOGF("CameraMV: RSS VP + loco injection + dilation -- %ux%u eye=%d",
-											    perEyeRenderW, perEyeRenderH, eye);
-										}
-									}
-								}
-							}
-						}
-					}
-
-					// Store UNADJUSTED VP for next frame
-					memcpy(s_prevVP[eye], unadjustedCurVP, sizeof(curVP));
-					s_hasPrevVP[eye] = true;
-				}
+                ID3D11Texture2D* cameraMVTex=BuildTemporalMotion(device,context,depthTex,
+                    mvTex,bridgeResources.mvSRV,perEyeRenderW,perEyeRenderH,s_currentEyeIdx);
 
 				// MV region: detect if stereo-combined (double width) or per-eye
 				// (used as fallback when camera MVs are not available)
@@ -7529,6 +7379,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 						}
 					}
 				}
+				fsr3Params.depth = depthTex; // validation above may have rejected a stale bridge pointer
 				fsr3Params.depthSourceRegion = depthRegionPtr;
 				fsr3Params.reactiveMask = reactiveMaskTex;
 				fsr3Params.reactiveSourceRegion = nullptr; // Reactive mask is generated per-eye
@@ -7537,26 +7388,27 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 				fsr3Params.deltaTimeMs = deltaMs;
 				fsr3Params.renderWidth = perEyeRenderW;
 				fsr3Params.renderHeight = perEyeRenderH;
-				float fsr3InvScale = 1.0f / std::max(0.5f, Fsr3EffectiveRenderScale());
+				float fsr3InvScale = 1.0f / std::max(0.33f, Fsr3EffectiveRenderScale());
 				uint32_t perEyeDisplayW = (uint32_t)(perEyeRenderW * fsr3InvScale);
 				uint32_t perEyeDisplayH = (uint32_t)(perEyeRenderH * fsr3InvScale);
 				perEyeDisplayW = std::min(perEyeDisplayW, (uint32_t)createInfo.width);
 				perEyeDisplayH = std::min(perEyeDisplayH, (uint32_t)createInfo.height);
 				fsr3Params.outputWidth = perEyeDisplayW;
 				fsr3Params.outputHeight = perEyeDisplayH;
-				fsr3Params.cameraNear = g_fsr3CameraNear;
-				fsr3Params.cameraFar = g_fsr3CameraFar;
-				fsr3Params.cameraFovY = s_fsr3CameraFovY;
+				const auto lens=ReadTemporalLens(s_currentEyeIdx);
+                fsr3Params.cameraNear = lens.nearZ;
+                fsr3Params.cameraFar = lens.farZ;
+                fsr3Params.cameraFovY = lens.fovY;
 				fsr3Params.sharpness = oovr_global_configuration.Fsr3Sharpness();
 				const uint8_t bridgeResetEyeBit =
 				    static_cast<uint8_t>(1u << s_currentEyeIdx);
 				fsr3Params.reset = s_fsr3FirstDispatch
 				    || (s_bridgeTemporalResetEyeMask & bridgeResetEyeBit) != 0
-				    || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen || s_pBridge->isMenuOpen));
+				    || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen));
 				// Camera MVs are generated in unjittered UV space, matching the DLSS path.
 				// FSR3 still receives the jitter offset separately; context-level jitter
 				// cancellation should only be enabled for MV sources that already include jitter.
-				fsr3Params.jitterCancellation = oovr_global_configuration.Fsr3JitterCancellation();
+				fsr3Params.jitterCancellation = cameraMVTex == nullptr;
 				fsr3Params.viewToMeters = oovr_global_configuration.Fsr3ViewToMeters();
 				fsr3Params.mvScale = oovr_global_configuration.MotionVectorScale();
 				int fsr3DbgMode = oovr_global_configuration.Fsr3DebugMode();
@@ -7763,6 +7615,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 				}
 
 				bool fsr3Ok = s_fsr3Upscaler->Dispatch(s_currentEyeIdx, context, fsr3Params);
+				s_fsr3MainOutputFresh[s_currentEyeIdx] = fsr3Ok;
 				s_fsr3FirstDispatch = false;
 				if (fsr3Ok)
 					s_bridgeTemporalResetEyeMask &= static_cast<uint8_t>(~bridgeResetEyeBit);
@@ -7859,7 +7712,6 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 	    && bridgeResourcesReady && bridgeResources.mvTexture
 	    && ValidateBridgeTexture(bridgeResources.mvTexture, "MV")
 	    && oovr_global_configuration.DlssEnabled()
-	    && (oovr_global_configuration.FsrRenderScale() < 0.99f || oovr_global_configuration.DlssPreset() == 4)
 	    && !isOverlay && !swapchain_rtvs.empty()
 	    && !AFWOmittedSubmitEye(s_currentEyeIdx)) {
 
@@ -7977,218 +7829,31 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 				}
 			}
 
-			// ── Camera MV generation for DLSS ──
-			// Generates per-pixel camera motion from depth + VP matrix deltas.
-			// Without this, static geometry has zero motion during head rotation/locomotion.
-			ID3D11Texture2D* dlssCameraMVTex = nullptr;
-			if (dlssDepthTex && oovr_global_configuration.Fsr3CameraMV()
-			    && s_pBridge && s_pBridge->rssBasePtr) {
-				int eye = s_currentEyeIdx;
-				const uint8_t* rssBase = reinterpret_cast<const uint8_t*>(
-				    static_cast<uintptr_t>(s_pBridge->rssBasePtr));
+            ID3D11Texture2D* dlssCameraMVTex=BuildTemporalMotion(device,context,dlssDepthTex,
+                dlssMVTex,bridgeResources.mvSRV,dlssRenderW,dlssRenderH,s_currentEyeIdx);
 
-				const float* rssVPRM = reinterpret_cast<const float*>(
-				    rssBase + 0x3E0 + eye * 0x250 + 0x130);
-				float curVP[16];
-				memcpy(curVP, rssVPRM, sizeof(curVP));
-
-				// Store UNADJUSTED curVP before locomotion injection
-				float unadjustedCurVP[16];
-				memcpy(unadjustedCurVP, curVP, sizeof(curVP));
-
-				// ── Locomotion injection (same as FSR3 path) ──
-				// Horizontal from actorPos, vertical from NiCamera::world.translate.z
-				if (eye == 0) {
-					s_cmvLocoDx = 0.0f; s_cmvLocoDy = 0.0f; s_cmvLocoDz = 0.0f;
-
-					// Horizontal (dx,dy) from actorPos
-					if (s_pBridge->actorPosPtr) {
-						const float* actorPos = reinterpret_cast<const float*>(
-						    static_cast<uintptr_t>(s_pBridge->actorPosPtr));
-						float px = actorPos[0], py = actorPos[1];
-						if (s_cmvHasPrevActorPos) {
-							float dx = px - s_cmvPrevActorPos[0];
-							float dy = py - s_cmvPrevActorPos[1];
-							float hDist2 = dx * dx + dy * dy;
-							if (hDist2 > 0.0001f && hDist2 < 225.0f) {
-								s_cmvLocoDx = dx; s_cmvLocoDy = dy;
-							}
-						}
-						s_cmvPrevActorPos[0] = px;
-						s_cmvPrevActorPos[1] = py;
-						s_cmvHasPrevActorPos = true;
-					}
-
-					// Vertical (dz) from NiCamera world position Z.
-					// Captures terrain + jumping + walk-cycle bob + HMD tracking.
-					if (s_pBridge->cameraPosPtr) {
-						const float* camPos = reinterpret_cast<const float*>(
-						    static_cast<uintptr_t>(s_pBridge->cameraPosPtr));
-						float cz = camPos[2]; // NiCamera::world.translate.z
-						if (s_cmvHasPrevCamZ) {
-							float dz = cz - s_cmvPrevCamZ;
-							if (fabsf(dz) < 50.0f) {
-								s_cmvLocoDz = dz;
-							}
-						}
-						s_cmvPrevCamZ = cz;
-						s_cmvHasPrevCamZ = true;
-					}
-
-					{
-						static int s_locoLog = 0;
-						if (s_locoLog < 50 || s_locoLog % 300 == 0) {
-							OOVR_LOGF("DLSS LOCO-DIAG: inject(%.4f,%.4f,%.4f) camZ=%.2f actorZ=%.2f",
-							    s_cmvLocoDx, s_cmvLocoDy, s_cmvLocoDz,
-							    s_cmvPrevCamZ, s_pBridge->actorPosPtr ?
-							    reinterpret_cast<const float*>(static_cast<uintptr_t>(s_pBridge->actorPosPtr))[2] : 0.0f);
-						}
-						s_locoLog++;
-					}
-				}
-
-				// Apply locomotion injection to curVP (DLSS path; gated by fsr3LocoInjection, off by default — same double-count as the FSR path)
-				if (oovr_global_configuration.Fsr3LocoInjection()
-				    && (s_cmvLocoDx != 0.0f || s_cmvLocoDy != 0.0f || s_cmvLocoDz != 0.0f)) {
-					InjectLocoIntoVP(curVP, s_cmvLocoDx, s_cmvLocoDy, s_cmvLocoDz);
-				}
-
-				if (s_hasPrevVP[eye]) {
-					float clipToClipMat[16];
-					if (ComputeClipToClip(curVP, s_prevVP[eye], clipToClipMat)) {
-						D3D11_TEXTURE2D_DESC dDesc;
-						dlssDepthTex->GetDesc(&dDesc);
-						int depthOffX = 0, depthOffY = 0;
-						bool depthIsStereo = (dDesc.Width >= dlssRenderW * 2 - 4);
-						if (depthIsStereo && s_currentEyeIdx == 1)
-							depthOffX = (int)(dDesc.Width / 2);
-
-						// No jitter delta — MVs are from unjittered RSS VP matrices.
-						// currJitterUV unjitters pixel coords before clipToClip transform.
-						float jdUVx = 0.0f;
-						float jdUVy = 0.0f;
-						float currJUVx = s_fsr3RenderJitterX / (float)dlssRenderW;
-						float currJUVy = s_fsr3RenderJitterY / (float)dlssRenderH;
-
-						// DIAG: head-motion magnitude. Same computation as FSR3 path
-						// for apples-to-apples comparison in the logs.
-						{
-							static int s_dlssMVDiagCounter = 0;
-							s_dlssMVDiagCounter++;
-							if (s_dlssMVDiagCounter % 30 == 0 && eye == 0) {
-								float identDev = 0.0f;
-								float identity[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
-								for (int i = 0; i < 16; i++)
-									identDev += fabsf(clipToClipMat[i] - identity[i]);
-								float tx = clipToClipMat[12], ty = clipToClipMat[13], tz = clipToClipMat[14];
-								OOVR_LOGF("DLSS-MVDIAG: eye=%d frame=%d c2c_devFromIdent=%.6f c2c_trans=(%.6f,%.6f,%.6f) "
-								          "jitterCurr=(%.4f,%.4f) currJitterUV=(%.6f,%.6f) loco=(%.4f,%.4f,%.4f)",
-								    eye, s_dlssMVDiagCounter,
-								    identDev, tx, ty, tz,
-								    s_fsr3RenderJitterX, s_fsr3RenderJitterY,
-								    currJUVx, currJUVy,
-								    s_cmvLocoDx, s_cmvLocoDy, s_cmvLocoDz);
-							}
-						}
-
-						auto* gameMVSRV = bridgeResources.mvSRV;
-						int gameMVOffX = 0;
-						if (gameMVSRV && (dlssMVDesc.Width >= dlssRenderW * 2 - 4) && eye == 1)
-							gameMVOffX = (int)(dlssMVDesc.Width / 2);
-						bool useGameMV = oovr_global_configuration.ActorMV() && gameMVSRV;
-
-						if (EnsureCameraMVResources(device, dlssRenderW, dlssRenderH)) {
-							auto* cmvDepthSRV = GetOrCreateCameraMVDepthSRV(device, dlssDepthTex);
-							if (cmvDepthSRV) {
-								GenerateCameraMVs(context, cmvDepthSRV,
-								    dlssRenderW, dlssRenderH,
-								    clipToClipMat,
-								    depthOffX, depthOffY,
-								    jdUVx, jdUVy,
-								    currJUVx, currJUVy,
-								    gameMVSRV, gameMVOffX, 0,
-								    useGameMV, false, eye);
-								// Dilate MVs: 3x3 closest-depth gives alpha-tested pixels
-								// (tree branches with sky depth) the foreground neighbor's MV.
-								if (EnsureMVDilateResources(device, dlssRenderW, dlssRenderH)) {
-									auto* mvSRV = GetOrCreateMVDilateMVSRV(device, s_cameraMVTex);
-									auto* dilDepthSRV = GetOrCreateMVDilateDepthSRV(device, dlssDepthTex);
-									if (mvSRV && dilDepthSRV) {
-										DilateCameraMVs(context, mvSRV, dilDepthSRV,
-										    dlssRenderW, dlssRenderH,
-										    depthOffX, depthOffY);
-										dlssCameraMVTex = s_mvDilateTex;
-									} else {
-										dlssCameraMVTex = s_cameraMVTex;
-									}
-								} else {
-									dlssCameraMVTex = s_cameraMVTex;
-								}
-
-								{
-									static bool s = false;
-									if (!s) {
-										s = true;
-										OOVR_LOGF("DLSS CameraMV: RSS VP + loco injection + dilation -- %ux%u eye=%d",
-										    dlssRenderW, dlssRenderH, eye);
-									}
-								}
-							}
-						}
-					}
-				}
-
-				// Store UNADJUSTED VP for next frame
-				memcpy(s_prevVP[eye], unadjustedCurVP, sizeof(curVP));
-				s_hasPrevVP[eye] = true;
-			}
-
-			// ── Bias mask generation (depth-edge detection for DLSS ghosting reduction) ──
-			// Same algorithm as FSR3's reactive mask: detects depth discontinuities and
-			// generates per-pixel bias that tells DLSS to favor current frame over history
-			// at object silhouettes (foliage, thin geometry).
-			ID3D11Texture2D* dlssBiasMaskTex = nullptr;
-			D3D11_BOX* dlssBiasMaskRegionPtr = nullptr;
-			if (dlssDepthTex && (oovr_global_configuration.DlssBiasBase() > 0.0f
-			                  || oovr_global_configuration.DlssBiasEdgeBoost() > 0.0f)) {
-				D3D11_TEXTURE2D_DESC dDesc;
-				dlssDepthTex->GetDesc(&dDesc);
-				if (EnsureReactiveMaskResources(device, dDesc.Width, dDesc.Height)) {
-					auto* rmDepthSRV = GetOrCreateReactiveMaskDepthSRV(device, dlssDepthTex);
-					auto* rmColorSRV = GetOrCreateReactiveMaskColorSRV(device, dlssSrc);
-					if (rmDepthSRV) {
-						GenerateReactiveMask(context, rmDepthSRV, rmColorSRV,
-						    dDesc.Width, dDesc.Height,
-						    dlssSrcDesc.Width, dlssSrcDesc.Height,
-						    0, 0,
-						    oovr_global_configuration.DlssBiasBase(),
-						    oovr_global_configuration.DlssBiasEdgeBoost(),
-						    0.005f, // edge threshold
-						    30.0f,  // edge scale
-						    0.0f,
-						    oovr_global_configuration.Fsr3ReactiveColorThreshold(),
-						    oovr_global_configuration.Fsr3ReactiveColorScale(),
-						    oovr_global_configuration.DlssBiasDepthFalloffStart(),
-						    oovr_global_configuration.DlssBiasDepthFalloffEnd());
-						dlssBiasMaskTex = s_reactiveMaskTex;
-						// If depth is stereo-combined, bias mask uses same sub-region
-						dlssBiasMaskRegionPtr = dlssDepthRegionPtr;
-						{
-							static bool s = false;
-							if (!s) {
-								s = true;
-								OOVR_LOGF("DLSS BiasMask: Generated %ux%u base=%.3f edgeBoost=%.3f",
-								    dDesc.Width, dDesc.Height,
-								    oovr_global_configuration.DlssBiasBase(),
-								    oovr_global_configuration.DlssBiasEdgeBoost());
-							}
-						}
-					}
-				}
-			}
+            // Optional diagnostic bias, confined to this eye's depth domain.
+            ID3D11Texture2D* dlssBiasMaskTex=nullptr;
+            D3D11_BOX* dlssBiasMaskRegionPtr=nullptr;
+            if (dlssDepthTex && (oovr_global_configuration.DlssBiasBase()>0
+                || oovr_global_configuration.DlssBiasEdgeBoost()>0)
+                && EnsureReactiveMaskResources(device,dlssRenderW,dlssRenderH)) {
+                auto* depthSRV=GetOrCreateReactiveMaskDepthSRV(device,dlssDepthTex);
+                if (depthSRV && GenerateReactiveMask(context,depthSRV,nullptr,
+                    dlssRenderW,dlssRenderH,dlssRenderW,dlssRenderH,
+                    dlssDepthRegionPtr?dlssDepthRegionPtr->left:0,
+                    dlssDepthRegionPtr?dlssDepthRegionPtr->top:0,
+                    oovr_global_configuration.DlssBiasBase(),
+                    oovr_global_configuration.DlssBiasEdgeBoost(),.005f,30.f,0.f,
+                    oovr_global_configuration.Fsr3ReactiveColorThreshold(),
+                    oovr_global_configuration.Fsr3ReactiveColorScale(),
+                    oovr_global_configuration.DlssBiasDepthFalloffStart(),
+                    oovr_global_configuration.DlssBiasDepthFalloffEnd()))
+                    dlssBiasMaskTex=s_reactiveMaskTex;
+            }
 
 			// Per-eye display resolution (same render-scale logic as FSR3)
-			float dlssInvScale = 1.0f / std::max(0.5f, oovr_global_configuration.FsrRenderScale());
+			float dlssInvScale = 1.0f / std::max(0.33f, oovr_global_configuration.FsrRenderScale());
 			uint32_t dlssDisplayW = std::min((uint32_t)(dlssRenderW * dlssInvScale), (uint32_t)createInfo.width);
 			uint32_t dlssDisplayH = std::min((uint32_t)(dlssRenderH * dlssInvScale), (uint32_t)createInfo.height);
 
@@ -8231,6 +7896,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			dlssParams.depthSourceRegion = dlssDepthRegionPtr;
 			dlssParams.jitterX = s_fsr3RenderJitterX; // shared jitter
 			dlssParams.jitterY = s_fsr3RenderJitterY;
+			dlssParams.motionVectorsJittered = dlssCameraMVTex == nullptr;
 			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
 			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
 			dlssParams.renderWidth = dlssRenderW;
@@ -8246,7 +7912,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			    static_cast<uint8_t>(1u << s_currentEyeIdx);
 			dlssParams.reset = s_fsr3FirstDispatch
 			    || (s_bridgeTemporalResetEyeMask & bridgeResetEyeBit) != 0
-			    || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen || s_pBridge->isMenuOpen));
+			    || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen));
 			dlssParams.debugMode = 0;
 			s_fsr3FirstDispatch = false;
 
@@ -8792,6 +8458,20 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	s_dlssMainOutputFresh[s_currentEyeIdx] = false;
 #endif
 
+#if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
+    if (!isOverlay) {
+        s_fsr3MainOutputFresh[s_currentEyeIdx]=false;
+        s_submittedRasterJitter[s_currentEyeIdx]=temporal_projection::Read(s_currentEyeIdx);
+        D3D11_TEXTURE2D_DESC desc{};
+        static_cast<ID3D11Texture2D*>(texture->handle)->GetDesc(&desc);
+        D3D11_BOX region{};
+        if (ResolveSubmittedTextureRegion(desc,ptrBounds,region)) {
+            // Both SDKs consume raster displacement (verified by the accumulation test).
+            s_fsr3RenderJitterX=s_submittedRasterJitter[s_currentEyeIdx].x*(region.right-region.left);
+            s_fsr3RenderJitterY=s_submittedRasterJitter[s_currentEyeIdx].y*(region.bottom-region.top);
+        }
+    }
+#endif
 	// The render-target bridge is only consumed by the temporal upscalers and
 	// space-warp paths.  The ordinary compositor must not pin seven bridge COM
 	// resources twice per frame when all of those features are disabled.
@@ -8804,9 +8484,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 #endif
 #ifdef OC_HAS_DLSS
 	bridgeResourcesNeeded = bridgeResourcesNeeded ||
-	    (oovr_global_configuration.DlssEnabled() &&
-	        (oovr_global_configuration.FsrRenderScale() < 0.99f ||
-	            oovr_global_configuration.DlssPreset() == 4));
+	    (oovr_global_configuration.DlssEnabled());
 #endif
 
 	OCBridgeResourceSnapshot bridgeResources;
@@ -8829,7 +8507,25 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 		s_dlssAFWLastFrameTime = now;
 	}
 #endif
-	static uint64_t s_activeBridgeGeneration = 0;
+	#if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
+    if (!isOverlay && s_pBridge) {
+        static int previousMenu[2]={-1,-1};
+        const int menu=(s_pBridge->isMenuOpen?1:0)|(s_pBridge->isMainMenu?2:0)|(s_pBridge->isLoadingScreen?4:0);
+        if (previousMenu[s_currentEyeIdx]!=menu)
+            s_bridgeTemporalResetEyeMask|=static_cast<uint8_t>(1u<<s_currentEyeIdx);
+        previousMenu[s_currentEyeIdx]=menu;
+    }
+#endif
+    #if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
+    if (!isOverlay && bridgeResourcesReady &&
+        (Fsr3TemporalRequested() || oovr_global_configuration.DlssEnabled())) {
+        const auto lens=ReadTemporalLens(s_currentEyeIdx);
+        if (lens.nearZ>0 && lens.farZ>lens.nearZ) {
+            g_fsr3CameraNear=lens.nearZ;g_fsr3CameraFar=lens.farZ;
+        }
+    }
+#endif
+    static uint64_t s_activeBridgeGeneration = 0;
 	if (bridgeSnapshotValid &&
 	    bridgeResources.generation != 0 &&
 	    bridgeResources.generation != s_activeBridgeGeneration) {
@@ -8896,8 +8592,8 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			} else {
 				// Save the jitter that was applied to THIS frame's rendering
 				// (g_fsr3JitterX/Y advance after the previous complete stereo frame)
-				s_fsr3RenderJitterX = g_fsr3JitterX;
-				s_fsr3RenderJitterY = g_fsr3JitterY;
+				// Applied jitter was captured before changing next-frame enable state.
+
 #if FSR3_BYPASS_FOR_DIAG
 				g_fsr3JitterEnabled = false; // No jitter when bypassing FSR3
 #else
@@ -8918,14 +8614,13 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 #ifdef OC_HAS_DLSS
 	// ── DLSS: save jitter and enable on left eye ──
 	if (oovr_global_configuration.DlssEnabled()
-	    && (oovr_global_configuration.FsrRenderScale() < 0.99f || oovr_global_configuration.DlssPreset() == 4)
 	    && s_dlssUpscaler && s_dlssUpscaler->IsReady()) {
 		if (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen)) {
 			g_fsr3JitterEnabled = false;
 			s_temporalJitterSubmittedEyeMask = 0;
 		} else {
-			s_fsr3RenderJitterX = g_fsr3JitterX;
-			s_fsr3RenderJitterY = g_fsr3JitterY;
+			// Applied jitter was captured before changing next-frame enable state.
+
 			g_fsr3JitterEnabled = true;
 		}
 	} else if (!oovr_global_configuration.FsrEnabled()
@@ -8936,8 +8631,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 
 	// ── DLSS 4: lazy-init upscaler ──
 	// DLSS is mutually exclusive with FSR3 — only one activates at a time.
-	if (oovr_global_configuration.DlssEnabled()
-	    && (oovr_global_configuration.FsrRenderScale() < 0.99f || oovr_global_configuration.DlssPreset() == 4)) {
+	if (oovr_global_configuration.DlssEnabled()) {
 		static bool s_dlssInitFailed = false; // Prevent retrying every frame (~300ms per attempt)
 		OpenRenderTargetBridge();
 		if (!s_dlssUpscaler && !s_dlssInitFailed && bridgeResourcesReady) {
@@ -8989,7 +8683,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 				    renderScale, dlssEn ? 1 : 0, upscalerActive ? 1 : 0,
 				    renderEyeW, renderEyeH, (uint32_t)createInfo.width, (uint32_t)createInfo.height);
 				if (upscalerActive) {
-					float invScale = 1.0f / std::max(0.5f, renderScale);
+					float invScale = 1.0f / std::max(0.33f, renderScale);
 					aswEyeW = (uint32_t)(renderEyeW * invScale);
 					aswEyeH = (uint32_t)(renderEyeH * invScale);
 					// Don't clamp to current swapchain — it may not be inflated yet
@@ -9057,6 +8751,14 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	Invoke(texture, ptrBounds);
     if(FinishedEyePresentRequested())RecordFinishedEyePresentation(context,static_cast<unsigned>(eye),bridgeResources);
     else CaptureSourceCanvas(device,context,static_cast<unsigned>(eye),texture,ptrBounds,layer,bridgeResources,bridgeResourcesReady);
+
+#if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
+    if (!isOverlay) s_previousRasterJitter[s_currentEyeIdx]=s_submittedRasterJitter[s_currentEyeIdx];
+#endif
+#ifdef OC_HAS_FSR3
+    if (!isOverlay && s_fsr3Upscaler && !s_fsr3MainOutputFresh[s_currentEyeIdx])
+        s_fsr3Upscaler->InvalidateHistory(s_currentEyeIdx);
+#endif
 
 #ifdef OC_HAS_DLSS
 	// A displayed fallback has no matching NGX history update. Reset that eye
@@ -10030,7 +9732,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			D3D11_BOX submittedRegion = {};
 			if (ResolveSubmittedTextureRegion(srcDesc, ptrBounds, submittedRegion)) {
 				uint32_t renderW = submittedRegion.right - submittedRegion.left;
-				uint32_t displayW = xr_main_view(XruEyeLeft).recommendedImageRectWidth;
+				uint32_t displayW = s_fsr3ViewportW ? s_fsr3ViewportW : createInfo.width;
 
 #ifdef OC_HAS_FSR3
 				g_fsr3JitterPhaseCount = Fsr3Upscaler::GetJitterPhaseCount(renderW, displayW);

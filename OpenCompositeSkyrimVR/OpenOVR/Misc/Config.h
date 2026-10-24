@@ -184,11 +184,11 @@ public:
 	inline bool  DlssNgxVerboseLogging() const { return dlssNgxVerboseLogging; }
 	inline float DlssSharpness()      const { return dlssSharpness; }
 	inline float DlssMvScale()        const { return dlssMvScale; }
-	inline float DlssBiasBase()       const { return dlssBiasBase; }       // Depth-edge bias mask baseline (reduces thin-geometry ghosting)
+	inline float DlssBiasBase()       const { return dlssBiasBase; }       // Optional heuristic; zero preserves history on opaque surfaces
 	inline float DlssBiasEdgeBoost()  const { return dlssBiasEdgeBoost; }  // Extra bias at depth edges (foliage silhouettes)
 	inline float DlssBiasDepthFalloffStart() const { return dlssBiasDepthFalloffStart; }
 	inline float DlssBiasDepthFalloffEnd() const { return dlssBiasDepthFalloffEnd; }
-	inline float DlssJitterScale()    const { return dlssJitterScale; }    // Jitter magnitude multiplier (lower = less ghosting, less detail)
+	inline float DlssJitterScale()    const { return dlssJitterScale; }    // Jitter magnitude multiplier (1 = full subpixel coverage)
 
 	// Motion vectors (SKSE bridge → FSR3 / OCU ASW)
 	inline bool MotionVectorsEnabled() const { return motionVectorsEnabled; }
@@ -403,30 +403,26 @@ private:
 	// FSR upscaling
 	bool fsrEnabled = false;
 	bool fsrNativeAA = false;       // Run FSR3 at native resolution for temporal AA without upscaling
-	float fsrRenderScale = 0.67f;   // 0.5 - 1.0, lower = more GPU savings
+	float fsrRenderScale = 0.67f;   // 0.33 - 1.0, lower = more GPU savings
 	float fsr3Sharpness = 0.3f;     // 0.0 - 1.0, FSR3 built-in RCAS sharpness
-	float fsr3JitterScale = 0.3f;   // 0.0 - 1.0, jitter amplitude (lower = more stable, higher = better temporal AA)
-	bool fsr3JitterCancellation = false; // Camera MVs cancel jitter in shader; game MVs don't include jitter
-	float fsr3ShadingChangeScale = 2.0f; // Higher = more reactive to shading changes (reduces ghosting on trees)
-	float fsr3ReactivenessScale = 2.0f; // Multiplier on reactive mask values (higher = more aggressive ghosting reduction)
-	float fsr3AccumulationPerFrame = 0.20f; // Lower = less ghosting but more flicker on thin geometry (0.0-1.0)
+	float fsr3JitterScale = 1.0f;   // 1.0 gives the full subpixel sampling footprint
+	bool fsr3JitterCancellation = false; // Legacy option; jitter convention now follows the actual MV source
+	float fsr3ShadingChangeScale = 1.0f; // Higher = more reactive to shading changes (reduces ghosting on trees)
+	float fsr3ReactivenessScale = 1.0f; // Multiplier on reactive mask values (higher = more aggressive ghosting reduction)
+	float fsr3AccumulationPerFrame = 0.333f; // Lower = less ghosting but more flicker on thin geometry (0.0-1.0)
 	float fsr3MinDisocclusionAccumulation = -0.333f; // Higher = less flicker on swaying thin objects (-1.0 to 1.0)
 	float fsr3VelocityFactor = 1.0f; // 0.0 = improve temporal stability of bright pixels (FFX default 1.0)
-	float fsr3ReactiveBase = 0.05f;    // Depth-edge reactive mask baseline (reduces thin-geometry ghosting)
-	float fsr3ReactiveEdgeBoost = 0.10f; // Extra reactiveness at depth edges (tree silhouettes, thin geometry)
-	float fsr3ReactiveColorBoost = 0.15f; // Extra reactiveness for high-frequency foliage-like color detail
+	float fsr3ReactiveBase = 0.0f;    // Optional heuristic; zero preserves history on opaque surfaces
+	float fsr3ReactiveEdgeBoost = 0.0f; // Extra reactiveness at depth edges (tree silhouettes, thin geometry)
+	float fsr3ReactiveColorBoost = 0.0f; // Extra reactiveness for high-frequency foliage-like color detail
 	float fsr3ReactiveColorThreshold = 0.08f; // Luma contrast before color reactiveness starts
 	float fsr3ReactiveColorScale = 8.0f; // Ramp speed for color-edge reactiveness
 	float fsr3ReactiveDepthFalloffStart = 0.95f; // Depth where reactive mask begins fading (standard-Z, 0=near 1=far)
 	float fsr3ReactiveDepthFalloffEnd = 0.998f;  // Depth where reactive mask reaches zero (distant mountains/sky)
 	bool fsr3CameraMV = true;          // Camera MVs from depth + view-projection deltas (captures locomotion + head tracking)
-	// Locomotion injection adds the per-frame camera-position delta into the current VP before
-	// computing the reprojection MV. Default OFF: the RSS viewProjMatrixUnjittered appears to be
-	// full world-to-clip, so prevVP*inv(curVP) already contains camera translation; injecting it
-	// again double-counted motion and produced the ASW+MV "double image" while moving. Set true to
-	// restore the old behavior if a build's VP turns out to be camera-relative (walking would smear
-	// with this off). Toggle in-headset to A/B the double image without rebuilding.
-	bool fsr3LocoInjection = false;
+    // Legacy diagnostic option for old ASW paths. Temporal upscaling always
+    // uses the current/previous per-eye renderer PosAdjust origins.
+    bool fsr3LocoInjection = false;
 	float fsr3ViewToMeters = 0.01428f;  // Skyrim: ~70 units = 1 meter
 	int fsr3DebugMode = 0;             // 0=off, 1=FSR3 debug overlay, 2=bypass, 3=depth, 4=final MV, 5=residual MV, 6=raw bridge MV, 7=bridge fallback mask, 8=reactive mask
 	bool fsr3PostAAEnabled = false;    // Optional post-FSR spatial AA pass for testing foliage shimmer
@@ -485,7 +481,7 @@ private:
 	std::string mipBias = "auto";    // "auto" = log2(renderScale) + mipBiasOffset, numeric = fixed bias
 	float mipBiasOffset = 0.0f;      // Shared extra offset applied only when mipBias=auto
 	float dlssMipBiasOffset = 0.0f;  // DLSS-specific auto offset, added after mipBiasOffset
-	float fsr3MipBiasOffset = 1.0f;  // FSR3-specific auto offset, added after mipBiasOffset
+	float fsr3MipBiasOffset = -1.0f;  // AMD recommendation: log2(render/display) - 1
 
 	// NVIDIA VRS foveated rendering
 	bool vrsEnabled = false;   // explicit fixed-center mode (legacy key name)
@@ -503,13 +499,13 @@ private:
 	int   dlssRenderPreset = 11;     // 0=NGX default, 10=J, 11=K(default), 12=L, 13=M, 14+ pass through
 	int   dlssModeOverride = 3;      // -1=unset, 0=off, 1=DLSS+DLISP, 2=DLISP only, 3=DLSS(default)
 	bool  dlssNgxVerboseLogging = false;
-	float dlssSharpness    = 20.0f;
+	float dlssSharpness    = 0.0f;
 	float dlssMvScale      = 1.0f;   // Uniform camera MV scale for DLSS (1.0 = no correction)
-	float dlssBiasBase     = 0.20f;  // Depth-edge bias mask baseline (reduces thin-geometry ghosting)
-	float dlssBiasEdgeBoost = 0.50f; // Extra bias at depth edges (foliage silhouettes)
+	float dlssBiasBase     = 0.0f;  // Optional heuristic; zero preserves history on opaque surfaces
+	float dlssBiasEdgeBoost = 0.0f; // Extra bias at depth edges (foliage silhouettes)
 	float dlssBiasDepthFalloffStart = 0.95f; // Depth where bias mask begins fading (standard-Z, 0=near 1=far)
 	float dlssBiasDepthFalloffEnd = 0.99f;   // Depth where bias mask reaches zero (distant mountains/sky)
-	float dlssJitterScale  = 0.4f;   // Jitter magnitude multiplier (lower = less ghosting, less detail)
+	float dlssJitterScale  = 1.0f;   // Jitter magnitude multiplier (1 = full subpixel coverage)
 
 	// [keyboard] section
 	bool kbShortcutEnabled = true;

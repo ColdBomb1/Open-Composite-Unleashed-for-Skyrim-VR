@@ -1,166 +1,105 @@
 #pragma once
-
 #ifdef OC_HAS_FSR3
-
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <cstdint>
-
-// FidelityFX API types (we load functions dynamically via GetProcAddress)
+#include <array>
+#include "DlssContracts.h"
 #pragma warning(push)
-#pragma warning(disable: 4005) // macro redefinition — ffx_api.h defines FFX_API_ENTRY
+#pragma warning(disable: 4005)
 #include <ffx_api.h>
 #pragma warning(pop)
-
 class Fsr3Upscaler {
 public:
-	Fsr3Upscaler() = default;
-	~Fsr3Upscaler();
-
-	Fsr3Upscaler(const Fsr3Upscaler&) = delete;
-	Fsr3Upscaler& operator=(const Fsr3Upscaler&) = delete;
-
-	/// Initialize DX12 device on same adapter as DX11, load FidelityFX DLLs.
-	bool Initialize(ID3D11Device* d3d11Device);
-	void Shutdown();
-	bool IsReady() const { return m_ready; }
-
-	/// Parameters for a single FSR 3 temporal upscale dispatch.
-	struct DispatchParams {
-		ID3D11Texture2D* color;              ///< Game's rendered color at render resolution
-		const D3D11_BOX* colorSourceRegion;  ///< Per-eye sub-region of color (nullptr = full)
-		ID3D11Texture2D* motionVectors;      ///< MV texture (R16G16_FLOAT, may be stereo-combined)
-		const D3D11_BOX* mvSourceRegion;     ///< Per-eye sub-region of MV texture (nullptr = full)
-		ID3D11Texture2D* depth;              ///< Depth texture (D32_FLOAT or R32_FLOAT)
-		const D3D11_BOX* depthSourceRegion;  ///< Per-eye sub-region of depth (nullptr = full)
-		ID3D11Texture2D* reactiveMask;       ///< Reactive mask (R8_UNORM, 0=stable 1=reactive), nullptr to skip
-		const D3D11_BOX* reactiveSourceRegion; ///< Per-eye sub-region of reactive mask (nullptr = full)
-		float jitterX, jitterY;              ///< Sub-pixel jitter offset applied to camera
-		float deltaTimeMs;                   ///< Frame time in milliseconds
-		uint32_t renderWidth, renderHeight;  ///< Input (game) resolution per eye
-		uint32_t outputWidth, outputHeight;  ///< Target output (display) resolution per eye
-		float cameraNear, cameraFar;         ///< Camera planes
-		float cameraFovY;                    ///< Vertical FOV in radians
-		float sharpness;                     ///< FSR3 built-in RCAS sharpness (0.0-1.0)
-		bool reset;                          ///< True on camera teleport / scene change
-		bool jitterCancellation;             ///< MVs already include jitter — FSR3 should compensate
-		float viewToMeters;                  ///< View-space to meters factor (Skyrim: 0.01428)
-		float mvScale;                       ///< MV magnitude multiplier (1.0 = raw engine data)
-		int debugMode;                       ///< 0=off, 1=FSR3 debug overlay, 2=bypass, 3=depth viz
-	};
-
-	/// Dispatch FSR 3 temporal upscaling for one eye (0=left, 1=right).
-	/// Async pipeline: submits DX12 work without waiting, returns previous frame's output.
-	/// First frame returns false (no output yet). GetOutputDX11() returns the completed output.
-	bool Dispatch(int eyeIdx, ID3D11DeviceContext* d3d11Ctx, const DispatchParams& params);
-	bool DispatchWarp(int eyeIdx, ID3D11DeviceContext* d3d11Ctx, const DispatchParams& params);
-
-	/// Get the DX11 texture containing the upscaled output for the given eye.
-	ID3D11Texture2D* GetOutputDX11(int eyeIdx) const;
-
-	/// Get the upscaled output of the last DispatchWarp for the given eye.
-	/// Warp (ASW synthetic frame) dispatches write to a separate buffer so they
-	/// never clobber the game-frame output returned by GetOutputDX11.
-	ID3D11Texture2D* GetWarpOutputDX11(int eyeIdx) const;
-
-	// --- Static jitter utilities (Halton[2,3] sequence, matches FSR convention) ---
-	static void GetJitterOffset(float* outX, float* outY, int frameIndex, int phaseCount);
-	static int  GetJitterPhaseCount(uint32_t renderWidth, uint32_t displayWidth);
-
+    Fsr3Upscaler() = default;
+    ~Fsr3Upscaler();
+    Fsr3Upscaler(const Fsr3Upscaler&) = delete;
+    Fsr3Upscaler& operator=(const Fsr3Upscaler&) = delete;
+    bool Initialize(ID3D11Device*);
+    void Shutdown();
+    bool IsReady() const { return m_ready; }
+    struct DispatchParams {
+        ID3D11Texture2D* color = nullptr;
+        const D3D11_BOX* colorSourceRegion = nullptr;
+        ID3D11Texture2D* motionVectors = nullptr;
+        const D3D11_BOX* mvSourceRegion = nullptr;
+        ID3D11Texture2D* depth = nullptr;
+        const D3D11_BOX* depthSourceRegion = nullptr;
+        ID3D11Texture2D* reactiveMask = nullptr;
+        const D3D11_BOX* reactiveSourceRegion = nullptr;
+        float jitterX = 0, jitterY = 0, deltaTimeMs = 0;
+        uint32_t renderWidth = 0, renderHeight = 0, outputWidth = 0, outputHeight = 0;
+        float cameraNear = 0, cameraFar = 0, cameraFovY = 0, sharpness = 0;
+        bool reset = false, jitterCancellation = false;
+        float viewToMeters = 0, mvScale = 1;
+        int debugMode = 0;
+        // Submit color is tonemapped sRGB; Skyrim depth is standard Z.
+        // These are part of the context key, not inferred from the texture type.
+        bool depthInverted = false, colorSRGB = true, highDynamicRange = false;
+        float preExposure = 1;
+    };
+    // GPU ordered: current output is available to subsequent commands on this
+    // immediate DX11 context. No previous-frame output or frame delay.
+    bool Dispatch(int eye, ID3D11DeviceContext*, const DispatchParams&);
+    bool DispatchWarp(int eye, ID3D11DeviceContext*, const DispatchParams&);
+    ID3D11Texture2D* GetOutputDX11(int eye) const;
+    ID3D11Texture2D* GetWarpOutputDX11(int eye) const;
+    void InvalidateHistory(int eye);
+    static void GetJitterOffset(float*, float*, int frameIndex, int phaseCount);
+    static int GetJitterPhaseCount(uint32_t renderWidth, uint32_t displayWidth);
 private:
-	bool LoadFfxDll();
-	bool CreateDX12Device(IDXGIAdapter* adapter);
-	bool CreateSharedFence();
-	bool EnsureSharedTextures(uint32_t renderW, uint32_t renderH,
-	    uint32_t outputW, uint32_t outputH, DXGI_FORMAT colorFormat);
-	bool EnsureFsrContexts(uint32_t renderW, uint32_t renderH,
-	    uint32_t outputW, uint32_t outputH, bool jitterCancellation);
-	bool EnsureWarpFsrContexts(uint32_t renderW, uint32_t renderH,
-	    uint32_t outputW, uint32_t outputH);
-	bool DispatchInternal(int eyeIdx, ID3D11DeviceContext* d3d11Ctx,
-	    const DispatchParams& params, bool warpContext);
-	void DestroySharedTextures();
-	void DestroyFsrContexts();
-
-	bool CreateSharedTexture(uint32_t width, uint32_t height, DXGI_FORMAT format,
-	    bool allowUAV, ID3D12Resource** outDX12, ID3D11Texture2D** outDX11, HANDLE* outHandle);
-	void DestroySharedTexture(ID3D12Resource** dx12, ID3D11Texture2D** dx11, HANDLE* handle);
-
-	bool m_ready = false;
-
-	// FidelityFX function pointers (loaded via LoadLibrary)
-	typedef ffxReturnCode_t (*PfnCreateContext)(ffxContext*, ffxCreateContextDescHeader*, const ffxAllocationCallbacks*);
-	typedef ffxReturnCode_t (*PfnDestroyContext)(ffxContext*, const ffxAllocationCallbacks*);
-	typedef ffxReturnCode_t (*PfnConfigure)(ffxContext*, const ffxConfigureDescHeader*);
-	typedef ffxReturnCode_t (*PfnQuery)(ffxContext*, ffxQueryDescHeader*);
-	typedef ffxReturnCode_t (*PfnDispatch)(ffxContext*, const ffxDispatchDescHeader*);
-
-	PfnCreateContext  m_ffxCreateContext = nullptr;
-	PfnDestroyContext m_ffxDestroyContext = nullptr;
-	PfnConfigure      m_ffxConfigure = nullptr;
-	PfnQuery          m_ffxQuery = nullptr;
-	PfnDispatch       m_ffxDispatch = nullptr;
-	HMODULE           m_ffxModule = nullptr;
-
-	// DX11 interfaces (NOT owned)
-	ID3D11Device*  m_d3d11Device = nullptr;
-	ID3D11Device5* m_d3d11Device5 = nullptr;
-
-	// DX12 infrastructure (OWNED)
-	ID3D12Device*              m_d3d12Device = nullptr;
-	ID3D12CommandQueue*        m_cmdQueue = nullptr;
-	ID3D12CommandAllocator*    m_cmdAlloc[2] = {};  // per eye
-	ID3D12GraphicsCommandList* m_cmdList[2] = {};   // per eye
-
-	// Cross-API fence
-	ID3D12Fence* m_d3d12Fence = nullptr;
-	ID3D11Fence* m_d3d11Fence = nullptr;
-	HANDLE       m_fenceSharedHandle = nullptr;
-	HANDLE       m_fenceEvent = nullptr;
-	uint64_t     m_fenceValue = 0;
-
-	// Per-eye shared textures (DX12 creates with HEAP_FLAG_SHARED, DX11 opens)
-	struct SharedEyeTextures {
-		ID3D12Resource*  colorDX12 = nullptr;
-		ID3D12Resource*  mvDX12 = nullptr;
-		ID3D12Resource*  depthDX12 = nullptr;
-		ID3D12Resource*  reactiveDX12 = nullptr;
-		ID3D12Resource*  outputDX12[2] = {};    // double-buffered for async pipeline
-		ID3D12Resource*  warpOutputDX12 = nullptr; // ASW warp output — separate from game output
-
-		ID3D11Texture2D* colorDX11 = nullptr;
-		ID3D11Texture2D* mvDX11 = nullptr;
-		ID3D11Texture2D* depthDX11 = nullptr;
-		ID3D11Texture2D* reactiveDX11 = nullptr;
-		ID3D11Texture2D* outputDX11[2] = {};    // double-buffered for async pipeline
-		ID3D11Texture2D* warpOutputDX11 = nullptr;
-
-		HANDLE colorHandle = nullptr;
-		HANDLE mvHandle = nullptr;
-		HANDLE depthHandle = nullptr;
-		HANDLE reactiveHandle = nullptr;
-		HANDLE outputHandle[2] = {};             // double-buffered for async pipeline
-		HANDLE warpOutputHandle = nullptr;
-	};
-	SharedEyeTextures m_eye[2];
-
-	// FSR 3 upscaler contexts (opaque handles from high-level API)
-	ffxContext m_fsrContext[2] = {};
-	ffxContext m_warpFsrContext[2] = {};
-	bool m_fsrContextsCreated = false;
-	bool m_warpFsrContextsCreated = false;
-	bool m_fsrConfigApplied = false;
-
-	// Async pipeline state: double-buffered output with 1-frame delay
-	int m_outputWrite[2] = {0, 0};         // per eye: which output buffer DX12 writes to next
-	bool m_hasOutput[2] = {false, false};   // per eye: has a completed output available?
-	uint64_t m_eyeFence[2] = {0, 0};       // per eye: fence value of last DX12 submit
-
-	// Cached dimensions for lazy re-creation
-	uint32_t m_renderWidth = 0, m_renderHeight = 0;
-	uint32_t m_outputWidth = 0, m_outputHeight = 0;
-	DXGI_FORMAT m_colorFormat = DXGI_FORMAT_UNKNOWN;
+    bool LoadFfxDll();
+    bool CreateDX12Device(IDXGIAdapter*);
+    bool CreateSharedFence();
+    bool WaitForFence(uint64_t);
+    bool Drain();
+    bool EnsureSharedTextures(uint32_t, uint32_t, uint32_t, uint32_t, DXGI_FORMAT);
+    bool EnsureContext(int index, const DispatchParams&);
+    bool DispatchInternal(int eye, ID3D11DeviceContext*, const DispatchParams&, bool warp);
+    void DestroySharedTextures();
+    bool DestroyFsrContexts();
+    bool CreateSharedTexture(uint32_t, uint32_t, DXGI_FORMAT, bool,
+        ID3D12Resource**, ID3D11Texture2D**, HANDLE*);
+    void DestroySharedTexture(ID3D12Resource**, ID3D11Texture2D**, HANDLE*);
+    bool m_ready = false, m_texturesReady = false, m_syncFailed = false;
+    using PfnCreateContext = ffxReturnCode_t (*)(ffxContext*, ffxCreateContextDescHeader*, const ffxAllocationCallbacks*);
+    using PfnDestroyContext = ffxReturnCode_t (*)(ffxContext*, const ffxAllocationCallbacks*);
+    using PfnConfigure = ffxReturnCode_t (*)(ffxContext*, const ffxConfigureDescHeader*);
+    using PfnQuery = ffxReturnCode_t (*)(ffxContext*, ffxQueryDescHeader*);
+    using PfnDispatch = ffxReturnCode_t (*)(ffxContext*, const ffxDispatchDescHeader*);
+    PfnCreateContext m_ffxCreateContext = nullptr;
+    PfnDestroyContext m_ffxDestroyContext = nullptr;
+    PfnConfigure m_ffxConfigure = nullptr;
+    PfnQuery m_ffxQuery = nullptr;
+    PfnDispatch m_ffxDispatch = nullptr;
+    HMODULE m_ffxModule = nullptr;
+    ID3D11Device* m_d3d11Device = nullptr; // borrowed
+    ID3D11Device5* m_d3d11Device5 = nullptr;
+    ID3D12Device* m_d3d12Device = nullptr;
+    ID3D12CommandQueue* m_cmdQueue = nullptr;
+    ID3D12CommandAllocator* m_cmdAlloc[2] = {};
+    ID3D12GraphicsCommandList* m_cmdList[2] = {};
+    ID3D12Fence* m_d3d12Fence = nullptr;
+    ID3D11Fence* m_d3d11Fence = nullptr;
+    HANDLE m_fenceSharedHandle = nullptr, m_fenceEvent = nullptr;
+    uint64_t m_fenceValue = 0, m_eyeFence[2] = {};
+    struct SharedEyeTextures {
+        ID3D12Resource *colorDX12=nullptr, *mvDX12=nullptr, *depthDX12=nullptr, *reactiveDX12=nullptr;
+        ID3D12Resource *outputDX12=nullptr, *warpOutputDX12=nullptr;
+        ID3D11Texture2D *colorDX11=nullptr, *mvDX11=nullptr, *depthDX11=nullptr, *reactiveDX11=nullptr;
+        ID3D11Texture2D *outputDX11=nullptr, *warpOutputDX11=nullptr;
+        ID3D11Texture2D* depthCopy = nullptr; // full-size D32 -> R32 before cropping
+        HANDLE colorHandle=nullptr, mvHandle=nullptr, depthHandle=nullptr, reactiveHandle=nullptr;
+        HANDLE outputHandle=nullptr, warpOutputHandle=nullptr;
+    } m_eye[2];
+    // Real left/right, then synthetic left/right. Never share temporal history.
+    ffxContext m_context[4] = {};
+    uint32_t m_contextFlags[4] = {};
+    bool m_configApplied[4] = {};
+    std::array<float,5> m_config[4] = {};
+    dlss_contract::History m_history[4];
+    uint32_t m_renderWidth=0, m_renderHeight=0, m_outputWidth=0, m_outputHeight=0;
+    DXGI_FORMAT m_colorFormat = DXGI_FORMAT_UNKNOWN;
 };
-
-#endif // OC_HAS_FSR3
+#endif

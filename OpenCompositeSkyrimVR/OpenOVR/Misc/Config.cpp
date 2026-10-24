@@ -6,6 +6,7 @@
 #include "ini.h"
 
 #include <algorithm>
+#include <cmath>
 #include <codecvt>
 #include <locale>
 #include <string>
@@ -660,7 +661,7 @@ Config::Config()
 	}
 
 	// DLAA via NVIDIA DLSS: when dlaaEnabled=true, enable DLSS in DLAA mode (preset 4).
-	// Works standalone (native-res AA) or on top of FSR3 (post-upscale AA).
+	// DLAA is a native-resolution temporal mode; provider selection below is exclusive.
 	if (dlaaEnabled && !dlssEnabled) {
 		dlssEnabled = true;
 		dlssPreset = 4;
@@ -670,6 +671,16 @@ Config::Config()
 		OOVR_LOGF("DLAA: Enabling DLSS in DLAA mode (preset 4, renderScale=%.2f)", fsrRenderScale);
 	}
 
+    // One temporal provider owns the submitted color and jitter sequence.
+    // Stacking FSR and DLAA at Submit has no second matched depth/MV set.
+    if (dlssEnabled && fsrEnabled) {
+        fsrEnabled=false;
+        fsrNativeAA=false;
+        fsrRenderScale=dlssRenderScaleOverride>0 ? dlssRenderScaleOverride : dlss_preset_render_scale(dlssPreset);
+        OOVR_LOG("DLSS and FSR requested together: selecting DLSS and its render scale");
+    }
+    if (!std::isfinite(fsrRenderScale)) fsrRenderScale=.67f;
+    fsrRenderScale=std::clamp(fsrRenderScale,.33f,1.f);
 	publish_external_upscaler_config(*this);
 }
 
