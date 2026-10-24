@@ -1,0 +1,100 @@
+Thin-branch capture analysis, 2026-10-24
+======================================
+User supplied annotated snow-tree screenshot and completed the armed capture.
+Screenshot preserved as kit/branch-capture-analysis/user-branch-trails.png.
+Screenshot timing relative to the capture hitch was asked asynchronously and is
+not yet known. Do not claim the screenshot corresponds to a particular frame.
+
+Capture: SkyrimVR/TemporalCaptures/Native-20261024-130739-370918671.
+Run archive: kit/runs/20261024-131459-094-6d3f6d.
+22 consecutive stereo frames, 44 eye evaluations, complete payloads; K/Balanced,
+2114x2114 -> 3644x3644, flags 66, no masks, no reset/menu-open frames. Full jitter,
+modern motion, 5x5 dilation and automatic mip bias (-0.786) were active.
+All frames contain horizontal origin movement (~4.9..19.3 units/frame); this
+capture did not miss the moving interval. Readback changes frame timing:
+11.66..62.915 ms recorded, versus roughly 13-14 ms ordinary dispatch logging.
+The tree is visible, but the annotated screenshot's faint trails are not equally
+distinct in every recorded crop. Capture overhead and unknown screenshot timing
+limit direct comparisons; do not dismiss the user's observation.
+
+Input checks (analyze_branch_capture_inputs.py)
+---------------------------------------------
+Scene-specific LEFT-eye tree ROIs on frames 1,7,14,21. Coordinate selections and
+all numeric results are saved in build-temporal/branch-capture-analysis/input-checks.json.
+These ROIs intentionally exclude the nearby hands and most foreground buildings.
+They are not transferable tree detection or a general actor-motion validation.
+
+Native motion minus measured jitter closely matches matrix/depth camera motion
+where the tree has foreground depth: median vector residual ~0.0031..0.0041 render
+pixels, largest residual <0.05 pixels in these sampled left-tree rectangles.
+No raw zero vectors were found on the selected tree foreground samples. This
+argues against a large camera/actor cancellation error here; it does not prove
+correct wind deformation or motion for geometry missing from current samples.
+
+An independent photometric check warps previous input color using raw raster
+motion, on textured foreground pixels with similar-depth history. A +/-1-pixel
+translation search in 0.25-pixel increments favors (0,0) in all four samples.
+Clipped grayscale error ~11.3..12.1 versus ~26.2..29.8 with zero motion. This is
+evidence for input alignment, not subpixel ground truth or a perceptual score.
+
+No pixels darker than their row's sampled sky median by >20 grayscale codes
+were found on far-plane depth in those rectangles (rows require >=30 sky pixels).
+This coarse check did not expose dark branch color lacking depth coverage.
+It does not exclude translucent coverage, very faint details, or missing geometry
+that was not rasterized into color either. Color/depth correspondence looks
+coherent in the inspected crops; no coverage repair is justified by this alone.
+
+Offline motion-neighborhood comparisons
+---------------------------------------
+prepare_branch_motion_replay.py derives 3x3 and 7x7 closest-depth motion fields
+from raw native motion minus measured raster jitter. Captured 5x5 motion is the
+control. All color/depth/jitter/model/resolution/timing/reset parameters stay
+fixed. All 88 alternative job records differ ONLY in the motion texture path.
+Frame zero retains captured motion because its preceding jitter is unavailable.
+Reconstructed 5x5 matches the prior CPU selector, including scan-order ties,
+clamped boundaries and sky handling; odd-size/NaN-depth parity was also checked.
+Reconstruction versus GPU-captured motion is not bit-exact due to serialized
+jitter and float/half arithmetic. Left-tree sampled max error <0.009 render
+pixels; whole-image maximum across all frames ~0.259, including large-motion
+foreground. Do not describe the alternatives as bit-identical GPU arithmetic.
+
+Three K/Balanced SDK replays completed 44 evaluations each with zero D3D11 debug
+errors, using vendor DLL hash 8707E53B26C68C606B98BF31C223485FF30D310A261B1A36D48B2EAABC1507EC.
+They start with fresh SDK history. Captured-motion replay versus live output in
+the left-tree crop differs by mean ~5.52 code values at frame 0, ~1.82 at frame 7,
+and ~0.49 at frame 21. Those are reproduction differences, not quality scores.
+Initial opaque DLSS history cannot be reconstructed from these 22 inputs.
+
+Inspected branch-tip crops in frames 7,14,21 and wider tree detail. Both radius
+alternatives change fine detail, but neither demonstrates a clear, consistent
+reduction of the reported repeated silhouettes while preserving branch detail.
+Do not deploy a larger or smaller dilation radius on this evidence. The live
+5x5 on/off/on result remains the accepted bush-regression isolation result.
+Automatic mip bias off is still only a detail/stability tradeoff, not a fix.
+
+Artifacts and reproduction
+--------------------------
+build-temporal/branch-capture-analysis contains validation/metadata, input-checks,
+source overview and crops, replay jobs/derived motion textures, SDK output crops,
+CSV/logs, and left-tip-comparison-f7/f14/f21.png. All crops retain fixed color
+inputs across motion alternatives. Preliminary exploratory JSON also contains
+right-eye rectangles that do not target the same tree; use the scene-specific
+LEFT-eye input-checks.json for the conclusions above.
+
+python OpenCompositeSkyrimVR/tests/analyze_branch_capture_inputs.py <capture> <analysis>
+python OpenCompositeSkyrimVR/tests/prepare_branch_motion_replay.py <capture> <analysis>/replay --radii 1 3
+OCUTemporalGpuTest.exe --native-replay <jobs> <prefix> dlss 11 normal 650 350 1450 1800
+Jobs: captured-jobs.txt, r1-jobs.txt, r3-jobs.txt; GPU runs must be serial with game closed.
+
+Deployment and remaining uncertainty
+-----------------------------------
+No runtime/shader/config change deployed in this analysis. Current ModernMipBias
+keeps K/Balanced, full jitter, automatic mip bias and 5x5 dilation. Capture request
+was consumed; no new capture armed. AFW remains untouched. Save all evidence.
+The faint residual trails are unresolved: sampled motion/depth checks pass, but
+thin-feature sampling/history behavior, unsampled coverage and post-upscale
+presentation remain possible factors. None is proven as the cause by this run.
+Screenshot timing and a representative normal-timing output sequence would help
+distinguish them. Do not label this inherently unfixable DLSS behavior, fabricate
+a foliage flag, hide detail, or deploy history resets/clamps to force sharpness.
+Earlier conflicting live dilation-only result also remains unreconciled.
