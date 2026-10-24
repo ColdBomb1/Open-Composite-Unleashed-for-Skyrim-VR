@@ -424,6 +424,7 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(float, dlssBiasDepthFalloffStart);
 		CFGOPT(float, dlssBiasDepthFalloffEnd);
 		CFGOPT(float, dlssJitterScale);
+		CFGOPT(bool, dlssMotionDilation);
 	}
 
 	// Combos are parsed separately by BaseOverlay; just skip them here

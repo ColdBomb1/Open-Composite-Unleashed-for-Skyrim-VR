@@ -4,6 +4,10 @@ camera: depth/matrices only, removes all independent object motion deliberately.
 dilate5: the former application's exact 5x5 nearest-depth selection over current
 processed motion. This does not reproduce the entire original deployment.
 Both preserve captured color, depth, jitter, dimensions, model and quality hint.
+native/native-dilate5 reconstruct the current native-authoritative shader from
+raw motion, with camera fallback only for nonfinite vectors, then optionally
+apply the former 5x5 dilation. Frame zero uses captured motion because its prior
+jitter is unknown; all replay variants start with a history reset.
 "normal" means the captured processed motion, not necessarily native-authoritative
 motion. If the source was captured with actorMV=false, reconstruct native motion
 from raw_motion and recorded jitter deltas before using it as a native reference.
@@ -75,7 +79,7 @@ def run(source, output):
     output.mkdir(parents=True, exist_ok=True)
     prepare(source, output / 'normal-jobs.txt')
     normal = (output / 'normal-jobs.txt').read_text()
-    jobs = dict(camera=normal, dilate5=normal)
+    jobs = dict(camera=normal, dilate5=normal, native=normal, **{'native-dilate5': normal})
     for mode in jobs:
         (output / mode).mkdir(exist_ok=True)
     frames = json.loads((source / 'sequence_manifest.json').read_text())['frames']
@@ -92,14 +96,23 @@ def run(source, output):
             # First dispatch resets history. Previous raster jitter is unavailable
             # for frame zero, so retain its captured motion in this experiment.
             camera = camera_motion(meta, previous[eye], depth) if frame else np.asarray(motion).copy()
+            if frame:
+                jitter = (np.array(previous[eye]['jitterPixels']) - meta['jitterPixels']) / [w, h]
+                native = np.where(np.isfinite(raw).all(axis=-1, keepdims=True),
+                                  np.asarray(raw, dtype=np.float32) - jitter, camera).astype('<f2')
+            else:
+                native = np.asarray(motion).copy()
             previous[eye] = meta
-            values = dict(camera=camera, dilate5=dilate5(depth, motion))
+            values = dict(camera=camera, dilate5=dilate5(depth, motion), native=native,
+                          **{'native-dilate5': dilate5(depth, native)})
             valid = (depth[::4, ::4] > .1) & (depth[::4, ::4] < .99995)
             sampled_raw = np.asarray(raw[::4, ::4], dtype=np.float64)
             delta = (camera[::4, ::4].astype(np.float32) - motion[::4, ::4]) * [w, h]
             stats = dict(frame=frame, eye=eye, sampledPixels=int(valid.sum()),
                 nearZeroRawFraction=float((np.sum(sampled_raw ** 2, axis=-1)[valid] <= 1e-10).mean()),
                 cameraDifferencePixels=np.percentile(np.linalg.norm(delta, axis=-1)[valid], [50, 95, 99]).tolist(),
+                nativeDifferencePixels=np.percentile(np.linalg.norm(
+                    (native[::4, ::4].astype(np.float32) - motion[::4, ::4]) * [w, h], axis=-1)[valid], [50, 95, 99]).tolist(),
                 dilatedDifferentFraction=float(np.any(values['dilate5'] != motion, axis=-1).mean()))
             statistics.append(stats)
             for mode, data in values.items():

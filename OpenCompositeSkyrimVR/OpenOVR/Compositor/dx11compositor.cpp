@@ -3030,50 +3030,7 @@ void CS_CameraMV(uint3 id : SV_DispatchThreadID)
 }
 )HLSL";
 
-// ── MV Dilation shader (3x3 closest-depth) ──
-// Standard technique for temporal upscaling with alpha-tested geometry.
-// For each pixel, find the neighbor in a 3x3 kernel with the CLOSEST depth
-// (nearest to camera) and use its motion vector. This ensures:
-// - Foliage pixels with sky depth get foreground MVs from nearby bark/leaf pixels
-// - Object edges get foreground MVs (prevents background bleed-through in temporal reprojection)
-// - Depth-independent motion (head rotation) is unaffected (all neighbors have similar MVs)
-// - Depth-dependent motion (locomotion translation) is corrected for thin geometry
-static constexpr char s_mvDilateHLSL[] = R"HLSL(
-Texture2D<float2>      MVIn     : register(t0);
-Texture2D<float>       DepthIn  : register(t1);
-RWTexture2D<float2>    MVOut    : register(u0);
-
-cbuffer DilateCB : register(b0) {
-    int2   depthOffset;
-    uint2  resolution;
-};
-
-[numthreads(8, 8, 1)]
-void CS_MVDilate(uint3 id : SV_DispatchThreadID)
-{
-    if (id.x >= resolution.x || id.y >= resolution.y) return;
-
-    // Find the closest (nearest-to-camera) depth in a 5x5 neighborhood.
-    // Wider kernel propagates foreground MVs further into sky-adjacent pixels,
-    // reducing trailing edge ghosts during fast locomotion (FSR3 disocclusion).
-    float bestDepth = 1.0;
-    int2 bestCoord = int2(id.xy);
-
-    [unroll] for (int dy = -2; dy <= 2; dy++) {
-        [unroll] for (int dx = -2; dx <= 2; dx++) {
-            int2 coord = clamp(int2(id.xy) + int2(dx, dy), int2(0,0), int2(resolution) - 1);
-            float d = DepthIn.Load(int3(coord + depthOffset, 0));
-            if (d < bestDepth) {
-                bestDepth = d;
-                bestCoord = coord;
-            }
-        }
-    }
-
-    // Use the MV from the closest-depth neighbor
-    MVOut[id.xy] = MVIn.Load(int3(bestCoord, 0));
-}
-)HLSL";
+#include "TemporalMVDilation.h"
 
 static ID3D11ComputeShader* s_mvDilateCS = nullptr;
 static ID3D11Texture2D* s_mvDilateTex = nullptr;         // Dilated MV output
@@ -4709,7 +4666,7 @@ static bool GenerateCameraMVs(ID3D11DeviceContext* context, ID3D11ShaderResource
 	return true;
 }
 
-// ── MV Dilation (3x3 closest-depth) ──
+// ── MV Dilation (5x5 closest-depth) ──
 
 
 // The renderer matrices already contain projection jitter. Reconstruct from the
@@ -4766,7 +4723,7 @@ static bool EnsureMVDilateResources(ID3D11Device* device, uint32_t w, uint32_t h
 {
 	if (!s_mvDilateCS) {
 		ID3DBlob* blob = nullptr;
-		if (!CompileOrLoadCached(s_mvDilateHLSL, sizeof(s_mvDilateHLSL) - 1,
+		if (!CompileOrLoadCached(kTemporalMVDilationHLSL, sizeof(kTemporalMVDilationHLSL) - 1,
 		        "CS_MVDilate", "cs_5_0", 0, &blob))
 			return false;
 		HRESULT hr = device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &s_mvDilateCS);
@@ -4859,7 +4816,8 @@ static bool DilateCameraMVs(ID3D11DeviceContext* context,
 {
 	// Update constant buffer
 	D3D11_MAPPED_SUBRESOURCE mapped;
-	if (SUCCEEDED(context->Map(s_mvDilateCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+	if (FAILED(context->Map(s_mvDilateCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+	{
 		int32_t* cb = (int32_t*)mapped.pData;
 		cb[0] = depthOffsetX;
 		cb[1] = depthOffsetY;
@@ -7933,6 +7891,32 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 
             ID3D11Texture2D* dlssCameraMVTex=BuildTemporalMotion(device,context,dlssDepthTex,
                 dlssMVTex,bridgeResources.mvSRV,dlssRenderW,dlssRenderH,s_currentEyeIdx);
+
+            // Reversible investigation of the foliage regression: restore only
+            // the former low-resolution 5x5 nearest-depth motion selection.
+            // Retain corrected native motion/jitter and the SDK's MVLowRes flag.
+            // The AFW authoritative and generated-eye paths remain unchanged.
+            if (dlssCameraMVTex && oovr_global_configuration.DlssMotionDilation()
+                && !oovr_global_configuration.AFWEnabled()) {
+                bool applied=false;
+                if (EnsureMVDilateResources(device,dlssRenderW,dlssRenderH)) {
+                    auto* mvSRV=GetOrCreateMVDilateMVSRV(device,dlssCameraMVTex);
+                    auto* depthSRV=GetOrCreateMVDilateDepthSRV(device,dlssDepthTex);
+                    if (mvSRV && depthSRV && DilateCameraMVs(context,mvSRV,depthSRV,
+                        dlssRenderW,dlssRenderH,
+                        dlssDepthRegionPtr?dlssDepthRegionPtr->left:0,
+                        dlssDepthRegionPtr?dlssDepthRegionPtr->top:0)) {
+                        dlssCameraMVTex=s_mvDilateTex;
+                        applied=true;
+                    }
+                }
+                static int lastStatus[2]={-1,-1};
+                if(lastStatus[s_currentEyeIdx]!=int(applied)) {
+                    OOVR_LOGF("DLSS motion dilation diagnostic: eye=%d applied=%d kernel=5x5",
+                        s_currentEyeIdx,int(applied));
+                    lastStatus[s_currentEyeIdx]=int(applied);
+                }
+            }
 
             // Optional diagnostic bias, confined to this eye's depth domain.
             ID3D11Texture2D* dlssBiasMaskTex=nullptr;

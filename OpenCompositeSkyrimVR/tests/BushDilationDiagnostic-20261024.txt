@@ -1,0 +1,70 @@
+DLSS foliage diagnostic, 2026-10-24
+=================================
+User reports camera-only looked about the same as native motion, after independent
+jitter and mip-bias trials also failed to improve strafing blur. Normal actor
+motion was restored immediately after archiving the camera-only run.
+
+Fresh capture: Native-20261024-033833-336773250. Complete 22 consecutive stereo
+frames, K/Balanced, 2114x2114 -> 3644x3644, zero captured history resets. Config
+and logs archived under OCU-Temporal-Test-20261024/runs/20261024-034132-212-fc5867.
+Capture uses processed camera-only motion but retains the raw game motion field.
+Frame intervals range 12.136..62.726 ms; capture is not performance representative.
+
+prepare_temporal_motion_probe.py now reconstructs native motion from finite raw
+vectors minus previous/current raster-jitter displacement, falling back to the
+camera field only for nonfinite raw vectors. Frame zero retains captured motion
+because preceding jitter is unknown; every replay starts with a history reset.
+The unknown pre-capture SDK history is not reproduced. Source files are read-only.
+
+Four matched K/Balanced replays completed 44 evaluations each, zero D3D11 debug
+errors: captured camera motion, reconstructed native motion, native plus former
+5x5 nearest-depth dilation, captured camera plus the same dilation. All preserve
+color/depth/jitter/scales/timing/quality/model. Derived textures, jobs, CSVs and
+logs are under build-temporal/exact-bush-analysis. These are image comparisons,
+not a ground-truth accuracy score. Crop coordinates use output pixels.
+
+Frame 9 left-eye fern crop (620,1820)-(1220,2220) shows cleaner leaf boundaries
+and gaps with dilation. Native versus camera motion looks much closer. Largest
+native/camera motion outliers in the frame map to the hands/weapon, not the fern;
+this does not establish that either field correctly handles independent hand
+movement. Keep that separate from the foliage hypothesis. No hand/NPC threshold
+or cancellation heuristic was added.
+
+Independent depth/matrix camera reconstruction agrees with captured camera flow:
+per-frame sampled median error 0.000252..0.016129 render pixels; p95
+0.002032..0.129029. Double-precision reconstruction versus runtime float/half and
+serialized matrices are not bit-exact. Excludes initial frame and sky/invalid depth.
+
+Runtime diagnostic
+------------------
+dlssMotionDilation=true restores only the former low-resolution 5x5 pass in
+ordinary DLSS stereo. Defaults false, explicitly bypassed with AFW enabled. FSR,
+AFW authoritative/generated-eye processing, vendor DLLs and SKSE companion stay
+unchanged. Model K/Balanced, native actor motion, jitter 1 and mip bias enabled.
+No bias mask, history reset per frame, output clamp or sharpness change.
+
+The former shader is now shared verbatim with a GPU test (comments updated).
+Test covers both eye depth offsets, eye-boundary clamping, odd dispatch sizes,
+foreground expansion and sky-only regions. The helper now returns false on
+constant-buffer Map failure instead of dispatching with stale constants. Failure
+falls back to current undilated motion and is logged. Successful application is
+logged per eye. Native MVLowRes flags and jitter handling are unchanged.
+
+Release runtime and temporal test builds passed. DLSS contract tests and temporal
+GPU suite passed, zero D3D11 errors. Earlier controlled wall/thin tests favored
+this pass but did not establish a universal benefit (see BushMotionFollowup).
+NVIDIA's guide says standard input-resolution vectors do not require application
+dilation; this is an opt-in regression isolation test, not a claim of a general
+SDK requirement: https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf
+
+Original AFW checkout remains dd80f738e04d90c07e14062495483a1e1cb42c2f with clean
+tracked diff, and all 169 receipt-listed baseline assets hash-identical.
+Pre-diagnostic deployed DLL/INI/receipt/scripts saved separately under
+OCU-Temporal-Test-20261024/before-motion-dilation-20261024. Original pre-change
+backups in before-deploy remain untouched.
+
+Live acceptance remains pending. Compare the same bush/wall during normal
+gameplay strafing, then stationary detail and moving NPCs. Start without capture
+so readback stalls do not affect the visual comparison. Bush-Test-Baseline.cmd
+disables this diagnostic on the same DLL; Bush-Test-MotionDilation.cmd enables it.
+Close the game/configurator before switching. This is not a confirmed fix.

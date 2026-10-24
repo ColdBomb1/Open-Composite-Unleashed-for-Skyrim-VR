@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly')][string]$Mode,
+    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation')][string]$Mode,
     [string]$KitDirectory = '',
     [switch]$CheckOnly
 )
@@ -22,7 +22,16 @@ foreach ($folder in @($receipt.gameDirectory,$receipt.stagingDirectory)) {
 $bytes = [IO.File]::ReadAllBytes($reference)
 $text = [Text.Encoding]::UTF8.GetString($bytes)
 $change = 'Exact changed-build baseline'
-if ($Mode -ne 'Baseline') {
+if ($Mode -eq 'MotionDilation') {
+    if (-not $receipt.PSObject.Properties['motionDilationDiagnostic']) {
+        throw 'This deployment has no verified motion-dilation diagnostic.'
+    }
+    $pattern = '(?m)^dlssJitterScale=[^\r\n]*'
+    if ([regex]::Matches($text,$pattern).Count -ne 1) { throw 'Ambiguous baseline insertion point.' }
+    $text = [regex]::Replace($text,$pattern,('$0' + "`r`ndlssMotionDilation=true"))
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($text)
+    $change = 'dlssMotionDilation=true; all other settings restored from the changed-build baseline'
+} elseif ($Mode -ne 'Baseline') {
     $key = switch ($Mode) { 'LowJitter' { 'dlssJitterScale' } 'NoMipBias' { 'mipBiasEnabled' } 'CameraOnly' { 'actorMV' } }
     $value = if ($Mode -eq 'LowJitter') { '0.40' } else { 'false' }
     $pattern = '(?m)^' + [regex]::Escape($key) + '=[^\r\n]*'
