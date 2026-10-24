@@ -5135,7 +5135,11 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
     try {
         if(!NativeTemporalCaptureRequested(context))return;
         const bool eligible=s_pBridge && !s_pBridge->isMainMenu && !s_pBridge->isLoadingScreen
-            && !s_pBridge->isMenuOpen && !oovr_global_configuration.AFWEnabled()
+            // The legacy diagnostic must measure menu-triggered resets rather
+            // than exclude those frames from the evidence. Record menuOpen below.
+            && (!s_pBridge->isMenuOpen || (strcmp(provider,"dlss")==0
+                && oovr_global_configuration.DlssLegacyInputDiagnostic()))
+            && !oovr_global_configuration.AFWEnabled()
             && !oovr_global_configuration.ASWEnabled();
         const temporal_capture::Sources sources{{{p.color,p.colorSourceRegion},
             {p.depth,p.depthSourceRegion},{p.motionVectors,p.mvSourceRegion},

@@ -66,8 +66,11 @@ K tests and the sharpness probe above found no output change. Safe defaults and
 normal corrected input behavior remain available through Baseline.
 
 Capture now separately records rasterJitterPixels, legacyDlssInputs and menuOpen,
-in addition to SDK jitterPixels and actual reset. Replaying legacy capture SDK
-parameters requires explicit --allow-legacy-inputs; native reconstruction scripts
+in addition to SDK jitterPixels and actual reset.
+Legacy diagnostic capture admits menuOpen frames so that this flag cannot filter
+out the reset behavior being investigated; main/loading screens remain excluded.
+Ordinary capture eligibility is unchanged. Inspect the saved scene and menu flag.
+Replaying legacy SDK parameters requires explicit --allow-legacy-inputs; native reconstruction scripts
 refuse implicit interpretation as corrected inputs. No assumption is made that
 the user's earlier menus-closed screenshot involved a reset; the new metadata
 exists to measure it directly rather than infer it from periodic logs.
