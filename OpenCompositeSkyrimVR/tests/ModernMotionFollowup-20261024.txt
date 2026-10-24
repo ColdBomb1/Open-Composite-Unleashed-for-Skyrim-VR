@@ -1,0 +1,39 @@
+Modern motion with confirmed sampling settings, 2026-10-24
+=========================================================
+User reports LegacyMotionJitterRemoval is "clear". Therefore subtracting the
+projection-jitter displacement after legacy motion selection is compatible with
+the clearer tested configuration. Do not attribute the regression to that
+subtraction alone. Both measured SDK jitter and motion-jitter subtraction can stay.
+
+Saved run: OCU-Temporal-Test-20261024/runs/20261024-111806-560-d6af33.
+Both eyes log legacySdkJitter=0, removeMotionJitter=1, motionReady=1 during sustained
+menu-closed, no-reset gameplay 11:15:56.255..11:17:48.122. K/Balanced, flags 0x42,
+2114x2114 -> 3644x3644. This is a normal-gameplay visual observation, no new capture.
+
+Next comparison uses the already installed DLL, without any production C++ change.
+ModernMotion profile derives from the exact last-clear LegacyMotionJitterRemoval
+profile, changing dlssLegacyInputDiagnostic to false and adding dlssMotionDilation
+true. The latter retains the same 5x5 pass that the legacy path always applies.
+Rendered jitter stays 0.4, mip bias off, K/Balanced, actor motion on, AFW/ASW off.
+Legacy SDK/subtraction keys remain in the INI but are ignored by the modern path;
+the modern path already applies both corrections independently of these keys.
+
+This restores the modern motion construction as a group: finite native total
+motion is authoritative, camera fallback uses engine previous VP plus renderer
+origin adjustment, and raster reconstruction samples at the actual pixel center.
+It also restores the modern menu-reset policy because the full legacy diagnostic
+is disabled. It is NOT claimed to change just one arithmetic operation. Evaluate
+normal gameplay with menus closed; recent confirmed-clear intervals had no resets.
+
+The earlier MotionDilation-only trial used jitter 1.0 and mip bias enabled. This
+comparison holds the newer confirmed-clear combination (0.4 / mip off / dilation)
+fixed instead. Individual earlier negative trials do not rule out interactions
+between sampling and motion processing. If this stays clear, proceed to isolate
+those remaining settings; if it blurs, narrow motion construction within that
+held-fixed configuration. Do not guess a root cause from the outcome alone.
+
+No rebuild or new GPU run is necessary for this profile-only change: modern
+motion and the same dilation pass were built and tested in the installed runtime.
+Validate generated INI differences and both deployment copies before applying.
+No capture armed. Bush-Test-LegacyMotionJitterRemoval.cmd restores the latest
+confirmed-clear configuration. Preserve that INI and the current DLL separately.

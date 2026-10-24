@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval')][string]$Mode,
+    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion')][string]$Mode,
     [string]$KitDirectory = '',
     [switch]$CheckOnly
 )
@@ -22,7 +22,7 @@ foreach ($folder in @($receipt.gameDirectory,$receipt.stagingDirectory)) {
 $bytes = [IO.File]::ReadAllBytes($reference)
 $text = [Text.Encoding]::UTF8.GetString($bytes)
 $change = 'Exact changed-build baseline'
-if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval')) {
+if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion')) {
     if (-not $receipt.PSObject.Properties['legacyInputDiagnostic']) {
         throw 'This deployment has no verified legacy-input diagnostic.'
     }
@@ -34,20 +34,27 @@ if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval')
         $text=[regex]::Replace($text,$pattern,($entry[0]+'='+$entry[1]))
     }
     $text=[regex]::Replace($text,'(?m)^dlssJitterScale=[^\r\n]*',('$0'+"`r`ndlssLegacyInputDiagnostic=true`r`nfsr3LocoInjection=false"))
-    if($Mode -in @('LegacyRasterJitter','LegacyMotionJitterRemoval')) {
+    if($Mode -in @('LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion')) {
         if(-not $receipt.PSObject.Properties['legacySdkJitterDiagnostic']) {
             throw 'This deployment has no verified SDK-jitter isolation diagnostic.'
         }
         $text=$text.Replace('dlssLegacyInputDiagnostic=true',"dlssLegacyInputDiagnostic=true`r`ndlssLegacySdkJitter=false")
     }
-    if($Mode -eq 'LegacyMotionJitterRemoval') {
+    if($Mode -in @('LegacyMotionJitterRemoval','ModernMotion')) {
         if(-not $receipt.PSObject.Properties['legacyMotionJitterDiagnostic']) { throw 'This deployment has no motion-jitter isolation diagnostic.' }
         $text=$text.Replace('dlssLegacySdkJitter=false',"dlssLegacySdkJitter=false`r`ndlssLegacyRemoveMotionJitter=true")
+    }
+    if($Mode -eq 'ModernMotion') {
+        if(-not $receipt.PSObject.Properties['motionDilationDiagnostic']) { throw 'This deployment has no modern-path dilation support.' }
+        # The legacy path always dilates; explicitly enable the same pass on the
+        # modern path. Keep the now-proven sampling settings and both corrections.
+        $text=$text.Replace('dlssLegacyInputDiagnostic=true',"dlssLegacyInputDiagnostic=false`r`ndlssMotionDilation=true")
     }
     $bytes=[Text.UTF8Encoding]::new($false).GetBytes($text)
     $change='Former DLSS motion/jitter/menu-reset conventions; jitter 0.4 and mip bias off; native stereo only'
     if($Mode -eq 'LegacyRasterJitter') { $change='Same clearer LegacyInputs profile; ONLY SDK jitter coordinates use measured raster displacement' }
     if($Mode -eq 'LegacyMotionJitterRemoval') { $change='Same clear LegacyRasterJitter profile; ONLY subtract projection jitter displacement from selected motion vectors' }
+    if($Mode -eq 'ModernMotion') { $change='Modern motion and history policy; retain jitter 0.4, mip bias off, both jitter corrections and 5x5 dilation' }
 } elseif ($Mode -eq 'MotionDilation') {
     if (-not $receipt.PSObject.Properties['motionDilationDiagnostic']) {
         throw 'This deployment has no verified motion-dilation diagnostic.'
@@ -95,7 +102,9 @@ Write-Output 'DLSS K/Balanced, same changed DLL, AFW/ASW off. Launch normally an
 if ($Mode -eq 'CameraOnly') {
     Write-Output 'CameraOnly ignores independent object motion, including NPCs and wind deformation. Use only to isolate this bush regression.'
 }
-if ($Mode -eq 'LegacyMotionJitterRemoval') {
+if ($Mode -eq 'ModernMotion') {
+    Write-Output 'Compare during normal gameplay with menus closed. Close the game and run Bush-Test-LegacyMotionJitterRemoval.cmd to restore the last confirmed-clearer profile.'
+} elseif ($Mode -eq 'LegacyMotionJitterRemoval') {
     Write-Output 'This is a diagnostic, not an accepted fix. Close the game and run Bush-Test-LegacyRasterJitter.cmd to return to the confirmed-clearer profile.'
 } else {
     Write-Output 'This is a diagnostic, not an accepted fix. Close the game and run Bush-Test-Baseline.cmd to return to the changed baseline.'
