@@ -1,0 +1,44 @@
+Motion-jitter subtraction isolation, 2026-10-24
+=============================================
+User reports LegacyRasterJitter "stayed clear". Thus measured SDK jitter is
+compatible with the clearer in-game appearance; reverting to the original SDK
+jitter convention is not necessary for this tested scene/configuration.
+Saved run: OCU-Temporal-Test-20261024/runs/20261024-110847-400-38fde3.
+Both eyes log legacySdkJitter=0. No-reset/menu-closed gameplay spans approximately
+11:07:09.253..11:08:05.826. Same K/Balanced, 2114 -> 3644, feature flags 0x42.
+
+Next diagnostic changes ONLY projection-jitter subtraction from selected motion.
+dlssLegacyRemoveMotionJitter defaults false, and is read only inside the native
+stereo legacy-DLSS path, which is excluded when AFW is enabled. No FSR/AFW motion
+path changes. LegacyMotionJitterRemoval is generated from the now-confirmed-clear
+LegacyRasterJitter profile by adding dlssLegacyRemoveMotionJitter=true alone.
+It keeps SDK jitter, native/camera selection, VP construction, 5x5 dilation, mip
+setting, rendered jitter amplitude, reset behavior, model and resolution fixed.
+
+Operation occurs AFTER the original shader's motion selection, before output and
+dilation: subtract previousRaster-currentRaster from selected UV motion. The
+legacy shader adds its X delta and subtracts its Y delta, so the host passes
+(currentX-previousX, previousY-currentY). Its original invalid-depth early return
+is preserved. This is a diagnostic operation on an otherwise legacy field, not
+a claim that every legacy-camera pixel becomes correct after this subtraction.
+
+Moved the unmodified legacy shader string to LegacyCameraMotion.h so tests compile
+the exact shader used by the compositor. Compared HLSL body against preceding
+commit byte-for-byte: SHA256 ccd6ec536d862a974fb1d92a8adceb1cbb29d278cc8f86dfca14e5fec1b11243.
+No source or behavior change to that shader, including its AFW/ASW uses.
+
+New GPU test exercises both native-selected and camera-selected pixels, positive
+and negative jitter on both axes, odd dimensions and invalid-depth pixels. It
+verifies analytic selected motion minus the requested raster displacement; the
+selection remains unchanged. Release runtime/test builds pass. Temporal GPU suite
+passes, D3D11 debug layer reports zero errors. Existing accumulation control MSE:
+correct 192.904, reversed jitter 2377.86, per-frame reset 1375.23, SDK cancellation
+192.938. These analytic controls do not decide the real foliage quality tradeoff.
+
+No new capture is armed for the live test. If blur returns, that isolates this
+operation as sufficient to cause the regression in the held-fixed configuration;
+it does not yet establish why, or justify retaining mislabeled jittered motion as
+a universally correct implementation. If clarity persists, continue narrowing the
+remaining motion-construction differences rather than blaming SDK jitter or menus.
+Bush-Test-LegacyRasterJitter.cmd restores the confirmed-clearer profile on the same
+DLL after closing the game. The previous DLL and settings are backed up separately.

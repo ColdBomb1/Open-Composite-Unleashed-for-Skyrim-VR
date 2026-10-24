@@ -156,6 +156,7 @@ static void MotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx)
     std::cout<<"Motion shader max analytic UV error="<<maximum<<"\n";
 }
 #include "TemporalMVDilationTest.h"
+#include "LegacyMotionJitterTest.h"
 static void FsrTests(ID3D11Device* dev,ID3D11DeviceContext* ctx)
 {
     constexpr uint32_t w=640,h=360;
@@ -425,7 +426,7 @@ try {
         Replay(device.Get(),ctx.Get(),argv[2],argv[3],std::string(argv[4])=="fsr");CheckDebugErrors(device.Get());return 0;
     }
     Require(argc==1,"Unknown test arguments or missing replay arguments");
-    MotionTests(device.Get(),ctx.Get());MotionDilationTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());
+    MotionTests(device.Get(),ctx.Get());MotionDilationTests(device.Get(),ctx.Get());LegacyMotionJitterTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());
     AccumulationTests(device.Get(),ctx.Get(),true);
     AccumulationTests(device.Get(),ctx.Get(),false);
     CheckDebugErrors(device.Get());

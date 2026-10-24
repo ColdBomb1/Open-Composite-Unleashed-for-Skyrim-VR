@@ -192,6 +192,7 @@ public:
 	inline bool DlssMotionDilation() const { return dlssMotionDilation; } // Diagnostic: former 5x5 low-res motion pass, native stereo only
 	inline bool DlssLegacyInputDiagnostic() const { return dlssLegacyInputDiagnostic; }
 	inline bool DlssLegacySdkJitter() const { return dlssLegacySdkJitter; }
+	inline bool DlssLegacyRemoveMotionJitter() const { return dlssLegacyRemoveMotionJitter; }
 
 	// Motion vectors (SKSE bridge → FSR3 / OCU ASW)
 	inline bool MotionVectorsEnabled() const { return motionVectorsEnabled; }
@@ -512,6 +513,7 @@ private:
 	bool dlssMotionDilation = false; // Opt-in diagnostic; not used by FSR or AFW
 	bool dlssLegacyInputDiagnostic = false; // Bisect former DLSS motion/jitter/menu-reset behavior; native stereo only
 	bool dlssLegacySdkJitter = true; // Only consulted by the legacy diagnostic; false isolates measured SDK jitter
+	bool dlssLegacyRemoveMotionJitter = false; // Only the legacy diagnostic: subtract raster jitter after motion selection
 
 	// [keyboard] section
 	bool kbShortcutEnabled = true;
