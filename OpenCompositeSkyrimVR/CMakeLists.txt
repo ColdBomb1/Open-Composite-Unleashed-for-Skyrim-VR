@@ -646,6 +646,9 @@ add_custom_command(TARGET OCOVR
 
 # Focused test targets, excluded from normal builds.
 if (WIN32)
+    add_executable(OCUTemporalCaptureTest EXCLUDE_FROM_ALL tests/TemporalCaptureTests.cpp)
+    target_link_libraries(OCUTemporalCaptureTest PRIVATE d3d11 dxgi)
+    set_target_properties(OCUTemporalCaptureTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_executable(OCUTemporalGpuTest EXCLUDE_FROM_ALL
         tests/TemporalGpuTests.cpp OpenOVR/Compositor/Fsr3Upscaler.cpp OpenOVR/Compositor/DlssUpscaler.cpp)
     target_compile_definitions(OCUTemporalGpuTest PRIVATE

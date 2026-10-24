@@ -71,6 +71,9 @@ public:
 	ID3D11Texture2D* GetWarpOutputDX11(int eyeIdx) const;
 	/// Mark a missing normal/AFW evaluation; do not invalidate the other eye.
 	void InvalidateHistory(int eyeIdx);
+	bool LastDispatchReset(int eye) const { return eye>=0 && eye<4 && m_lastReset[eye]; }
+	uint32_t LastFeatureFlags(int eye) const { return eye>=0 && eye<4 ? m_captureFeatureFlags[eye] : 0; }
+	int LastModel(int eye) const { return eye>=0 && eye<4 ? m_captureModel[eye] : 0; }
 
 	// Jitter utilities — same Halton[2,3] sequence as FSR3.
 	static void GetJitterOffset(float* outX, float* outY, int frameIndex, int phaseCount);
@@ -101,6 +104,7 @@ private:
 	dlss_contract::FeatureKey m_featureKey[kHandleCount] = {};
 	dlss_contract::History m_history[kHandleCount] = {};
 	uint32_t m_captureFeatureFlags[kHandleCount] = {};
+	bool m_lastReset[kHandleCount] = {};
 	int m_capturePreset[kHandleCount] = {}, m_captureModel[kHandleCount] = {};
 
 	// Per-eye output texture (display resolution, UA-bindable for DLSS write)

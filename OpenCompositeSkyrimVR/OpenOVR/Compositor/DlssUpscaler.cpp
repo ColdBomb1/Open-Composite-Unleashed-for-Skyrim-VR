@@ -617,6 +617,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 		}
 	}
 
+	m_lastReset[eyeIdx] = evalParams.InReset != 0;
 	NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(ctx, m_handle[eyeIdx], m_featureParams[eyeIdx], &evalParams);
 	// Capture the resolved per-eye resources actually evaluated by NGX, not the
 	// caller's potentially stereo-packed inputs. The NGX history is NOT reset.

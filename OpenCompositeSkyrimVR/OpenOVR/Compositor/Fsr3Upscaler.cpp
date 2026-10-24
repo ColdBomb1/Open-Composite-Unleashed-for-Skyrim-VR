@@ -595,6 +595,7 @@ bool Fsr3Upscaler::DispatchInternal(int eyeIndex, ID3D11DeviceContext* ctx,
     desc.viewSpaceToMetersFactor=p.viewToMeters;
     desc.flags=(p.debugMode==1?FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW:0)
         | (p.colorSRGB?FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB:0);
+    m_lastReset[index]=desc.reset;
     const auto rc=m_ffxDispatch(&m_context[index],&desc.header);
     const HRESULT closed=list->Close();
     if (rc!=0 || FAILED(closed)) {

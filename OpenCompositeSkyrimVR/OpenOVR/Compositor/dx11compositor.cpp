@@ -52,6 +52,7 @@
 #include "../Misc/MipBiasHook.h"
 #include "TemporalProjection.h"
 #include "TemporalMotion.h"
+#include "TemporalCapture.h"
 #include "../Misc/xr_ext.h"
 #include "generated/static_bases.gen.h"
 
@@ -5082,6 +5083,103 @@ int g_fsr3JitterPhaseCount = 0;
 float g_fsr3CameraNear = 5.0f;
 float g_fsr3CameraFar = 100000.0f;
 
+// The native recorder deliberately never enables AFW/ASW. A request is consumed
+// once, followed by a gameplay warmup, bounded GPU copies, and a completion query.
+static temporal_capture::Recorder s_nativeTemporalCapture;
+static bool NativeTemporalCaptureRequested(ID3D11DeviceContext* context)
+{
+    using State=temporal_capture::Recorder::State;
+    static auto nextPoll=std::chrono::steady_clock::time_point{};
+    static State reported=State::Idle;
+    s_nativeTemporalCapture.Poll(context);
+    const auto state=s_nativeTemporalCapture.state;
+    if(state!=reported) {
+        reported=state;
+        if(state==State::Complete || state==State::Failed)
+            OOVR_LOGF("TEMPORAL CAPTURE: %s (%s) %s",state==State::Complete?"COMPLETE":"FAILED",
+                s_nativeTemporalCapture.Folder().string().c_str(),s_nativeTemporalCapture.error.c_str());
+        else if(state==State::Recording)
+            OOVR_LOGF("TEMPORAL CAPTURE: recording %u native stereo frames",s_nativeTemporalCapture.Planned());
+    }
+    if(state==State::Waiting)return false;
+    if(state==State::Armed || state==State::Recording)return true;
+    const auto now=std::chrono::steady_clock::now();
+    if(now<nextPoll)return false;
+    nextPoll=now+std::chrono::milliseconds(500);
+    wchar_t exe[MAX_PATH]{};if(!GetModuleFileNameW(nullptr,exe,MAX_PATH))return false;
+    const auto game=std::filesystem::path(exe).parent_path();
+    const auto request=game/L"TemporalCapture.request";
+    std::error_code ec;if(!std::filesystem::exists(request,ec))return false;
+    uint32_t count=0;double warmup=0;std::ifstream settings(request);settings>>count>>warmup;settings.close();
+    // Consume only this explicit request, never a capture or another tool's marker.
+    if(!std::filesystem::remove(request,ec) || ec)return false;
+    if(count<8 || count>64 || !std::isfinite(warmup) || warmup<0 || warmup>60) {
+        OOVR_LOG("TEMPORAL CAPTURE: request must contain frame count 8..64 and warmup seconds 0..60");return false;
+    }
+    MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
+    if(!GlobalMemoryStatusEx(&memory))return false;
+    const auto disk=std::filesystem::space(game,ec);if(ec)return false;
+    const uint64_t diskBudget=disk.available>(2ull<<30)?disk.available-(2ull<<30):0;
+    const uint64_t budget=(std::min)({6ull<<30,uint64_t(memory.ullAvailPhys/3),diskBudget});
+    const auto time=std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm local{};localtime_s(&local,&time);std::ostringstream name;
+    name<<"Native-"<<std::put_time(&local,"%Y%m%d-%H%M%S")<<'-'<<GetTickCount64();
+    const auto folder=game/L"TemporalCaptures"/name.str();
+    std::filesystem::create_directories(folder,ec);if(ec)return false;
+    std::filesystem::copy_file(game/L"opencomposite.ini",folder/L"opencomposite.ini",ec);
+    s_nativeTemporalCapture.Arm(folder,count,warmup,budget);
+    OOVR_LOGF("TEMPORAL CAPTURE: armed for up to %u stereo frames after %.1fs of gameplay; AFW/ASW must be off",count,warmup);
+    return true;
+}
+
+template<class Params>
+static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const char* provider,const Params& p,
+    ID3D11Texture2D* output,ID3D11Texture2D* rawMotion,const D3D11_BOX* rawRegion,
+    ID3D11Texture2D* mask,const D3D11_BOX* maskRegion,float scaleX,float scaleY,bool jittered,
+    bool actualReset,uint32_t featureFlags,bool nonLinearSRGB,int dlssModel=0)
+{
+    try {
+        if(!NativeTemporalCaptureRequested(context))return;
+        const bool eligible=s_pBridge && !s_pBridge->isMainMenu && !s_pBridge->isLoadingScreen
+            && !s_pBridge->isMenuOpen && !oovr_global_configuration.AFWEnabled()
+            && !oovr_global_configuration.ASWEnabled();
+        const temporal_capture::Sources sources{{{p.color,p.colorSourceRegion},
+            {p.depth,p.depthSourceRegion},{p.motionVectors,p.mvSourceRegion},
+            {rawMotion,rawRegion},{mask,maskRegion},{output,nullptr}}};
+        std::ostringstream m;m<<std::setprecision(10)
+            <<"{\"renderSize\":["<<p.renderWidth<<','<<p.renderHeight<<"],\"outputSize\":["<<p.outputWidth<<','<<p.outputHeight
+            <<"],\"jitterPixels\":["<<p.jitterX<<','<<p.jitterY<<"],\"motionScale\":["<<scaleX<<','<<scaleY
+            <<"],\"motionContainsJitter\":"<<(jittered?"true":"false")<<",\"deltaTimeMs\":"<<p.deltaTimeMs
+            <<",\"reset\":"<<(actualReset?"true":"false")<<",\"featureFlags\":"<<featureFlags
+            <<",\"nearZ\":"<<p.cameraNear<<",\"farZ\":"<<p.cameraFar<<",\"sharpness\":"<<p.sharpness
+            <<",\"dlssPreset\":"<<oovr_global_configuration.DlssPreset()
+            <<",\"dlssModel\":"<<dlssModel
+            <<",\"hasMask\":"<<(mask?"true":"false")
+            <<",\"preExposure\":"<<p.preExposure<<",\"highDynamicRange\":"<<(p.highDynamicRange?"true":"false")
+            <<",\"fsrNonLinearSRGBFlag\":"<<(nonLinearSRGB?"true":"false")
+            <<",\"depthInverted\":"<<(p.depthInverted?"true":"false");
+        auto array=[&](const char* label,const float* values,unsigned count) {
+            m<<",\""<<label<<"\":[";for(unsigned i=0;i<count;++i){if(i)m<<',';
+                if(std::isfinite(values[i]))m<<values[i];else m<<"null";}m<<']';
+        };
+        if(s_pBridge && s_pBridge->rssBasePtr) {
+            const auto* rss=reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(s_pBridge->rssBasePtr));
+            const auto* camera=rss+0x3E0+eye*0x250;
+            array("view",reinterpret_cast<const float*>(camera+0x30),16);
+            array("currentVP",reinterpret_cast<const float*>(camera+0x130),16);
+            array("previousVP",reinterpret_cast<const float*>(camera+0x170),16);
+            array("currentOrigin",reinterpret_cast<const float*>(rss+0x3A4+eye*12),3);
+            array("previousOrigin",reinterpret_cast<const float*>(rss+0x3BC+eye*12),3);
+            const auto lens=ReadTemporalLens(eye);m<<",\"fovY\":"<<lens.fovY;
+        }
+        m<<'}';
+        s_nativeTemporalCapture.Record(context,g_fsr3FrameIndex,eye,provider,eligible,sources,m.str());
+    } catch(const std::exception& ex) {
+        OOVR_LOGF("TEMPORAL CAPTURE: aborted: %s",ex.what());
+        s_nativeTemporalCapture=temporal_capture::Recorder{};
+    }
+}
+
 #endif // defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
 
 #ifdef OC_HAS_FSR3
@@ -7633,6 +7731,10 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 
 				if (fsr3Ok) {
 					ID3D11Texture2D* fsr3Output = s_fsr3Upscaler->GetOutputDX11(s_currentEyeIdx);
+					CaptureNativeTemporal(context,s_currentEyeIdx,"fsr",fsr3Params,fsr3Output,mvTex,&mvRegion,
+					    fsr3Params.reactiveMask,fsr3Params.reactiveSourceRegion,
+					    perEyeRenderW*fsr3Params.mvScale,perEyeRenderH*fsr3Params.mvScale,fsr3Params.jitterCancellation,
+					    s_fsr3Upscaler->LastDispatchReset(s_currentEyeIdx),s_fsr3Upscaler->LastFeatureFlags(s_currentEyeIdx),fsr3Params.colorSRGB);
 					if (!ApplyFsr3PostAA(fsr3Output, s_currentEyeIdx, currentIndex, perEyeDisplayW, perEyeDisplayH)) {
 						// FSR3 has built-in RCAS sharpening — direct copy unless post-AA is enabled.
 						context->CopySubresourceRegion(imagesHandles[currentIndex].texture, 0,
@@ -7934,6 +8036,11 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 
 			if (dlssOk) {
 				ID3D11Texture2D* dlssOutput = s_dlssUpscaler->GetOutputDX11(s_currentEyeIdx);
+				CaptureNativeTemporal(context,s_currentEyeIdx,"dlss",dlssParams,dlssOutput,dlssMVTex,
+				    dlssMVStereo?&dlssMVRegion:nullptr,dlssParams.biasMask,dlssParams.biasMaskSourceRegion,
+				    dlssParams.mvScaleX,dlssParams.mvScaleY,dlssParams.motionVectorsJittered,
+				    s_dlssUpscaler->LastDispatchReset(s_currentEyeIdx),s_dlssUpscaler->LastFeatureFlags(s_currentEyeIdx),false,
+				    s_dlssUpscaler->LastModel(s_currentEyeIdx));
 				context->CopySubresourceRegion(imagesHandles[currentIndex].texture, 0,
 				    0, 0, 0, dlssOutput, 0, nullptr);
 				s_fsr3ViewportW = dlssDisplayW;

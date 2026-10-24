@@ -46,6 +46,8 @@ public:
     ID3D11Texture2D* GetOutputDX11(int eye) const;
     ID3D11Texture2D* GetWarpOutputDX11(int eye) const;
     void InvalidateHistory(int eye);
+    bool LastDispatchReset(int eye) const { return eye>=0 && eye<4 && m_lastReset[eye]; }
+    uint32_t LastFeatureFlags(int eye) const { return eye>=0 && eye<4 ? m_contextFlags[eye] : 0; }
     static void GetJitterOffset(float*, float*, int frameIndex, int phaseCount);
     static int GetJitterPhaseCount(uint32_t renderWidth, uint32_t displayWidth);
 private:
@@ -97,6 +99,7 @@ private:
     ffxContext m_context[4] = {};
     uint32_t m_contextFlags[4] = {};
     bool m_configApplied[4] = {};
+    bool m_lastReset[4] = {};
     std::array<float,5> m_config[4] = {};
     dlss_contract::History m_history[4];
     uint32_t m_renderWidth=0, m_renderHeight=0, m_outputWidth=0, m_outputHeight=0;

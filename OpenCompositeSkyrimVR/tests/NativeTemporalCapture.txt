@@ -1,0 +1,70 @@
+Passive temporal capture - 2026-10-24
+
+Purpose
+-------
+The older AFW recorder enables a different rendering path. A user reported
+scene-wide warping/smearing during capture while ordinary DLSS mainly showed
+moving-edge, distant-NPC and foliage softness. Do not use that combined path as
+an isolated test of ordinary upscaling.
+
+The replacement diagnostic copies successful ordinary DLSS/FSR dispatch inputs
+and outputs. It leaves render suppression, reprojection, jitter and history
+resets alone. It also saves untouched game motion vectors, actual SDK reset and
+creation flags, current/previous renderer matrices, renderer origins and INI.
+It does not serialize the SDK's internal history or claim lossless replay of
+warm-history outputs. Copied input regions contain the same pixels passed to the
+SDK; depth is normalized to R32 for readback, and source color format is retained.
+
+Arm
+---
+Leave AFW and ASW off. Place TemporalCapture.request beside SkyrimVR.exe with:
+
+32 15
+
+This requests up to 32 consecutive full stereo frames after 15 seconds of
+eligible gameplay. The file is consumed once. No movement-trigger heuristic is
+used: keep the target NPC/bush in view and perform the desired motion around the
+15-second mark. Main/menu/loading states restart warmup. Start is aligned to the
+next generation boundary, supporting either eye order. Missing/duplicate eyes,
+resolution/provider changes or interrupted eligibility reject a partial burst.
+
+Each capture lives under SkyrimVR/TemporalCaptures/Native-<timestamp>-<tick>/.
+Budget is min(6 GiB, one third of available RAM, free disk minus 2 GiB); driver
+padding is estimated conservatively and frame count is reduced if necessary.
+At least eight frames must fit. The query is polled without a GPU wait; completed
+readbacks are saved synchronously and can pause the game. Capture performance is
+not representative of normal play. There is no AFW warp in this path.
+
+Keep the complete folder, every .afwtex payload, and the corresponding OCU log.
+Validate using:
+python -B OpenCompositeSkyrimVR/tests/validate_native_temporal_capture.py <folder>
+
+Existing capture evidence
+-------------------------
+Temporal-20261024-010123 passes the old v9 structural validator: 14 frames, both
+eyes, all texture payloads, four pre-motion frames, no SDK resets. It used DLSS
+Balanced (2114 -> 3644 per eye) plus AFW; the preceding ordinary run used Quality
+(2443 -> 3646). The old recorder reserved about 10.67 GiB and captured frame
+intervals around 67 ms versus roughly 13 ms in the ordinary run. This is useful
+input evidence, not an equivalent performance or quality comparison.
+
+Across all 13 adjacent native image pairs, the normal eye's captured SDK motion
+aligns the previous raster image best when the recorded previous-minus-current
+jitter displacement is added back once. A quarter-pixel offset search agrees
+with the expected offset on each pair. Sampled textured-region clipped luminance
+error is lower with that convention than no correction, reversed correction or
+double correction. This supports the current sign/units, but does not establish
+per-material coverage, native-animation accuracy, or the cause of distant blur.
+Local reproducible analysis and images: build-temporal/fresh-capture-analysis/.
+
+Validation of the new recorder
+-----------------------------
+OCUTemporalCaptureTest: WARP with D3D11 debug layer. Verifies both-eye snapshots,
+right-eye-first input, generation-boundary start, copy lifetime across later
+source writes, cropped D32, packed rows, missing/duplicate rejection, memory
+bound and disabled recorder. Zero D3D11 errors.
+Eight Python validator tests cover DLSS/FSR, incomplete payloads, wrong/missing
+eyes, missing raw motion, generation gaps and unsupported opaque-history claims.
+The production DLL builds and the existing real-GPU temporal SDK suite passes.
+The new recorder still needs a live Skyrim sequence. This revision does not
+claim to fix ordinary DLSS motion softness or change its reconstruction tuning.
