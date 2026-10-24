@@ -1,0 +1,192 @@
+NPC halo: output-resolution motion candidate, 2026-10-24
+=======================================================
+
+Conclusion
+----------
+There is a concrete, supported integration path worth a controlled live trial:
+keep K/Balanced and current color/depth/jitter, but provide DLSS with motion at
+output resolution and a much smaller output-pixel dilation footprint. This is
+an offline prototype, NOT a deployed fix or proof of an overall quality win.
+
+The tight candidate reduces surrounding-background errors in the analytic NPC
+sequence, including compared with undilated native render-resolution motion.
+It does not just undo our extra 5x5 pass. However, it worsens some foreground
+outline samples. An intermediate kernel largely restores outline accuracy but
+also restores much of the halo. This is a measured coverage tradeoff, not a
+validated universal replacement. The existing live no-dilation foliage regression
+still argues against simply removing our current 5x5 pass globally.
+
+This does not establish a new cause for every pixel in the user's screenshot.
+See NpcHaloCaptureResults-20261024.txt for actual NPC input checks and the earlier
+independent SDK reproduction. The old actor sphere/skeletal splat experiments
+are absent from this deployment. No actor rectangles, spheres, history resets,
+output clamps, altered motion magnitudes, mip reductions, or sharpening are used
+in the candidate below.
+
+SDK contract
+------------
+NVIDIA's DLSS Programming Guide, 31 March 2026, sections 3.6.1-3.6.3, supports
+output-resolution motion with MVLowRes cleared. Such motion must be dilated.
+The guide generally prefers render-resolution motion with internal dilation;
+there is no claim that high-resolution motion is automatically better.
+https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf
+
+The test clears MVLowRes (flags 64 vs 66), sends output-sized RG16F UV motion,
+sets MVScale to output width/height, and retains jitter in render-pixel units.
+Color, depth, exposure, model K, Balanced hint, frame timing, and reset sequence
+remain unchanged. Both eyes have independent features. No production code changes.
+
+Algorithms
+----------
+native: undilated exact render-grid surface motion, ordinary low-res SDK path.
+dilate5: current application 5x5 nearest-depth pass, ordinary low-res SDK path.
+lowradius1: 3x3 application pass at render resolution, ordinary low-res SDK path.
+oracle1: exact analytic geometry at output-grid raster locations, then 3x3 output
+  nearest-depth dilation. This extra geometry is NOT available from Skyrim input.
+nearest1 (tight candidate): point-map render depth/native motion onto the output
+  raster grid, then 3x3 nearest-depth dilation, radius one OUTPUT pixel.
+nearest2: same, with radius two output pixels, a 5x5 square.
+disk2 (intermediate): same, with the 13 offsets satisfying dx^2+dy^2 <= 4.
+
+Point mapping uses floor((outputPixel+.5)*renderSize/outputSize); both input and
+output motion grids retain the same normalized raster jitter. UV motion values
+exclude jitter and do not change when expanding the texture. Opposing surface
+motions are not averaged. Closest-depth selection uses standard depth and strict
+less-than, retaining center motion where no depth is less than 1.
+
+Analytic sequence results
+-------------------------
+Generated full-frame data, NOT Skyrim: 48 frames, 372x209 -> 640x360, 24-phase
+Halton jitter, three rigidly translating humanoid silhouettes, heights roughly
+34/68/102 output pixels, exact surface motion, static textured background, 4x4
+supersampled analytic reference. Identical eye scenes exercise independent SDK
+state; they do not constitute stereo/VR perceptual validation.
+
+Scores below pool frames 24..47, a full jitter cycle after warmup. All values
+are mean absolute errors in 0..255 gray code values, not perceptual scores.
+Background samples are 2..4 output pixels from the current silhouette and were
+never covered by a point-sampled actor during frames 0..current. Coverage/AA is
+ambiguous nearest the contour; the 0..2 band is recorded separately in JSON.
+
+                                  Small        Medium       Large
+Background 2..4 pixels:
+  native                          5.746        4.643        5.434
+  current dilate5                18.338       18.347       18.225
+  lowradius1                      5.935        4.637        5.475
+  oracle1                         2.813        2.554        2.362
+  tight nearest1                  3.039        1.965        2.205
+  nearest2                        7.577        5.876        6.663
+  intermediate disk2              5.120        3.990        4.784
+
+Foreground including outline:
+  native                          3.917        2.042        1.374
+  current dilate5                  3.752        2.009        1.400
+  tight nearest1                  4.643        3.018        1.737
+  intermediate disk2              3.827        2.062        1.360
+
+Foreground interior, eroded two output pixels:
+  native                          1.302        0.423        0.240
+  current dilate5                  1.290        0.418        0.234
+  tight nearest1                  1.299        0.425        0.245
+
+For the tight candidate, 2..4-pixel background error falls 47-59% relative to
+native, or 83-89% relative to current dilate5. These are specific error reductions,
+NOT percentages of perceived in-game blur removed. Background temporal error
+(frame-to-frame signed error change at never-covered pixels) also decreases:
+small figure 1.223 -> 0.326 vs native. The foreground penalty is concentrated at
+the outline rather than broad loss of interior detail.
+
+Stationary control: freeze final geometry for all 48 frames, retain the full
+jitter sequence, zero motion. Final low/high-motion outputs are byte-identical.
+This rules out a global reduction in stationary detail for this controlled scene.
+
+Recorded foliage replays
+------------------------
+Two COMPLETE 22-frame stereo captures, full per-eye SDK inputs, fresh history:
+  bush: Native-20261024-033833-336773250
+  tree: Native-20261024-130739-370918671
+Both 2114x2114 -> 3644x3644, K/Balanced. Preserve each capture's recorded jitter.
+The latter is the newer full-jitter branch experiment. No padded NPC ROI replay.
+
+Bush native motion reuses the previous native-jobs derivation. Frame zero keeps
+captured motion because earlier jitter is unavailable. The new direct current-
+5x5 replay matches all 44 previously saved wrapper crop outputs byte-for-byte.
+Tree native motion is reconstructed from raw motion minus the explicit raster
+jitter difference; nonfinite vectors use the existing matrix camera fallback.
+First frame again retains captured motion and starts with an SDK reset.
+
+Contact sheets show no obvious wholesale foliage-detail collapse with the tight
+candidate. Bush shape/detail remains broadly similar to current 5x5. Thin branch
+trails remain, and local differences are mixed. This is qualitative inspection
+of short offline sequences without high-resolution truth, NOT clearance of a
+foliage regression or a claim about live stereo perception. The recent NPC ROI
+cannot be replayed through the SDK as if it contained the missing full scene.
+
+One offline bush pass measured median SDK queue intervals 3.13 ms current and
+3.58 ms candidate per eye after frame 4. Ranges were wide (1.73-6.72 and
+2.31-14.18 ms). These timings exclude motion preprocessing, uploads/readbacks,
+vary with scheduling, and do NOT establish a production performance cost. At
+3644 squared, one RG16F output-motion texture is 53,114,944 bytes (~50.7 MiB).
+A production implementation would need an explicit resource-lifetime/performance
+decision about scratch reuse versus per-eye storage.
+
+What a live prototype must implement
+-----------------------------------
+1. An opt-in ordinary-DLSS-only mode, default off. Preserve the render-resolution
+   native motion needed by existing paths. Do not route AFW/FSR through this trial.
+2. A GPU output-grid nearest-depth motion resolve using the tested tight kernel;
+   supply undilated corrected native motion as its source, not our existing 5x5
+   result. Preserve eye-local sampling and clamp every lookup to that eye.
+3. Include motion resolution mode in the DLSS feature key. Recreate/reset on mode
+   changes; set flags and MV scales consistently, retaining render-pixel jitter.
+4. Allocate/release/recreate scratch texture with output dimensions, handle SDK
+   failure through the existing fallback, and measure GPU time for the whole path.
+5. Extend capture metadata/validation for output-sized motion explicitly. Current
+   capture readers assume render-sized motion; silently treating high-res motion
+   as render-sized would invalidate replay. Preserve raw/native render-grid data.
+6. Matched live K/Balanced A/B at fixed jitter/mip settings: distant moving NPCs,
+   close silhouettes, thin branches, wind foliage, head translation/rotation,
+   standing still, both eyes, and performance. A fresh full-frame NPC sequence
+   would permit offline comparison; the existing NPC ROI does not.
+
+Recommended direction: retain tight and intermediate variants as experimental
+candidates. Before making either a default, resolve or accept the outline tradeoff
+through matched evidence. A geometry-coverage-aware motion resolve may improve
+the tradeoff, but nearest-upsampled depth cannot invent unseen geometry; a true
+geometry motion pass would require separate engine/render integration. Do not
+reintroduce actor spheres or guess a broad semantic mask from motion alone.
+
+Reproduction / artifacts
+------------------------
+Build OCUTemporalGpuTest with build-temporal, Release. DirectDlssProbe.h and
+NativeTemporalReplay.h now accept test-only direct-highmv. Existing direct
+defaults are unchanged; a full recorded control verified wrapper equivalence.
+
+Let S = build-temporal/npc-roi-analysis/synthetic.
+  probe_npc_high_resolution_motion.py prepare S
+  probe_npc_high_resolution_motion.py controls S
+  probe_npc_high_resolution_motion.py disk S
+Run OCUTemporalGpuTest.exe --native-replay S/highmv/<variant>-jobs.txt
+  S/highmv/k-<variant> dlss 11 direct-highmv 0 0 640 360
+for oracle1, nearest1, nearest2, static, disk2; lowradius1 uses direct instead.
+  probe_npc_high_resolution_motion.py sequence S
+  probe_npc_high_resolution_motion.py analyze S
+Prerequisites: prior analytic native/dilate5/static jobs and control outputs,
+generated by probe_npc_motion_footprint.py as documented in the earlier report.
+
+prepare_high_resolution_motion_replay.py <native-jobs> <out> generates recorded
+high-motion jobs. --from-capture-raw reconstructs native motion from modern full
+capture raw motion and explicit raster-jitter metadata. ROI inputs are rejected.
+Replay with direct-highmv and identical crop bounds to the ordinary control.
+analyze_high_resolution_motion_replay.py build-temporal/npc-roi-analysis
+  build-temporal/exact-bush-analysis --branch-analysis build-temporal/branch-capture-analysis
+
+New validation: six synthetic variants x 96 evaluations, bush control/candidate
+x 44, tree candidate x 44 = 708 successful SDK evaluations, zero D3D11 errors.
+Python scripts compile; git diff whitespace check passes. No new FSR validation
+or production changes are claimed. See highmv/sequence-results.json and the
+candidate, bush, and branch contact sheets for the complete retained evidence.
+
+Game DLL/config/vendor runtimes/SKSE companion and all 169 receipt-listed AFW
+assets remain unchanged. Verification is saved beside the copied analysis in
+the deployment kit's npc-highmv-analysis directory; no capture is armed.

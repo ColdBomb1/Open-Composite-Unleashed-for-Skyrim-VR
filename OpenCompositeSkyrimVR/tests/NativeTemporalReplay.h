@@ -5,8 +5,9 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
     const char* output,bool fsr,int model,const std::string& variant,std::array<unsigned,4> crop={})
 {
     Require(variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw"||variant=="linearhdr"
-        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct","Unknown replay variant");
-    const bool directSDK=variant=="direct";
+        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv","Unknown replay variant");
+    const bool highMotion=variant=="direct-highmv";
+    const bool directSDK=variant=="direct"||highMotion;
     Require(!directSDK||(!fsr&&model==11),"Direct replay requires DLSS K");
     const bool oldJitter=variant=="legacy-jitter"||variant=="legacy-native";
     const bool oldRaw=variant=="raw-uncancelled"||variant=="legacy-native";
@@ -62,14 +63,16 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
             Require(amd.Dispatch(eye,ctx,p),"Native replay FSR dispatch");result=amd.GetOutputDX11(eye);
             actualReset=amd.LastDispatchReset(eye);flags=amd.LastFeatureFlags(eye);
         } else if(directSDK) {
-            Require(!jittered&&mx==float(w)&&my==float(h),"Direct replay requires unjittered UV motion");
+            Require(!jittered&&mx==float(highMotion?ow:w)&&my==float(highMotion?oh:h),"Direct replay requires unjittered UV motion");
             const std::array<unsigned,4> dimensions{w,h,ow,oh};
             if(count==0)directDimensions=dimensions;
             Require(dimensions==directDimensions,"Direct replay dimensions changed");
-            if(frame==0)direct[eye].Create(dev,ctx,w,h,ow,oh);
+            D3D11_TEXTURE2D_DESC md{};motion->GetDesc(&md);
+            Require(md.Width==(highMotion?ow:w)&&md.Height==(highMotion?oh:h),"Direct motion dimensions mismatch");
+            if(frame==0)direct[eye].Create(dev,ctx,w,h,ow,oh,highMotion);
             actualReset=reset||frame==0;
-            result=direct[eye].Evaluate(ctx,color.Get(),depth.Get(),motion.Get(),w,h,jx,jy,actualReset,dt);
-            flags=NVSDK_NGX_DLSS_Feature_Flags_MVLowRes|NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+            result=direct[eye].Evaluate(ctx,color.Get(),depth.Get(),motion.Get(),w,h,jx,jy,actualReset,dt,mx,my);
+            flags=(highMotion?0:NVSDK_NGX_DLSS_Feature_Flags_MVLowRes)|NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
         } else {
             DlssUpscaler::DispatchParams p{};p.color=color.Get();p.depth=depth.Get();p.motionVectors=motion.Get();p.biasMask=mask.Get();
             p.highDynamicRange=hdr;

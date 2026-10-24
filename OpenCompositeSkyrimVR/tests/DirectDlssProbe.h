@@ -11,13 +11,13 @@ public:
     DirectDlssProbe(const DirectDlssProbe&)=delete;
     DirectDlssProbe& operator=(const DirectDlssProbe&)=delete;
     ~DirectDlssProbe(){if(handle)NVSDK_NGX_D3D11_ReleaseFeature(handle);if(parameters)NVSDK_NGX_D3D11_DestroyParameters(parameters);}
-    void Create(ID3D11Device* device,ID3D11DeviceContext* ctx,unsigned w,unsigned h,unsigned ow,unsigned oh){
+    void Create(ID3D11Device* device,ID3D11DeviceContext* ctx,unsigned w,unsigned h,unsigned ow,unsigned oh,bool highMotion=false){
         Require(NVSDK_NGX_SUCCEED(NVSDK_NGX_D3D11_AllocateParameters(&parameters)),"Direct NGX parameters");
         parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,NVSDK_NGX_DLSS_Hint_Render_Preset_K);
         NVSDK_NGX_DLSS_Create_Params create{};
         create.Feature.InWidth=w;create.Feature.InHeight=h;create.Feature.InTargetWidth=ow;create.Feature.InTargetHeight=oh;
         create.Feature.InPerfQualityValue=NVSDK_NGX_PerfQuality_Value_Balanced;
-        create.InFeatureCreateFlags=NVSDK_NGX_DLSS_Feature_Flags_MVLowRes|NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+        create.InFeatureCreateFlags=(highMotion?0:NVSDK_NGX_DLSS_Feature_Flags_MVLowRes)|NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
         Require(NVSDK_NGX_SUCCEED(NGX_D3D11_CREATE_DLSS_EXT(ctx,&handle,parameters,&create)),"Direct NGX feature");
         D3D11_TEXTURE2D_DESC desc{};desc.Width=ow;desc.Height=oh;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
         desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.Usage=D3D11_USAGE_DEFAULT;
@@ -25,11 +25,11 @@ public:
         Check(device->CreateTexture2D(&desc,nullptr,&output));
     }
     ID3D11Texture2D* Evaluate(ID3D11DeviceContext* ctx,ID3D11Texture2D* color,ID3D11Texture2D* depth,
-        ID3D11Texture2D* motion,unsigned w,unsigned h,float jx,float jy,bool reset,float deltaTimeMs=13.889f){
+        ID3D11Texture2D* motion,unsigned w,unsigned h,float jx,float jy,bool reset,float deltaTimeMs=13.889f,float mvScaleX=0,float mvScaleY=0){
         NVSDK_NGX_D3D11_DLSS_Eval_Params eval{};
         eval.Feature.pInColor=color;eval.Feature.pInOutput=output.Get();eval.pInDepth=depth;eval.pInMotionVectors=motion;
         eval.InJitterOffsetX=jx;eval.InJitterOffsetY=jy;eval.InReset=reset;
-        eval.InMVScaleX=float(w);eval.InMVScaleY=float(h);eval.InPreExposure=eval.InExposureScale=1.f;
+        eval.InMVScaleX=mvScaleX?mvScaleX:float(w);eval.InMVScaleY=mvScaleY?mvScaleY:float(h);eval.InPreExposure=eval.InExposureScale=1.f;
         eval.InFrameTimeDeltaInMsec=deltaTimeMs;eval.InRenderSubrectDimensions={w,h};
         Require(NVSDK_NGX_SUCCEED(NGX_D3D11_EVALUATE_DLSS_EXT(ctx,handle,parameters,&eval)),"Direct NGX evaluate");
         return output.Get();
