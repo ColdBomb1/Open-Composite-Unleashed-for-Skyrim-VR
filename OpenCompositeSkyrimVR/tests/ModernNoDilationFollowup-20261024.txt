@@ -1,0 +1,26 @@
+Modern motion confirmed clear; isolate dilation, 2026-10-24
+========================================================
+User reports ModernMotion "looks clear" on the same bush strafe comparison.
+Archived run: OCU-Temporal-Test-20261024/runs/20261024-124913-390-cde7b1.
+Startup log verifies legacy diagnostic false, modern dilation true, jitter 0.4,
+and mip bias false. Both eyes report applied=1 kernel=5x5 at 12:47:33.
+Late dispatch samples through 12:48:33.950 show reset=0, 2114x2114 -> 3644x3644.
+This supports keeping modern motion construction and both jitter corrections.
+It does not establish a final cause or validate every scene, NPC motion, or FSR.
+
+Next profile ModernNoDilation differs from this confirmed-clear ModernMotion
+profile ONLY by dlssMotionDilation=true -> false. No DLL/source shader change.
+K/Balanced, jitter 0.4, mip bias off, actor motion on and modern history policy
+remain fixed. AFW/ASW stay off. No capture is armed.
+
+Earlier isolated dilation testing used jitter 1.0 and mip bias on; that negative
+result does not determine whether dilation matters in this clear combination.
+If blur returns, repeat the clear control before accepting a causal conclusion.
+If it remains clear, then isolate jitter amplitude and mip bias from that result.
+
+Preserve current DLL/INI/receipt/selector/profile in the kit folder
+confirmed-clearer-modern-motion-20261024 before applying the new profile.
+Bush-Test-ModernMotion.cmd restores this latest confirmed-clear configuration.
+Validate exact INI difference, deployment hashes and preserved AFW assets.
+Runtime source remains a0b3943033a819b9ef78a5e64bab3e47de4e3e1d; this is a
+configuration-only diagnostic and requires no rebuild or repeated GPU suite.
