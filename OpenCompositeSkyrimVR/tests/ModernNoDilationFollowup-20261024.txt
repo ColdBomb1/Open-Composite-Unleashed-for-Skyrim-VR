@@ -24,3 +24,18 @@ Bush-Test-ModernMotion.cmd restores this latest confirmed-clear configuration.
 Validate exact INI difference, deployment hashes and preserved AFW assets.
 Runtime source remains a0b3943033a819b9ef78a5e64bab3e47de4e3e1d; this is a
 configuration-only diagnostic and requires no rebuild or repeated GPU suite.
+
+Live outcome and control restoration
+------------------------------------
+User reports "issue returned" with ModernNoDilation. Saved run:
+OCU-Temporal-Test-20261024/runs/20261024-125315-199-b98e22.
+12:51:51 startup verifies dilation false, legacy diagnostic false, jitter 0.4,
+and mip bias false. Late dispatch samples through 12:52:56.272 show reset=0
+in both eyes at the same 2114x2114 -> 3644x3644 dimensions.
+Both deployed INIs matched the expected no-dilation hash before restoration.
+Restored ModernMotion, verified byte-identical to the confirmed-clear backup
+(SHA256 275CE53058D777EDEB6C7B2D931D866114720EA735276CB96D7889903BBED940).
+The same DLL remains installed; no capture armed. Repeat clear control pending.
+This controlled reversal implicates dilation in this configuration. It does not
+yet establish that dilation alone fixes all previous profiles: the earlier
+full-jitter/mip-enabled dilation test was negative. Preserve that distinction.
