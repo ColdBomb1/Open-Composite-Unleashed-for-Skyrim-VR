@@ -1,0 +1,62 @@
+NPC silhouette halo diagnostic, 2026-10-24
+=========================================
+
+User feedback on sky extension: apparently fewer branch trails, but bush became
+blurry on movement. Not accepted as a fix. User asks to pivot to moving NPC halos,
+especially distant NPCs, and whether a fixed-width bubble is required.
+Latest run saved under runs/20261024-154959-227-9c2043 in the deployment kit.
+Log confirms both eyes ran 5x5 dilation with skyExtension=1, K/Balanced,
+2114x2114 -> 3644x3644. Screenshot supplied by user shows a soft boundary around
+the nearer character and a distant walking character against snow/terrain.
+Screenshot alone does not identify which stage creates the halo or its width.
+
+Code findings
+-------------
+TemporalMotion.h uses native total per-pixel motion with projection jitter
+removed. actorMV=true selects native motion, not an actor capsule or bounding
+box. Camera motion is the fallback for nonfinite vectors. Actor pointer fields
+remain in the bridge ABI, but the ordinary DLSS path does not consume them.
+
+TemporalMVDilation.h scans the nearest depth within a fixed 5x5 square. It may
+copy foreground/NPC vectors two render pixels beyond the true silhouette, even
+onto terrain with valid background motion. At 3644/2114 scale, this is about
+3.45 output pixels along each axis, independent of NPC distance. This is the
+input-motion footprint, not a measurement/prediction of final visible halo width.
+Smaller distant characters are affected over a larger fraction of their image.
+The expanded ring uses foreground motion but background color/depth. This is a
+plausible halo contributor; the actual DLSS result must be compared in game.
+
+The extra radius-4 sky extension only touches exact far-plane depth=1 pixels
+whose inner 5x5 neighborhood has no foreground. It should not directly expand
+an NPC silhouette over ordinary terrain depth. It is disabled in both new NPC
+comparison profiles to retire the inconclusive branch experiment.
+
+DLSS bias mask is absent when dlssBiasBase and dlssBiasEdgeBoost are both zero,
+as in this run. AFW/ASW are off. The ASW actor-mask/ownership code is not active.
+The Config.h description of actorMV as per-NPC rigid-body vectors is stale for
+this path; it must not be mistaken for evidence of an active geometric bubble.
+
+NVIDIA DLSS Programming Guide section 3.6.2 states that standard input-resolution
+motion vectors do not require application-side dilation:
+https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf
+Our 5x5 pass is an optional integration experiment, not a DLSS contract requirement.
+No visible halo is required. Correct handling of newly exposed background still
+matters; disabling dilation may trade NPC boundary quality against foliage trails.
+Previous foliage on/off/on result favored 5x5, so this is not a global fix claim.
+
+Comparison
+----------
+NPC-Test-Dilation-Off.cmd: NpcNoDilation, derived from ModernMipBias by changing
+only dlssMotionDilation=true to false. Native actor motion remains on.
+NPC-Test-Dilation-On.cmd: exact ModernMipBias control, original 5x5 enabled.
+Both: K/Balanced, full jitter, automatic mip bias, sky extension off, masks off,
+AFW/ASW off, same e6be6c8 runtime. No new DLL needed; no capture armed.
+Do not use older ModernNoDilation: it also has jitter 0.4 and mip bias disabled.
+
+Watch a walking NPC against textured terrain/snow while stationary, near and far;
+then strafe while watching the same NPC. Compare the softened background band,
+body/limb trailing and character detail. Close Skyrim between profile switches.
+If off materially reduces the band, repeat on to confirm. If the band persists,
+capture raw color/depth/native motion/supplied motion/output around an NPC before
+designing another motion heuristic. No global actorMV=false experiment: that
+would remove independent actor motion and confound the boundary comparison.

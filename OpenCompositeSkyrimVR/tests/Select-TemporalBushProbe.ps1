@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','SkyMotionExtension')][string]$Mode,
+    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','NpcNoDilation','SkyMotionExtension')][string]$Mode,
     [string]$KitDirectory = '',
     [switch]$CheckOnly
 )
@@ -22,7 +22,7 @@ foreach ($folder in @($receipt.gameDirectory,$receipt.stagingDirectory)) {
 $bytes = [IO.File]::ReadAllBytes($reference)
 $text = [Text.Encoding]::UTF8.GetString($bytes)
 $change = 'Exact changed-build baseline'
-if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','SkyMotionExtension')) {
+if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','NpcNoDilation','SkyMotionExtension')) {
     if (-not $receipt.PSObject.Properties['legacyInputDiagnostic']) {
         throw 'This deployment has no verified legacy-input diagnostic.'
     }
@@ -34,29 +34,29 @@ if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval',
         $text=[regex]::Replace($text,$pattern,($entry[0]+'='+$entry[1]))
     }
     $text=[regex]::Replace($text,'(?m)^dlssJitterScale=[^\r\n]*',('$0'+"`r`ndlssLegacyInputDiagnostic=true`r`nfsr3LocoInjection=false"))
-    if($Mode -in @('LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','SkyMotionExtension')) {
+    if($Mode -in @('LegacyRasterJitter','LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','NpcNoDilation','SkyMotionExtension')) {
         if(-not $receipt.PSObject.Properties['legacySdkJitterDiagnostic']) {
             throw 'This deployment has no verified SDK-jitter isolation diagnostic.'
         }
         $text=$text.Replace('dlssLegacyInputDiagnostic=true',"dlssLegacyInputDiagnostic=true`r`ndlssLegacySdkJitter=false")
     }
-    if($Mode -in @('LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','SkyMotionExtension')) {
+    if($Mode -in @('LegacyMotionJitterRemoval','ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','NpcNoDilation','SkyMotionExtension')) {
         if(-not $receipt.PSObject.Properties['legacyMotionJitterDiagnostic']) { throw 'This deployment has no motion-jitter isolation diagnostic.' }
         $text=$text.Replace('dlssLegacySdkJitter=false',"dlssLegacySdkJitter=false`r`ndlssLegacyRemoveMotionJitter=true")
     }
-    if($Mode -in @('ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','SkyMotionExtension')) {
+    if($Mode -in @('ModernMotion','ModernNoDilation','ModernFullJitter','ModernMipBias','NpcNoDilation','SkyMotionExtension')) {
         if(-not $receipt.PSObject.Properties['motionDilationDiagnostic']) { throw 'This deployment has no modern-path dilation support.' }
         # The legacy path always dilates; explicitly enable the same pass on the
         # modern path. Keep the now-proven sampling settings and both corrections.
         $text=$text.Replace('dlssLegacyInputDiagnostic=true',"dlssLegacyInputDiagnostic=false`r`ndlssMotionDilation=true")
     }
-    if($Mode -eq 'ModernNoDilation') {
+    if($Mode -in @('ModernNoDilation','NpcNoDilation')) {
         $text=$text.Replace('dlssMotionDilation=true','dlssMotionDilation=false')
     }
-    if($Mode -in @('ModernFullJitter','ModernMipBias','SkyMotionExtension')) {
+    if($Mode -in @('ModernFullJitter','ModernMipBias','NpcNoDilation','SkyMotionExtension')) {
         $text=$text.Replace('dlssJitterScale=0.40','dlssJitterScale=1.00')
     }
-    if($Mode -in @('ModernMipBias','SkyMotionExtension')) {
+    if($Mode -in @('ModernMipBias','NpcNoDilation','SkyMotionExtension')) {
         $text=$text.Replace('mipBiasEnabled=false','mipBiasEnabled=true')
     }
     if($Mode -eq 'SkyMotionExtension') {
@@ -68,9 +68,10 @@ if ($Mode -in @('LegacyInputs','LegacyRasterJitter','LegacyMotionJitterRemoval',
     if($Mode -eq 'LegacyRasterJitter') { $change='Same clearer LegacyInputs profile; ONLY SDK jitter coordinates use measured raster displacement' }
     if($Mode -eq 'LegacyMotionJitterRemoval') { $change='Same clear LegacyRasterJitter profile; ONLY subtract projection jitter displacement from selected motion vectors' }
     if($Mode -eq 'ModernMotion') { $change='Modern motion and history policy; retain jitter 0.4, mip bias off, both jitter corrections and 5x5 dilation' }
-    if($Mode -eq 'ModernNoDilation') { $change='Same confirmed-clear ModernMotion profile; ONLY disable 5x5 motion dilation' }
+    if($Mode -in @('ModernNoDilation','NpcNoDilation')) { $change='Same confirmed-clear ModernMotion profile; ONLY disable 5x5 motion dilation' }
     if($Mode -eq 'ModernFullJitter') { $change='Same confirmed-clear ModernMotion profile; ONLY increase jitter amplitude from 0.4 to 1.0' }
     if($Mode -eq 'ModernMipBias') { $change='Same confirmed-clear ModernFullJitter profile; ONLY enable automatic mip bias' }
+    if($Mode -eq 'NpcNoDilation') { $change='NPC diagnostic: ModernMipBias with ONLY 5x5 motion dilation disabled; sky extension off in both comparison profiles' }
     if($Mode -eq 'SkyMotionExtension') { $change='Same ModernMipBias profile; ONLY extend motion to sky pixels without 5x5 foreground support, up to radius 4' }
 } elseif ($Mode -eq 'MotionDilation') {
     if (-not $receipt.PSObject.Properties['motionDilationDiagnostic']) {
@@ -115,11 +116,17 @@ foreach ($target in $targets) {
     dlssModel='K'; dlssPreset=1; afwEnabled=$false; aswEnabled=$false} |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $KitDirectory 'active-profile.json') -Encoding UTF8
 Write-Output "Applied $Mode : $change"
-Write-Output 'DLSS K/Balanced, same changed DLL, AFW/ASW off. Launch normally and compare the same bush while strafing.'
+if($Mode -eq 'NpcNoDilation') {
+    Write-Output 'DLSS K/Balanced, actor motion on, full jitter and automatic mip bias. Watch walking NPC silhouettes near and far, first standing still and then strafing.'
+} else {
+    Write-Output 'DLSS K/Balanced, same changed DLL, AFW/ASW off. Launch normally and compare the same bush while strafing.'
+}
 if ($Mode -eq 'CameraOnly') {
     Write-Output 'CameraOnly ignores independent object motion, including NPCs and wind deformation. Use only to isolate this bush regression.'
 }
-if ($Mode -eq 'SkyMotionExtension') {
+if ($Mode -eq 'NpcNoDilation') {
+    Write-Output 'Diagnostic only: foliage may regress. Close the game and run NPC-Test-Dilation-On.cmd for the matched 5x5 control; both profiles leave sky extension off.'
+} elseif ($Mode -eq 'SkyMotionExtension') {
     Write-Output 'Diagnostic only. Close the game and run Bush-Test-ModernMipBias.cmd to disable the extension with the same detail settings.'
 } elseif ($Mode -eq 'ModernMipBias') {
     Write-Output 'Close the game and run Bush-Test-ModernFullJitter.cmd to restore the latest confirmed-clear profile.'
