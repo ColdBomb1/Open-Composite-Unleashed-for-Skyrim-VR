@@ -1,5 +1,6 @@
-param([string]$KitDirectory = $PSScriptRoot,[switch]$BranchRegion,[switch]$NpcRegion,[switch]$NpcFullFrame)
+param([string]$KitDirectory = '',[switch]$BranchRegion,[switch]$NpcRegion,[switch]$NpcFullFrame)
 $ErrorActionPreference = 'Stop'
+if([string]::IsNullOrWhiteSpace($KitDirectory)) { $KitDirectory=$PSScriptRoot }
 $receipt = Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
 $game = $receipt.gameDirectory
 if(([int][bool]$BranchRegion+[int][bool]$NpcRegion+[int][bool]$NpcFullFrame) -gt 1) { throw 'Choose one capture mode.' }

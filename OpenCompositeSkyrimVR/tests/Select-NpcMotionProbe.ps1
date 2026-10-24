@@ -1,9 +1,10 @@
 param(
     [Parameter(Mandatory=$true)][ValidateSet('Candidate','Control')][string]$Mode,
-    [string]$KitDirectory=$PSScriptRoot,
+    [string]$KitDirectory='',
     [switch]$CheckOnly
 )
 $ErrorActionPreference='Stop'
+if([string]::IsNullOrWhiteSpace($KitDirectory)) { $KitDirectory=$PSScriptRoot }
 $receipt=Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
 if(-not $receipt.outputMotionDiagnostic) { throw 'This deployment has no verified output-motion diagnostic.' }
 $baseline=Join-Path $KitDirectory $receipt.npcOutputMotionBaseline.path

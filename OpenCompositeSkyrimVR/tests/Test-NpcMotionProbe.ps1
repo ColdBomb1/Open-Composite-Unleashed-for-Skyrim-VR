@@ -17,9 +17,11 @@ $dllHash=(Get-FileHash -LiteralPath (Join-Path $game 'openvr_api.dll')).Hash
     outputMotionDiagnostic=$true;npcOutputMotionBaseline=@{path='baseline.ini';sha256=$hash}} |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment.json') -Encoding utf8
 [IO.File]::WriteAllText((Join-Path $root 'Test-Profile.ps1'),'exit 0',$enc)
-$selector=Join-Path $PSScriptRoot 'Select-NpcMotionProbe.ps1'
+$selector=Join-Path $root 'Select-NpcMotionProbe.ps1'
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Select-NpcMotionProbe.ps1') -Destination $selector
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Capture-Current-DLSS.ps1') -Destination (Join-Path $root 'Capture-Current-DLSS.ps1')
 function Run-Selector([string]$Mode,[bool]$Check,[bool]$ShouldPass){
-    $params=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$selector,'-Mode',$Mode,'-KitDirectory',$root.FullName)
+    $params=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$selector,'-Mode',$Mode)
     if($Check){$params+='-CheckOnly'}
     $log=Join-Path $root ('selector-'+[guid]::NewGuid().ToString('N')+'.log')
     $previousPreference=$ErrorActionPreference
@@ -36,7 +38,7 @@ foreach($folder in @($game,$stage)){
 }
 Run-Selector Control $false $true
 foreach($folder in @($game,$stage)){if((Get-FileHash -LiteralPath (Join-Path $folder 'opencomposite.ini')).Hash -ne $hash){throw 'Control not byte-exact'}}
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Capture-Current-DLSS.ps1') -KitDirectory $root.FullName -NpcFullFrame
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'Capture-Current-DLSS.ps1') -NpcFullFrame
 if($LASTEXITCODE -ne 0){throw 'NPC full capture helper failed'}
 if([IO.File]::ReadAllText((Join-Path $game 'TemporalCapture.request')) -ne '32 15'){throw 'NPC full capture request wrong'}
 Run-Selector Candidate $false $false
