@@ -18,3 +18,22 @@ contributor in this configuration. If it remains clear, reconcile the earlier
 negative MotionDilation-only trial against exact runtime/configuration evidence
 before claiming all prior observations are explained. Do not silently discard
 that conflicting result. Neither outcome is full scene/NPC/FSR validation.
+
+Live outcome and control restoration
+------------------------------------
+User reports "started to get a little bit more trails on thin tree branches,
+but mostly clear, including bush". Preserve this distinction: this is NOT a
+recurrence of the earlier strong bush blur. Saved run:
+OCU-Temporal-Test-20261024/runs/20261024-130229-980-531395.
+12:59:36 startup verifies mip bias on, jitter 1.0, modern motion, dilation on.
+ExternalUpscalerState and ConfigureMipBiasHook confirm effective bias -0.786.
+Both eyes log dilation applied=1 kernel=5x5 at 12:59:57.075/141. Late dispatch
+samples through 13:01:56.101 show reset=0 at 2114x2114 -> 3644x3644.
+
+Restored ModernFullJitter to compare the SAME thin branches with only mip bias
+disabled. Both game/Vortex INIs and the immutable clear backup match expected
+SHA256 7A5157CE4F6D9ECC3916647DB894929147F24E7AB5690E2D6BA18035D9F585C1.
+Runtime unchanged; no capture armed. Branch-specific control result pending.
+Automatic mip bias is a possible contributor to thin-branch trailing; do not
+claim that it explains the previous strong bush regression or is universally
+wrong. The earlier negative dilation-only trial remains unreconciled.
