@@ -1,0 +1,21 @@
+Isolate jitter amplitude with modern motion and dilation, 2026-10-24
+=================================================================
+Following the completed dilation on/off/on control, retain dilation and test
+whether lower jitter amplitude is required for the clear bush strafe result.
+ModernFullJitter differs from confirmed-clear ModernMotion ONLY by
+dlssJitterScale=0.40 -> 1.00. Keep mip bias off, K/Balanced, actor motion on,
+modern motion construction, modern history policy and both jitter corrections.
+AFW/ASW remain off. Existing DLL, no capture armed, no rebuild needed.
+
+Expected INI SHA256:
+ModernMotion: 275CE53058D777EDEB6C7B2D931D866114720EA735276CB96D7889903BBED940
+ModernFullJitter: 7A5157CE4F6D9ECC3916647DB894929147F24E7AB5690E2D6BA18035D9F585C1
+Verify exact reversible text difference and both deployment paths before use.
+Existing immutable confirmed-clearer-modern-motion-20261024 backup holds the
+same DLL and clear INI. Bush-Test-ModernMotion.cmd restores that configuration.
+
+Earlier LowJitter-only test lacked dilation; earlier MotionDilation-only test
+had mip bias enabled. Neither isolates jitter in this confirmed-clear setup.
+If this stays clear, retain full jitter and isolate mip bias next. If it blurs,
+restore the clear control; do not yet infer a universal optimal jitter value.
+This comparison does not validate FSR or eliminate remaining NPC/edge cases.

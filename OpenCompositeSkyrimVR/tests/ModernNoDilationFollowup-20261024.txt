@@ -39,3 +39,14 @@ The same DLL remains installed; no capture armed. Repeat clear control pending.
 This controlled reversal implicates dilation in this configuration. It does not
 yet establish that dilation alone fixes all previous profiles: the earlier
 full-jitter/mip-enabled dilation test was negative. Preserve that distinction.
+
+Repeat clear control confirmed
+------------------------------
+User reports "looked clear" after restoring ModernMotion. Run archived as
+OCU-Temporal-Test-20261024/runs/20261024-125511-507-328cc0.
+12:53:39 startup verifies dilation on, modern motion, jitter 0.4, mip bias off.
+Both eyes log applied=1 kernel=5x5 at 12:54:00.512/582; late dispatch samples
+through 12:54:46.713 show reset=0 at the same render/output dimensions.
+The live clear -> blurred -> clear sequence isolates dilation as consequential
+for this configuration. It does not prove the low jitter and mip settings can
+both be discarded. No need to restore legacy motion or remove jitter fixes.
