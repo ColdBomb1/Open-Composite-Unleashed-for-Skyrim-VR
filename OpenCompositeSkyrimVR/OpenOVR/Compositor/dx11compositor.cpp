@@ -5155,6 +5155,8 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
             <<",\"legacyDlssInputs\":"<<((strcmp(provider,"dlss")==0 && oovr_global_configuration.DlssLegacyInputDiagnostic()
                 && !oovr_global_configuration.AFWEnabled())?"true":"false")
             <<",\"menuOpen\":"<<((s_pBridge && s_pBridge->isMenuOpen)?"true":"false")
+            <<",\"legacySdkJitter\":"<<((strcmp(provider,"dlss")==0 && oovr_global_configuration.DlssLegacyInputDiagnostic()
+                && oovr_global_configuration.DlssLegacySdkJitter() && !oovr_global_configuration.AFWEnabled())?"true":"false")
             <<",\"rasterJitterPixels\":["<<s_submittedRasterJitter[eye].x*p.renderWidth
                 <<','<<s_submittedRasterJitter[eye].y*p.renderHeight<<']'
             <<",\"hasMask\":"<<(mask?"true":"false")
@@ -8030,8 +8032,9 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			}
 			dlssParams.depth = dlssDepthTex;
 			dlssParams.depthSourceRegion = dlssDepthRegionPtr;
-			dlssParams.jitterX = legacyDlssInputs ? g_fsr3JitterX : s_fsr3RenderJitterX;
-			dlssParams.jitterY = legacyDlssInputs ? g_fsr3JitterY : s_fsr3RenderJitterY;
+			const bool legacySdkJitter=legacyDlssInputs && oovr_global_configuration.DlssLegacySdkJitter();
+			dlssParams.jitterX = legacySdkJitter ? g_fsr3JitterX : s_fsr3RenderJitterX;
+			dlssParams.jitterY = legacySdkJitter ? g_fsr3JitterY : s_fsr3RenderJitterY;
 			dlssParams.motionVectorsJittered = !legacyDlssInputs && dlssCameraMVTex == nullptr;
 			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
 			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
@@ -8053,8 +8056,8 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			if(legacyDlssInputs) {
                 static int previousReset[2]={-1,-1};
                 if(previousReset[s_currentEyeIdx]!=int(dlssParams.reset)) {
-                    OOVR_LOGF("DLSS legacy input diagnostic: eye=%d reset=%d menuOpen=%d motionReady=%d",
-                        s_currentEyeIdx,int(dlssParams.reset),int(s_pBridge && s_pBridge->isMenuOpen),int(dlssCameraMVTex!=nullptr));
+                    OOVR_LOGF("DLSS legacy input diagnostic: eye=%d reset=%d menuOpen=%d motionReady=%d legacySdkJitter=%d",
+                        s_currentEyeIdx,int(dlssParams.reset),int(s_pBridge && s_pBridge->isMenuOpen),int(dlssCameraMVTex!=nullptr),int(legacySdkJitter));
                     previousReset[s_currentEyeIdx]=int(dlssParams.reset);
                 }
             }

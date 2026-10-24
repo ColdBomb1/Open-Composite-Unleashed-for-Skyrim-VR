@@ -1,0 +1,82 @@
+Confirmed clearer legacy-input result, 2026-10-24
+================================================
+User confirms LegacyInputs resembles the clearer old build. Supplied image has
+the new legacy-input run above the blurrier preceding run. Original image saved
+under the deployment kit's legacy-input-diagnostic/user-legacy-clearer-top.png.
+This is a positive in-game observation, not a claim that the whole legacy path
+is mathematically correct or suitable as a final fix.
+
+Capture Native-20261024-043750-340329953 is complete: 22 consecutive stereo frames,
+K/Balanced, 2114x2114 -> 3644x3644. ALL 44 evaluations have reset=false and
+menuOpen=false, with legacyDlssInputs=true. Saved run/log/INI:
+OCU-Temporal-Test-20261024/runs/20261024-044302-015-ec8690.
+The log has sustained no-reset gameplay from 04:38:00.564 until 04:38:55.920;
+capture records at 04:38:15.576 and finishes saving at 04:38:21.787.
+
+The capture contains movement despite the hitch being noticed while stopped.
+Frames 0..8 have horizontal renderer-origin changes of approximately 4.8..18.5
+game units per frame; from frame 9 horizontal changes are near zero. The visual
+sequence also shows a sideways shift followed by a stop. It includes the fern
+near barrels/gate, not necessarily the exact bush in the separately supplied crop.
+Readback slows the game; captured frame intervals are not normal gameplay cost.
+
+Matched comparisons on this capture
+----------------------------------
+prepare_legacy_factorial_replay.py preserves color/depth/dimensions/timing/resets.
+It changes SDK jitter and motion independently. Native motion is raw minus the
+measured raster-jitter difference, with camera fallback only for nonfinite raw.
+The optional native5 variant applies the exact former nearest-depth 5x5 pass.
+Captured legacy motion is used unchanged as the reference. First-frame motion
+is retained because preceding jitter is unknown; every SDK replay resets initially.
+prepare_temporal_motion_probe.camera_motion now uses explicit raster jitter when
+available rather than confusing the legacy SDK arguments with rendered jitter.
+
+Seven modes completed 44 evaluations each, zero D3D11 debug errors:
+  legacy: captured old motion / captured old SDK jitter
+  legacy-raster: same old motion / measured raster SDK jitter
+  native-legacy: corrected native motion / old SDK jitter
+  native-raster: corrected native motion / measured raster SDK jitter
+  native5-legacy: corrected native plus 5x5 / old SDK jitter
+  native5-raster: corrected native plus 5x5 / measured raster SDK jitter
+  sdk-cancel: raw native motion with SDK jitter-cancellation flag / raster jitter
+
+Job-difference audit: legacy-raster changes ONLY numeric fields 10/11 (SDK jitter);
+native-legacy changes ONLY field 18 (motion path); native-raster changes those three.
+Native5 modes differ in motion path and optional SDK jitter only. Vendor K remains
+unchanged, no color rescaling or extra sharpening. Source capture is read-only.
+
+Frame 7 left-eye fern comparison: changing SDK jitter alone retains a similar
+appearance to the legacy reference. Corrected motion affects leaf details more,
+but these unscored crops do not establish an overall quality ranking. Compare
+the dilation-matched rows before attributing differences to jitter removal.
+Within output rectangle (150,1900)-(900,2400), converted to the input grid, the
+captured legacy motion equals corrected native5 motion PLUS raster jitter delta
+within half-float quantization: all samples <0.02 render-pixel residual for frames
+3 and 7; respective p50/p95/p99 residuals approximately 0.00325 / 0.01130 pixels.
+Thus the former actor-selection heuristic does not materially change the vectors
+in that particular region. Do not generalize this finding to NPCs/hands/materials.
+
+Manual versus SDK jitter cancellation produces very similar output in frame 7:
+whole saved crop mean absolute RGB difference 0.0711 codes, maximum 18. This is
+not evidence of a broad bug unique to our manual cancellation implementation.
+
+Unknown pre-capture SDK history remains an important limit. Legacy replay versus
+captured fern mean absolute RGB difference is 4.50 codes at frame 1, 2.54 at frame
+7, and 1.41 at frame 21. The moving portion is short and not a bit-exact replay.
+Do not treat comparison with captured output as a ground-truth quality score.
+
+Next isolated live comparison
+----------------------------
+dlssLegacySdkJitter defaults true and is consulted ONLY when the legacy diagnostic
+is enabled and AFW is disabled. LegacyRasterJitter profile changes only this key
+to false relative to the user-confirmed LegacyInputs profile. This replaces the
+SDK jitter arguments with measured raster displacement (horizontal convention
+and actual render-size normalization); rendered jitter amplitude remains 0.4.
+Legacy motion generation, dilation, menu-reset behavior, mip setting and K/Balanced
+remain the same. This is distinct from the earlier low-amplitude jitter trial.
+LegacyInputs restores the previously confirmed clearer profile on the same DLL.
+Normal corrected behavior and FSR/AFW are unaffected by this additional switch.
+
+No new capture is required for the first visual comparison. The aim is to confirm
+whether the clearer in-motion appearance survives correcting the SDK jitter
+arguments alone. No final root cause or production-quality fix is claimed yet.

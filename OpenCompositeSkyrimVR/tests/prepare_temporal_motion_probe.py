@@ -35,7 +35,8 @@ def camera_motion(meta, previous, depth):
     shift = np.eye(4)
     shift[:3, 3] = np.array(meta['currentOrigin']) - meta['previousOrigin']
     transform = old @ shift @ np.linalg.inv(current)
-    jitter = (np.array(previous['jitterPixels']) - meta['jitterPixels']) / [w, h]
+    jitter = (np.array(previous.get('rasterJitterPixels', previous['jitterPixels']))
+              - meta.get('rasterJitterPixels', meta['jitterPixels'])) / [w, h]
     result = np.empty((h, w, 2), dtype='<f2')
     for start in range(0, h, 128):
         end = min(start + 128, h)

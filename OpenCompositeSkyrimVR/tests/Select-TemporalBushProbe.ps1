@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs')][string]$Mode,
+    [ValidateSet('Baseline','LowJitter','NoMipBias','CameraOnly','MotionDilation','LegacyInputs','LegacyRasterJitter')][string]$Mode,
     [string]$KitDirectory = '',
     [switch]$CheckOnly
 )
@@ -22,7 +22,7 @@ foreach ($folder in @($receipt.gameDirectory,$receipt.stagingDirectory)) {
 $bytes = [IO.File]::ReadAllBytes($reference)
 $text = [Text.Encoding]::UTF8.GetString($bytes)
 $change = 'Exact changed-build baseline'
-if ($Mode -eq 'LegacyInputs') {
+if ($Mode -in @('LegacyInputs','LegacyRasterJitter')) {
     if (-not $receipt.PSObject.Properties['legacyInputDiagnostic']) {
         throw 'This deployment has no verified legacy-input diagnostic.'
     }
@@ -34,8 +34,15 @@ if ($Mode -eq 'LegacyInputs') {
         $text=[regex]::Replace($text,$pattern,($entry[0]+'='+$entry[1]))
     }
     $text=[regex]::Replace($text,'(?m)^dlssJitterScale=[^\r\n]*',('$0'+"`r`ndlssLegacyInputDiagnostic=true`r`nfsr3LocoInjection=false"))
+    if($Mode -eq 'LegacyRasterJitter') {
+        if(-not $receipt.PSObject.Properties['legacySdkJitterDiagnostic']) {
+            throw 'This deployment has no verified SDK-jitter isolation diagnostic.'
+        }
+        $text=$text.Replace('dlssLegacyInputDiagnostic=true',"dlssLegacyInputDiagnostic=true`r`ndlssLegacySdkJitter=false")
+    }
     $bytes=[Text.UTF8Encoding]::new($false).GetBytes($text)
     $change='Former DLSS motion/jitter/menu-reset conventions; jitter 0.4 and mip bias off; native stereo only'
+    if($Mode -eq 'LegacyRasterJitter') { $change='Same clearer LegacyInputs profile; ONLY SDK jitter coordinates use measured raster displacement' }
 } elseif ($Mode -eq 'MotionDilation') {
     if (-not $receipt.PSObject.Properties['motionDilationDiagnostic']) {
         throw 'This deployment has no verified motion-dilation diagnostic.'
