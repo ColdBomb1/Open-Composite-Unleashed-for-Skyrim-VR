@@ -5,7 +5,9 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
     const char* output,bool fsr,int model,const std::string& variant,std::array<unsigned,4> crop={})
 {
     Require(variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw"||variant=="linearhdr"
-        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv","Unknown replay variant");
+        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv"||variant=="runtime-highmv","Unknown replay variant");
+    const bool resolveMotion=variant=="runtime-highmv";
+    Require(!resolveMotion||(!fsr&&model==11),"Output-motion runtime probe requires DLSS K");
     const bool highMotion=variant=="direct-highmv";
     const bool directSDK=variant=="direct"||highMotion;
     Require(!directSDK||(!fsr&&model==11),"Direct replay requires DLSS K");
@@ -46,6 +48,8 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
         Require(w&&h&&ow&&oh&&ow<=16384&&oh<=16384,"Invalid replay dimensions");
         Require(crop[0]<=ow&&crop[1]<=oh&&crop[2]<=ow-crop[0]&&crop[3]<=oh-crop[1],"Crop outside output");
         auto color=ReadAFW(dev,colorFile),depth=ReadAFW(dev,depthFile),motion=ReadAFW(dev,variant=="raw"||oldRaw?rawFile:motionFile);
+        D3D11_TEXTURE2D_DESC motionDesc{};motion->GetDesc(&motionDesc);
+        Require(motionDesc.Width==(highMotion?ow:w)&&motionDesc.Height==(highMotion?oh:h),"Replay motion grid disagrees with selected variant");
         // Original compositor submitted generator X, opposite to recorded raster X.
         // Keep actual captured color/jitter amplitude unchanged to isolate convention.
         if(oldJitter)jx=-jx;
@@ -79,6 +83,7 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
             p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.cameraNear=nearZ;p.cameraFar=farZ;
             p.deltaTimeMs=dt;p.jitterX=jx;p.jitterY=jy;p.mvScaleX=mx;p.mvScaleY=my;
             p.motionVectorsJittered=variant=="raw"||jittered;p.reset=reset||variant=="reset";
+            p.resolveMotionAtOutputResolution=resolveMotion;
             Require(nv.Dispatch(eye,ctx,p),"Native replay DLSS dispatch");result=nv.GetOutputDX11(eye);
             actualReset=nv.LastDispatchReset(eye);flags=nv.LastFeatureFlags(eye);
         }

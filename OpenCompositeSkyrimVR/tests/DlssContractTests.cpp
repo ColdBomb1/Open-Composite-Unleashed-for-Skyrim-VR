@@ -8,6 +8,7 @@ static_assert(FeatureFlags(false, false) == 66);
 static_assert(FeatureFlags(true, false) == 74);
 static_assert(FeatureFlags(false, true) == 70);
 static_assert(FeatureFlags(false, false, true) == 67);
+static_assert(FeatureFlags(false, false, false, true) == 64);
 static_assert(UVToPixelScale(2114, 1.f) == 2114.f);
 static_assert(UVToPixelScale(1000, .5f) == 500.f);
 static_assert(UVToPixelScale(2114, 1.f) * .5f == 1057.f);
@@ -25,6 +26,7 @@ constexpr bool CheckFeatureKeys()
     key = baseline; key.mode = -1; if (key == baseline) return false;
     key = baseline; key.flags |= kDepthInverted; if (key == baseline) return false;
     key = baseline; key.flags |= kMVJittered; if (key == baseline) return false;
+    key = baseline; key.flags &= ~kMVLowRes; if (key == baseline) return false;
     key = baseline; ++key.colorFormat; if (key == baseline) return false;
     return true;
 }

@@ -156,6 +156,7 @@ static void MotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx)
     std::cout<<"Motion shader max analytic UV error="<<maximum<<"\n";
 }
 #include "TemporalMVDilationTest.h"
+#include "TemporalOutputMotionTest.h"
 #include "LegacyMotionJitterTest.h"
 static void FsrTests(ID3D11Device* dev,ID3D11DeviceContext* ctx)
 {
@@ -402,6 +403,9 @@ try {
     HRESULT hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,
         nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx);
     if(FAILED(hr))Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx));
+    if(argc==2 && std::string(argv[1])=="--output-motion-cost") {
+        OutputMotionCost(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
+    }
     if((argc==3||argc==4) && std::string(argv[1])=="--disocclusion") {
         const std::string mode=argc==4?argv[3]:"ldr";
         const std::vector<std::string> modes{"ldr","linearhdr","ldr-bright","linearhdr-bright","highmv",
@@ -426,7 +430,7 @@ try {
         Replay(device.Get(),ctx.Get(),argv[2],argv[3],std::string(argv[4])=="fsr");CheckDebugErrors(device.Get());return 0;
     }
     Require(argc==1,"Unknown test arguments or missing replay arguments");
-    MotionTests(device.Get(),ctx.Get());MotionDilationTests(device.Get(),ctx.Get());LegacyMotionJitterTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());
+    MotionTests(device.Get(),ctx.Get());MotionDilationTests(device.Get(),ctx.Get());OutputMotionTests(device.Get(),ctx.Get());LegacyMotionJitterTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());
     AccumulationTests(device.Get(),ctx.Get(),true);
     AccumulationTests(device.Get(),ctx.Get(),false);
     CheckDebugErrors(device.Get());

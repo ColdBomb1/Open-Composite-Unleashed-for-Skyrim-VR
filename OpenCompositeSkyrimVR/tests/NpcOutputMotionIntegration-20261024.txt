@@ -1,0 +1,101 @@
+Optional NPC halo test: output-resolution DLSS motion
+====================================================
+
+Implementation
+--------------
+dlssOutputResolutionMotion defaults to false. In ordinary modern DLSS, true
+bypasses the application's existing render-grid dilation and resolves directly
+from corrected, undilated native motion. AFW, ASW, legacy-input diagnostics and
+FSR retain their existing paths. Model K/Balanced, jitter, mip bias and native
+actor/camera motion values are not changed by the new setting.
+
+TemporalOutputMotion.h fuses point expansion and a 3x3 output-pixel nearest-depth
+selection. Integer center mapping reproduces the offline nearest1 candidate.
+It operates only after per-eye cropping, with lookup clamping to the declared
+eye. One ~50.7 MiB RG16F scratch texture is reused in immediate-context order,
+after NGX evaluation and any capture copies of the preceding eye are queued.
+Resources are recreated on resize and released on shutdown. The pass restores
+the compute shader, class instances, SRVs, UAV and constant-buffer slots it uses.
+
+DlssUpscaler's public input contract stays render-grid motion. The wrapper clears
+MVLowRes for the resolved SDK texture, converts UV scales to output pixels, and
+leaves jitter in render-pixel units. Feature flags participate in the per-eye key,
+so changing mode recreates/resets that eye's feature. Jittered, inverted-depth,
+AFW-tagged and generated-eye inputs are rejected for this experimental resolve.
+Failure uses the existing failed-dispatch fallback and invalidates temporal
+history. No actor sphere or motion-strength threshold has been introduced.
+
+Capture metadata now explicitly records motionAtOutputResolution and motionSize.
+The saved motion texture is the actual resolved SDK input; raw_motion retains
+the render grid. ROI motion uses output-coordinate floor/ceil bounds, whereas
+raw motion/color/depth retain input bounds. Readers cross-check dimensions and
+flags. Complete high-motion captures prepare direct-highmv replay jobs; cropped
+captures remain ineligible for full SDK replay. Wrong replay variants reject
+the motion grid instead of silently treating it as render resolution.
+
+Validation
+----------
+- Release production OCOVR build and focused DLSS/temporal/capture targets pass.
+- Production output-motion GPU pass: CPU reference agreement across odd sizes,
+  half-pixel ties, clamped borders, sky, resizing and poisoned adjacent columns.
+- Real SDK checks: packed-eye cropping, eye-private history, enabling/disabling
+  mode, resetting after failure, stale scratch suppression and AFW/warp guards.
+- Existing DLSS and FSR temporal tests pass; accumulated detail remains better
+  than reset-every-frame and incorrect-jitter controls. Zero D3D11 errors.
+- Production-wrapper DLSS contract tests pass (29 evaluations).
+- Integrated runtime-highmv matches all 96 saved synthetic nearest1 outputs
+  byte-for-byte, and all 44 full-size bush nearest1 crop outputs byte-for-byte.
+- Disabled mode matches all 44 previous full-size bush 5x5 control crops exactly.
+- WARP capture tests verify high-motion ROI dimensions, original raw grid, pixel
+  mapping and snapshot lifetime after the shared texture is overwritten.
+- Python schema tests cover full/ROI high motion, explicit replay mode, rejection
+  of inconsistent flags/payloads, ROI replay refusal and old capture compatibility.
+  Existing real NPC ROI and full-tree captures still validate.
+- PowerShell fixture tests verify read-only checks, one-key candidate changes,
+  exact control restoration, full-NPC capture requests, and refusal to overwrite
+  separately edited settings or switch during a pending capture.
+- Isolated resolver cost at 2114x2114 -> 3644x3644: approximately 0.107 ms per eye,
+  average of 32 warm GPU dispatches, excluding DLSS and gameplay contention.
+  Offline full-replay timestamps varied substantially with host submission and
+  are not a reliable estimate of the change in live VR frame time.
+
+The earlier analytic outline-accuracy tradeoff still applies. Matching the
+offline prototype confirms implementation equivalence, not live VR quality.
+No claim that NPC halo or foliage trails are completely fixed.
+
+User test
+---------
+After deployment, the candidate is selected for the first live test. No capture
+is armed automatically. Launch normally and compare distant moving NPCs against
+detailed ground/walls while standing still, then while strafing. Also inspect a
+near NPC's outline and moving bushes/thin branches. Check both eyes and frame
+rate. Keep the same save, viewpoint, K/Balanced and sampling settings.
+
+Close Skyrim VR and its configurator before changing modes:
+  NPC-Motion-Control.cmd   restores the exact pre-test INI (current 5x5 path)
+  NPC-Motion-Candidate.cmd enables only the new output-motion setting
+These helpers archive the prior run. Other user edits require review instead
+of being overwritten. The configurator does not expose this experimental key.
+
+If a temporal sequence is needed later:
+  Capture-NPC-Full-DLSS.cmd
+Keep a moving medium/distant NPC in view, stand still, and keep menus closed for
+about 25 seconds after gameplay begins. The burst starts after 15 seconds and
+saving can hitch. This captures full eyes, allowing offline replay; the memory
+budget may reduce the requested 32-frame count. Exit afterward. The existing
+Capture-NPC-DLSS.cmd still provides lighter ROI capture but cannot support full
+SDK replay. Neither helper changes the selected A/B mode.
+
+Deployment records
+------------------
+The kit is C:/SteamLibrary2/steamapps/common/SkyrimVR/OCU-Temporal-Test-20261024.
+before-output-motion-20261024 preserves both previous runtime/config paths and
+the receipt, active profile and capture helper before this experiment. Earlier
+original-deployment backups are retained. The updated receipt identifies the
+new candidate and immutable control INI. Post-deployment verification records
+DLL/config hashes plus the 169 unchanged AFW assets, vendor runtimes and SKSE
+companion. The original AFW checkout and baseline files are not edited.
+
+Repeatable evidence is in build-temporal/output-motion-integration, including
+GPU/capture logs, replay outputs and helper fixtures. See the preceding
+NpcHaloSolutionProbe-20261024.txt for candidate-versus-reference quality scores.

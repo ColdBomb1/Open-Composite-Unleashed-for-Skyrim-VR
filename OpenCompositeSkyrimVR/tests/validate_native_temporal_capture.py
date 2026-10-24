@@ -41,6 +41,12 @@ def validate(root,allow_roi=False):
             m=json.loads((folder/f'eye-{eye}.json').read_text())
             require(m['generation']==gen and m['eye']==eye,'eye/frame mismatch')
             p=m['dispatch'];size=p['renderSize'];output=p['outputSize']
+            output_motion=p.get('motionAtOutputResolution',False)
+            require(type(output_motion) is bool,'invalid motion resolution mode')
+            require(p.get('motionSize',size)==(output if output_motion else size),'motionSize disagrees with mode')
+            if top['provider']=='dlss':
+                require(bool(p['featureFlags'] & 2) != output_motion,'DLSS motion resolution flag disagrees with metadata')
+            else:require(not output_motion,'Output motion experiment is DLSS-only')
             input_payload=size;output_payload=output
             if roi:
                 r=p['captureRegions']['input'];o=p['captureRegions']['output']
@@ -67,7 +73,8 @@ def validate(root,allow_roi=False):
             resets+=int(p['reset'])
             for name,allowed in [('color',(10,28,29)),('depth',(41,)),('motion',(34,)),('raw_motion',(34,)),('output',(10,28,29))]:
                 actual,fmt=texture(folder/f'eye-{eye}-{name}.afwtex')
-                require(actual==(output_payload if name=='output' else input_payload) and fmt in allowed,f'{name} dimensions/format')
+                expected_payload=output_payload if name=='output' or (name=='motion' and output_motion) else input_payload
+                require(actual==expected_payload and fmt in allowed,f'{name} dimensions/format')
             mask=folder/f'eye-{eye}-mask.afwtex'
             require(mask.exists()==p['hasMask'],'mask presence mismatch')
             if mask.exists():

@@ -62,7 +62,7 @@ inline bool Describe(const Source& s,Shape& shape) {
 // Copy only selected pixels; keep full-eye coordinate systems in dispatch metadata.
 // Boxes are caller-owned so pointers remain valid through Recorder::Record.
 inline bool CropSources(const Sources& source,const Region& r,uint32_t rw,uint32_t rh,
-    uint32_t ow,uint32_t oh,std::array<D3D11_BOX,6>& boxes,Sources& result,Region& output) {
+    uint32_t ow,uint32_t oh,std::array<D3D11_BOX,6>& boxes,Sources& result,Region& output,bool outputMotion=false) {
     if(!rw || !rh || !ow || !oh || !r.w || !r.h
         || uint64_t(r.x)+r.w>rw || uint64_t(r.y)+r.h>rh)return false;
     const uint32_t left=uint32_t(uint64_t(r.x)*ow/rw),top=uint32_t(uint64_t(r.y)*oh/rh);
@@ -72,8 +72,9 @@ inline bool CropSources(const Sources& source,const Region& r,uint32_t rw,uint32
     for(unsigned i=0;i<source.size();++i) {
         if(!source[i].texture) {if(i!=4)return false;continue;}
         Shape shape{};
-        if(!Describe(source[i],shape) || shape.w!=(i==5?ow:rw) || shape.h!=(i==5?oh:rh))return false;
-        const auto& c=i==5?output:r;
+        const bool displayGrid=i==5 || (i==2 && outputMotion);
+        if(!Describe(source[i],shape) || shape.w!=(displayGrid?ow:rw) || shape.h!=(displayGrid?oh:rh))return false;
+        const auto& c=displayGrid?output:r;
         const uint32_t bx=source[i].region?source[i].region->left:0;
         const uint32_t by=source[i].region?source[i].region->top:0;
         boxes[i]={bx+c.x,by+c.y,0,bx+c.x+c.w,by+c.y+c.h,1};

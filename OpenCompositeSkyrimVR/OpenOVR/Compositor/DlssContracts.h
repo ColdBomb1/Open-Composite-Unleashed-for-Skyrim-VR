@@ -11,9 +11,9 @@ constexpr uint32_t kMVJittered = 1u << 2;
 constexpr uint32_t kDepthInverted = 1u << 3;
 constexpr uint32_t kAutoExposure = 1u << 6;
 
-constexpr uint32_t FeatureFlags(bool invertedDepth, bool jitteredMotion, bool hdr = false)
+constexpr uint32_t FeatureFlags(bool invertedDepth, bool jitteredMotion, bool hdr = false, bool outputMotion = false)
 {
-    return kMVLowRes | kAutoExposure | (hdr ? kHDR : 0u)
+    return (outputMotion ? 0u : kMVLowRes) | kAutoExposure | (hdr ? kHDR : 0u)
         | (invertedDepth ? kDepthInverted : 0u)
         | (jitteredMotion ? kMVJittered : 0u);
 }

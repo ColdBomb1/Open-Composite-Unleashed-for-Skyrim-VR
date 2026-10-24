@@ -209,6 +209,7 @@ bool DlssUpscaler::Initialize(ID3D11Device* d3d11Device)
 void DlssUpscaler::Shutdown()
 {
 	m_ready = false;
+	m_outputMotion.Reset();m_resolvedMotionValid=false;
 	for (int i = 0; i < kHandleCount; i++) {
 		DestroyFeature(i);
 		m_createFailed[i] = false;
@@ -378,7 +379,8 @@ bool DlssUpscaler::EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
 		modeOverride = -1;
 	D3D11_TEXTURE2D_DESC sourceDesc{}; params.color->GetDesc(&sourceDesc);
 	const auto outputFormat = temporal_input::StorageFormat(sourceDesc.Format);
-	uint32_t flags=dlss_contract::FeatureFlags(params.depthInverted, params.motionVectorsJittered, params.highDynamicRange);
+	uint32_t flags=dlss_contract::FeatureFlags(params.depthInverted, params.motionVectorsJittered, params.highDynamicRange,
+	    params.resolveMotionAtOutputResolution);
 #ifdef OCU_DLSS_SELF_TEST
     // Isolated experiment. No production setting or behavior change.
     if(oovr_global_configuration.outputResolutionMotion)flags&=~dlss_contract::kMVLowRes;
@@ -470,6 +472,7 @@ void DlssUpscaler::InvalidateHistory(int eyeIdx)
 
 bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const DispatchParams& params)
 {
+	m_resolvedMotionValid=false;
 	if (eyeIdx < 0 || eyeIdx >= kHandleCount) return false;
 	dlss_contract::EvaluationAttempt attempt { m_history[eyeIdx] };
 	if (!m_ready || !m_device || !ctx || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
@@ -479,7 +482,9 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	// Never let an invalid copy leave old pixels in staging and then report a
 	// successful temporal input. Depth and motion are mandatory NGX SR inputs.
 	using namespace temporal_input;
-	if (!Dimensions(params.renderWidth,params.renderHeight,params.outputWidth,params.outputHeight)
+	if ((params.resolveMotionAtOutputResolution && (eyeIdx>=2 || params.captureTemporalAFW
+	        || params.depthInverted || params.motionVectorsJittered))
+	    || !Dimensions(params.renderWidth,params.renderHeight,params.outputWidth,params.outputHeight)
 	    || !Valid(params.color, params.colorSourceRegion, params.renderWidth, params.renderHeight, Kind::Color)
 	    || !Valid(params.motionVectors, params.mvSourceRegion, params.renderWidth, params.renderHeight, Kind::Motion)
 	    || !Valid(params.depth, params.depthSourceRegion, params.renderWidth, params.renderHeight, Kind::Depth)
@@ -582,6 +587,20 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 		}
 	}
 
+	// Resolve after eye cropping, so no high-resolution lookup can cross eyes.
+	// The input contract stays render-sized; only the SDK-facing scratch is larger.
+	float sdkScaleX=params.mvScaleX,sdkScaleY=params.mvScaleY;
+	if(params.resolveMotionAtOutputResolution) {
+	    if(!m_outputMotion.Resolve(m_device,ctx,mvIn,depthIn,params.renderWidth,params.renderHeight,
+	        params.outputWidth,params.outputHeight)) {
+	        static unsigned failures=0;
+	        if(failures++<10)OOVR_LOGF("DLSS: output-resolution motion resolve failed eye=%d",eyeIdx);
+	        return false;
+	    }
+	    mvIn=m_outputMotion.Get();
+	    sdkScaleX=(params.mvScaleX/params.renderWidth)*params.outputWidth;
+	    sdkScaleY=(params.mvScaleY/params.renderHeight)*params.outputHeight;
+	}
 	// Build DLSS evaluate parameters and dispatch
 	NVSDK_NGX_D3D11_DLSS_Eval_Params evalParams = {};
 	evalParams.Feature.pInColor         = colorIn;
@@ -593,8 +612,8 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	evalParams.InJitterOffsetY          = params.jitterY;
 	evalParams.InReset                  = m_history[eyeIdx].NeedsReset(params.reset) ? 1 : 0;
 	evalParams.InFrameTimeDeltaInMsec   = std::max(1.0f, params.deltaTimeMs);
-	evalParams.InMVScaleX               = params.mvScaleX;
-	evalParams.InMVScaleY               = params.mvScaleY;
+	evalParams.InMVScaleX               = sdkScaleX;
+	evalParams.InMVScaleY               = sdkScaleY;
 	evalParams.InPreExposure            = params.preExposure;
 	evalParams.InExposureScale          = 1.0f;
 	evalParams.Feature.InSharpness      = std::clamp(params.sharpness, 0.0f, 1.0f);
@@ -618,7 +637,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 			          "render=%ux%u output=%ux%u dt=%.3fms sharp=%.3f reset=%d",
 			    eyeIdx, s_dlssDispDiag[diagEye],
 			    params.jitterX, params.jitterY,
-			    params.mvScaleX, params.mvScaleY,
+			    sdkScaleX, sdkScaleY,
 			    params.renderWidth, params.renderHeight,
 			    params.outputWidth, params.outputHeight,
 			    params.deltaTimeMs,
@@ -659,6 +678,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	}
 
 	attempt.Accept();
+	m_resolvedMotionValid=params.resolveMotionAtOutputResolution;
 	{ static bool s = false; if (!s) { s = true;
 		OOVR_LOGF("DLSS: First dispatch — render=%ux%u output=%ux%u jitter=%.3f,%.3f",
 		    params.renderWidth, params.renderHeight,

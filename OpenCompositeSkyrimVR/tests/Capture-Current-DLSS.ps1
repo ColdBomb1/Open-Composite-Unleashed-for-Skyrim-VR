@@ -1,8 +1,8 @@
-param([string]$KitDirectory = $PSScriptRoot,[switch]$BranchRegion,[switch]$NpcRegion)
+param([string]$KitDirectory = $PSScriptRoot,[switch]$BranchRegion,[switch]$NpcRegion,[switch]$NpcFullFrame)
 $ErrorActionPreference = 'Stop'
 $receipt = Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
 $game = $receipt.gameDirectory
-if($BranchRegion -and $NpcRegion) { throw 'Choose one capture region.' }
+if(([int][bool]$BranchRegion+[int][bool]$NpcRegion+[int][bool]$NpcFullFrame) -gt 1) { throw 'Choose one capture mode.' }
 $regionCapture=$BranchRegion -or $NpcRegion
 if($regionCapture -and -not $receipt.roiCaptureDiagnostic) { throw 'This runtime has no verified ROI capture support.' }
 if ((Get-Process SkyrimVR -ErrorAction SilentlyContinue) -or
@@ -31,6 +31,9 @@ foreach ($key in @('fsrEnabled','afwEnabled','aswEnabled')) {
 if ($values['dlssEnabled'] -ne 'true' -or $values['dlssModel'] -ne 'K') {
     throw 'This diagnostic requires DLSS enabled with model K; settings were not changed.'
 }
+if($values['dlssOutputResolutionMotion'] -eq 'true' -and -not $receipt.outputMotionDiagnostic) {
+    throw 'This runtime does not advertise output-resolution motion capture support.'
+}
 if($regionCapture -and $values['dlssPreset'] -ne '1') { throw 'These regions were selected for the Balanced test; keep that preset.' }
 if(Test-Path -LiteralPath (Join-Path $game 'TemporalCapture.request')) { throw 'A capture is already armed; do not overwrite it.' }
 # SaveRun only archives current settings/logs. Do not invoke a profile-switching
@@ -46,10 +49,15 @@ $requestText=if($BranchRegion){'32 15 roi 500 250 650 950 100 250 650 950'}elsei
 [IO.File]::WriteAllText((Join-Path $game 'TemporalCapture.request'),$requestText,$utf8)
 [ordered]@{ armedAtUtc=[datetime]::UtcNow.ToString('o'); iniSha256=$before;
     model=$values['dlssModel']; preset=$values['dlssPreset']; settingsPreserved=$true; regionCapture=[bool]$regionCapture;
-    regionKind=$(if($NpcRegion){'npc'}elseif($BranchRegion){'branch'}else{'full'}); request=$requestText } |
+    outputResolutionMotion=($values['dlssOutputResolutionMotion'] -eq 'true');
+    regionKind=$(if($NpcRegion){'npc'}elseif($NpcFullFrame){'npc-full'}elseif($BranchRegion){'branch'}else{'full'}); request=$requestText } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $KitDirectory 'current-settings-capture.json') -Encoding UTF8
 Write-Host "Capture armed: DLSS K, preset $($values['dlssPreset']). Existing INI preserved exactly; AFW/ASW off."
-if($NpcRegion) {
+if($NpcFullFrame) {
+    Write-Host 'Full-frame NPC capture: stand still facing a moving medium/distant NPC with visible halo, against detailed ground or a wall.'
+    Write-Host 'Keep the NPC visible and menus/console closed for about 25 seconds after gameplay begins.'
+    Write-Host 'Saves complete Native-* frames for SDK replay; frame count is limited by the capture memory budget.'
+} elseif($NpcRegion) {
     Write-Host 'NPC-region capture: stand still facing a walking NPC against detailed terrain or a wall. Keep the NPC near the center of your headset view.'
     Write-Host 'Prefer a medium/distant NPC with a visible halo. Keep menus/console closed and watch from 5 to 25 seconds into gameplay; let the NPC move.'
     Write-Host 'Saves NativeROI-*; input/output crops preserve pixels and full-frame coordinates. This is not a full-frame SDK replay capture.'

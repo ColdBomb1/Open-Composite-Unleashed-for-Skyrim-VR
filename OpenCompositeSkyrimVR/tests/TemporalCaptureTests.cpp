@@ -120,6 +120,35 @@ int main(int argc,char** argv) {
         const auto manifest=Read(root/"roi"/"sequence_manifest.json");const std::string manifestText(manifest.begin(),manifest.end());
         Require(manifestText.find("ocu-native-temporal-roi")!=std::string::npos
             &&manifestText.find("\"fullFrameReplaySupported\":false")!=std::string::npos,"ROI mislabeled as full capture");
+        // High-motion capture crops the SDK-facing motion like the output, while
+        // preserving raw game motion on the input grid. Copies must survive the
+        // scratch texture being reused for the next eye/frame.
+        auto highMotion=Texture(dev.Get(),DXGI_FORMAT_R16G16_FLOAT,outputPixels.data(),28,7,5);
+        Recorder high;high.Arm(root/"high-motion-roi",2,0,1ull<<30,true);
+        high.Record(ctx.Get(),199,0,"dlss",true,{},"{}");
+        for(unsigned frame=0;frame<2;++frame)for(unsigned e=0;e<2;++e) {
+            D3D11_BOX eyeBox{e*5,0,0,e*5+5,3,1};
+            Sources source{{{color.Get(),&eyeBox},{depth.Get(),&eyeBox},{highMotion.Get(),nullptr},
+                {motion.Get(),&eyeBox},{},{output.Get(),nullptr}}};
+            Sources selected;std::array<D3D11_BOX,6> regions{};Region out;
+            Require(!CropSources(source,crop.eye[e],5,3,7,5,regions,selected,out),"High motion accepted as render grid");
+            Require(CropSources(source,crop.eye[e],5,3,7,5,regions,selected,out,true),"High-motion ROI rejected");
+            Require(regions[2].left==regions[5].left&&regions[2].right==regions[5].right,"High motion misaligned with output");
+            high.Record(ctx.Get(),200+frame,e,"dlss",true,selected,"{\"motionAtOutputResolution\":true,\"motionSize\":[7,5]}");
+        }
+        std::array<uint32_t,35> cleared{};ctx->UpdateSubresource(highMotion.Get(),0,nullptr,cleared.data(),28,0);
+        for(unsigned retry=0;retry<500&&high.state==Recorder::State::Waiting;++retry){high.Poll(ctx.Get());std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+        Require(high.state==Recorder::State::Complete,"High-motion capture incomplete");
+        for(unsigned frame=0;frame<2;++frame)for(unsigned e=0;e<2;++e) {
+            const auto folder=root/"high-motion-roi"/(frame?"frame-001":"frame-000");
+            const auto prefix="eye-"+std::to_string(e);const unsigned width=e?3:4;
+            const auto highBytes=Read(folder/(prefix+"-motion.afwtex"));
+            const auto rawBytes=Read(folder/(prefix+"-raw_motion.afwtex"));
+            Require(highBytes.size()==36+width*4*4&&rawBytes.size()==36+2*2*4,"Capture mixed motion grid dimensions");
+            for(unsigned y=0;y<4;++y)for(unsigned x=0;x<width;++x){uint32_t v=0;
+                memcpy(&v,highBytes.data()+36+(y*width+x)*4,4);
+                Require(v==outputPixels[(y+(e?0:1))*7+x+(e?0:1)],"High-motion snapshot changed after scratch reuse");}
+        }
         ComPtr<ID3D11InfoQueue> q;Require(SUCCEEDED(dev.As(&q)),"Debug queue");
         for(UINT64 i=0;i<q->GetNumStoredMessages();++i){SIZE_T n=0;q->GetMessage(i,nullptr,&n);std::vector<char> b(n);
             auto* message=reinterpret_cast<D3D11_MESSAGE*>(b.data());q->GetMessage(i,message,&n);

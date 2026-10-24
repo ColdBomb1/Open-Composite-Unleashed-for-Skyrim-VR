@@ -5,6 +5,7 @@
 #include <d3d11.h>
 #include <cstdint>
 #include "DlssContracts.h"
+#include "TemporalOutputMotion.h"
 
 // NVIDIA DLSS NGX SDK headers (present only when libs/dlss/ is installed)
 #include <nvsdk_ngx.h>
@@ -50,6 +51,7 @@ public:
 		bool highDynamicRange = false;
 		float preExposure = 1.0f;
 		bool motionVectorsJittered = false;  ///< Camera motion excludes projection jitter
+		bool resolveMotionAtOutputResolution = false; ///< Experimental ordinary DLSS: input remains undilated render-grid UV motion
 	};
 
 	/// Override the DLSS quality preset for this upscaler instance.
@@ -74,6 +76,9 @@ public:
 	bool LastDispatchReset(int eye) const { return eye>=0 && eye<4 && m_lastReset[eye]; }
 	uint32_t LastFeatureFlags(int eye) const { return eye>=0 && eye<4 ? m_captureFeatureFlags[eye] : 0; }
 	int LastModel(int eye) const { return eye>=0 && eye<4 ? m_captureModel[eye] : 0; }
+	// Scratch from the most recent successful high-motion dispatch; snapshot
+	// immediately, before evaluating the other eye. Never an eye history texture.
+	ID3D11Texture2D* LastResolvedMotionDX11() const { return m_resolvedMotionValid ? m_outputMotion.Get() : nullptr; }
 
 	// Jitter utilities — same Halton[2,3] sequence as FSR3.
 	static void GetJitterOffset(float* outX, float* outY, int frameIndex, int phaseCount);
@@ -91,6 +96,8 @@ private:
 
 	int m_presetOverride = -1; // -1 = use global config
 	bool m_ready = false;
+	TemporalOutputMotion m_outputMotion;
+	bool m_resolvedMotionValid = false;
 	bool m_ngxInitialized = false;
 	ID3D11Device* m_device = nullptr;   // NOT owned
 

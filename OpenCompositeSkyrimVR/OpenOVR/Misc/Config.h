@@ -191,6 +191,7 @@ public:
 	inline float DlssJitterScale()    const { return dlssJitterScale; }    // Jitter magnitude multiplier (1 = full subpixel coverage)
 	inline bool DlssMotionDilation() const { return dlssMotionDilation; } // Diagnostic: former 5x5 low-res motion pass, native stereo only
 	inline bool DlssSkyMotionExtension() const { return dlssSkyMotionExtension; }
+	inline bool DlssOutputResolutionMotion() const { return dlssOutputResolutionMotion; }
 	inline bool DlssLegacyInputDiagnostic() const { return dlssLegacyInputDiagnostic; }
 	inline bool DlssLegacySdkJitter() const { return dlssLegacySdkJitter; }
 	inline bool DlssLegacyRemoveMotionJitter() const { return dlssLegacyRemoveMotionJitter; }
@@ -513,6 +514,7 @@ private:
 	float dlssJitterScale  = 1.0f;   // Jitter magnitude multiplier (1 = full subpixel coverage)
 	bool dlssMotionDilation = false; // Opt-in diagnostic; not used by FSR or AFW
 	bool dlssSkyMotionExtension = false; // Diagnostic: extend uncovered sky only; requires ordinary DLSS dilation
+	bool dlssOutputResolutionMotion = false; // Experimental ordinary DLSS only; tight output-pixel motion dilation
 	bool dlssLegacyInputDiagnostic = false; // Bisect former DLSS motion/jitter/menu-reset behavior; native stereo only
 	bool dlssLegacySdkJitter = true; // Only consulted by the legacy diagnostic; false isolates measured SDK jitter
 	bool dlssLegacyRemoveMotionJitter = false; // Only the legacy diagnostic: subtract raster jitter after motion selection

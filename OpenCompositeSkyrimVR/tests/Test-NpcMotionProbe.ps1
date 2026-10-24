@@ -1,0 +1,53 @@
+param([Parameter(Mandatory=$true)][string]$OutputDirectory)
+$ErrorActionPreference='Stop'
+if(Test-Path -LiteralPath $OutputDirectory){throw 'Choose a new fixture directory.'}
+$root=New-Item -ItemType Directory -Path $OutputDirectory
+$game=New-Item -ItemType Directory -Path (Join-Path $root 'game')
+$stage=New-Item -ItemType Directory -Path (Join-Path $root 'stage')
+$ini="; Preserved settings`r`ndlssEnabled=true`r`nfsrEnabled=false`r`nafwEnabled=false`r`naswEnabled=false`r`ndlssModel=K`r`ndlssPreset=1`r`ndlssJitterScale=1.00`r`nmipBiasEnabled=true`r`n[Controller]`r`nvalue=unchanged`r`n"
+$enc=[Text.UTF8Encoding]::new($false)
+$baseline=Join-Path $root 'baseline.ini';[IO.File]::WriteAllText($baseline,$ini,$enc)
+$hash=(Get-FileHash -LiteralPath $baseline).Hash
+foreach($folder in @($game,$stage)){
+    [IO.File]::WriteAllText((Join-Path $folder 'opencomposite.ini'),$ini,$enc)
+    [IO.File]::WriteAllBytes((Join-Path $folder 'openvr_api.dll'),[byte[]]@(1,2,3))
+}
+$dllHash=(Get-FileHash -LiteralPath (Join-Path $game 'openvr_api.dll')).Hash
+[ordered]@{gameDirectory=$game.FullName;stagingDirectory=$stage.FullName;candidateSha256=$dllHash;
+    outputMotionDiagnostic=$true;npcOutputMotionBaseline=@{path='baseline.ini';sha256=$hash}} |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment.json') -Encoding utf8
+[IO.File]::WriteAllText((Join-Path $root 'Test-Profile.ps1'),'exit 0',$enc)
+$selector=Join-Path $PSScriptRoot 'Select-NpcMotionProbe.ps1'
+function Run-Selector([string]$Mode,[bool]$Check,[bool]$ShouldPass){
+    $params=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$selector,'-Mode',$Mode,'-KitDirectory',$root.FullName)
+    if($Check){$params+='-CheckOnly'}
+    $log=Join-Path $root ('selector-'+[guid]::NewGuid().ToString('N')+'.log')
+    $previousPreference=$ErrorActionPreference
+    try {$ErrorActionPreference='Continue'; & powershell.exe @params *> $log; $code=$LASTEXITCODE}
+    finally {$ErrorActionPreference=$previousPreference}
+    if(($code -eq 0) -ne $ShouldPass){throw "Unexpected selector result; see $log"}
+}
+Run-Selector Candidate $true $true
+if((Get-FileHash -LiteralPath (Join-Path $game 'opencomposite.ini')).Hash -ne $hash){throw 'CheckOnly changed INI'}
+Run-Selector Candidate $false $true
+foreach($folder in @($game,$stage)){
+    if([IO.File]::ReadAllText((Join-Path $folder 'opencomposite.ini')) -ne "dlssOutputResolutionMotion=true`r`n$ini"){
+        throw 'Candidate modified unrelated configuration'}
+}
+Run-Selector Control $false $true
+foreach($folder in @($game,$stage)){if((Get-FileHash -LiteralPath (Join-Path $folder 'opencomposite.ini')).Hash -ne $hash){throw 'Control not byte-exact'}}
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Capture-Current-DLSS.ps1') -KitDirectory $root.FullName -NpcFullFrame
+if($LASTEXITCODE -ne 0){throw 'NPC full capture helper failed'}
+if([IO.File]::ReadAllText((Join-Path $game 'TemporalCapture.request')) -ne '32 15'){throw 'NPC full capture request wrong'}
+Run-Selector Candidate $false $false
+if((Get-FileHash -LiteralPath (Join-Path $game 'opencomposite.ini')).Hash -ne $hash){throw 'Pending capture guard changed INI'}
+# No deletion needed: change gameDirectory to a fresh fixture to exercise the
+# independent modified-settings guard without touching the pending request.
+$game2=New-Item -ItemType Directory -Path (Join-Path $root 'changed-game')
+[IO.File]::WriteAllBytes((Join-Path $game2 'openvr_api.dll'),[byte[]]@(1,2,3))
+[IO.File]::WriteAllText((Join-Path $game2 'opencomposite.ini'),$ini+'userEdit=true',$enc)
+$receipt=Get-Content -LiteralPath (Join-Path $root 'deployment.json') -Raw | ConvertFrom-Json
+$receipt.gameDirectory=$game2.FullName;$receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment.json') -Encoding utf8
+Run-Selector Candidate $false $false
+if([IO.File]::ReadAllText((Join-Path $game2 'opencomposite.ini')) -ne ($ini+'userEdit=true')){throw 'User edit overwritten'}
+Write-Host 'PASS: CheckOnly, one-key candidate, byte-exact control, NPC full capture helper, pending-capture guard, unrelated user-edit guard.'

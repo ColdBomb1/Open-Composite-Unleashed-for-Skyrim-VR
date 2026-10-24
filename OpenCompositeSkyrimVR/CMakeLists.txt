@@ -681,7 +681,7 @@ if (WIN32)
 		target_compile_definitions(OCUDlssGpuTest PRIVATE
 			OCU_DLSS_SELF_TEST SUPPORT_DX SUPPORT_DX11 OC_HAS_DLSS)
 		target_include_directories(OCUDlssGpuTest PRIVATE libs/dlss/include)
-		target_link_libraries(OCUDlssGpuTest PRIVATE d3d11 dxgi
+		target_link_libraries(OCUDlssGpuTest PRIVATE d3d11 dxgi d3dcompiler
 			"${CMAKE_CURRENT_SOURCE_DIR}/libs/dlss/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
 		set_target_properties(OCUDlssGpuTest PROPERTIES
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)

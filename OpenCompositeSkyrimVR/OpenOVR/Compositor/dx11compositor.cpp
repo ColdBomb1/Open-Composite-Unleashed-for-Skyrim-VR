@@ -5060,7 +5060,8 @@ template<class Params>
 static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const char* provider,const Params& p,
     ID3D11Texture2D* output,ID3D11Texture2D* rawMotion,const D3D11_BOX* rawRegion,
     ID3D11Texture2D* mask,const D3D11_BOX* maskRegion,float scaleX,float scaleY,bool jittered,
-    bool actualReset,uint32_t featureFlags,bool nonLinearSRGB,int dlssModel=0)
+    bool actualReset,uint32_t featureFlags,bool nonLinearSRGB,int dlssModel=0,
+    ID3D11Texture2D* resolvedOutputMotion=nullptr)
 {
     try {
         if(!NativeTemporalCaptureRequested(context))return;
@@ -5076,14 +5077,15 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
             // warmup/rejection policy before attempting any gameplay ROI mapping.
             s_nativeTemporalCapture.Record(context,g_fsr3FrameIndex,eye,provider,false,{},"{}");return;
         }
+        const bool outputMotion=resolvedOutputMotion!=nullptr;
         temporal_capture::Sources sources{{{p.color,p.colorSourceRegion},
-            {p.depth,p.depthSourceRegion},{p.motionVectors,p.mvSourceRegion},
+            {p.depth,p.depthSourceRegion},{outputMotion?resolvedOutputMotion:p.motionVectors,outputMotion?nullptr:p.mvSourceRegion},
             {rawMotion,rawRegion},{mask,maskRegion},{output,nullptr}}};
         std::array<D3D11_BOX,6> cropBoxes{};temporal_capture::Region outputCrop{};
         if(s_nativeTemporalCrop.enabled) {
             temporal_capture::Sources cropped;
             if(!temporal_capture::CropSources(sources,s_nativeTemporalCrop.eye[eye],
-                p.renderWidth,p.renderHeight,p.outputWidth,p.outputHeight,cropBoxes,cropped,outputCrop)) {
+                p.renderWidth,p.renderHeight,p.outputWidth,p.outputHeight,cropBoxes,cropped,outputCrop,outputMotion)) {
                 s_nativeTemporalCapture.Abort("ROI outside eye or incompatible source dimensions");return;
             }
             sources=cropped;
@@ -5096,6 +5098,8 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
             <<",\"nearZ\":"<<p.cameraNear<<",\"farZ\":"<<p.cameraFar<<",\"sharpness\":"<<p.sharpness
             <<",\"dlssPreset\":"<<oovr_global_configuration.DlssPreset()
             <<",\"dlssModel\":"<<dlssModel
+            <<",\"motionAtOutputResolution\":"<<(outputMotion?"true":"false")
+            <<",\"motionSize\":["<<(outputMotion?p.outputWidth:p.renderWidth)<<','<<(outputMotion?p.outputHeight:p.renderHeight)<<']'
             <<",\"legacyDlssInputs\":"<<((strcmp(provider,"dlss")==0 && oovr_global_configuration.DlssLegacyInputDiagnostic()
                 && !oovr_global_configuration.AFWEnabled())?"true":"false")
             <<",\"menuOpen\":"<<((s_pBridge && s_pBridge->isMenuOpen)?"true":"false")
@@ -7899,7 +7903,12 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
             // the former low-resolution 5x5 nearest-depth motion selection.
             // Retain corrected native motion/jitter and the SDK's MVLowRes flag.
             // The AFW authoritative and generated-eye paths remain unchanged.
-            if (dlssCameraMVTex && !legacyDlssInputs && oovr_global_configuration.DlssMotionDilation()
+            const bool outputResolutionMotion=dlssCameraMVTex && !legacyDlssInputs
+                && oovr_global_configuration.DlssOutputResolutionMotion()
+                && !oovr_global_configuration.AFWEnabled() && !oovr_global_configuration.ASWEnabled();
+            // Output-motion mode resolves directly from the undilated native
+            // field inside DlssUpscaler, after per-eye depth cropping.
+            if (dlssCameraMVTex && !legacyDlssInputs && !outputResolutionMotion && oovr_global_configuration.DlssMotionDilation()
                 && !oovr_global_configuration.AFWEnabled()) {
                 bool applied=false;
                 const bool extendSky=oovr_global_configuration.DlssSkyMotionExtension();
@@ -7989,6 +7998,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			dlssParams.jitterX = legacySdkJitter ? g_fsr3JitterX : s_fsr3RenderJitterX;
 			dlssParams.jitterY = legacySdkJitter ? g_fsr3JitterY : s_fsr3RenderJitterY;
 			dlssParams.motionVectorsJittered = !legacyDlssInputs && dlssCameraMVTex == nullptr;
+			dlssParams.resolveMotionAtOutputResolution = outputResolutionMotion;
 			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
 			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
 			dlssParams.renderWidth = dlssRenderW;
@@ -8018,6 +8028,16 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			s_fsr3FirstDispatch = false;
 
 			bool dlssOk = s_dlssUpscaler->Dispatch(s_currentEyeIdx, context, dlssParams);
+			{
+				static int previousMotionMode[2]={-1,-1};
+				const int mode=outputResolutionMotion?1:0;
+				if(previousMotionMode[s_currentEyeIdx]!=mode) {
+					OOVR_LOGF("DLSS output-motion diagnostic: eye=%d requested=%d active=%d resolveAndDispatchOK=%d kernel=%s",
+					    s_currentEyeIdx,int(oovr_global_configuration.DlssOutputResolutionMotion()),mode,int(dlssOk),
+					    mode?"3x3-output":"existing-render-motion");
+					previousMotionMode[s_currentEyeIdx]=mode;
+				}
+			}
 			if (dlssOk)
 				s_bridgeTemporalResetEyeMask &= static_cast<uint8_t>(~bridgeResetEyeBit);
 
@@ -8037,9 +8057,10 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 				ID3D11Texture2D* dlssOutput = s_dlssUpscaler->GetOutputDX11(s_currentEyeIdx);
 				CaptureNativeTemporal(context,s_currentEyeIdx,"dlss",dlssParams,dlssOutput,dlssMVTex,
 				    dlssMVStereo?&dlssMVRegion:nullptr,dlssParams.biasMask,dlssParams.biasMaskSourceRegion,
-				    dlssParams.mvScaleX,dlssParams.mvScaleY,dlssParams.motionVectorsJittered,
+				    outputResolutionMotion?(dlssParams.mvScaleX/dlssRenderW)*dlssDisplayW:dlssParams.mvScaleX,
+				    outputResolutionMotion?(dlssParams.mvScaleY/dlssRenderH)*dlssDisplayH:dlssParams.mvScaleY,dlssParams.motionVectorsJittered,
 				    s_dlssUpscaler->LastDispatchReset(s_currentEyeIdx),s_dlssUpscaler->LastFeatureFlags(s_currentEyeIdx),false,
-				    s_dlssUpscaler->LastModel(s_currentEyeIdx));
+				    s_dlssUpscaler->LastModel(s_currentEyeIdx),s_dlssUpscaler->LastResolvedMotionDX11());
 				context->CopySubresourceRegion(imagesHandles[currentIndex].texture, 0,
 				    0, 0, 0, dlssOutput, 0, nullptr);
 				s_fsr3ViewportW = dlssDisplayW;
