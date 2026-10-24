@@ -2,14 +2,15 @@
 // after the real-SDK test helpers. Every color/depth/MV sample shares one surface.
 #include "TemporalRectificationProbe.h"
 #include "DirectDlssProbe.h"
-static void DisocclusionProbe(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* prefix,bool linearHDR=false,bool brightForeground=false,bool highMotion=false,int scene=0,bool directSDK=false,bool useFSR=false)
+static void DisocclusionProbe(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* prefix,bool linearHDR=false,bool brightForeground=false,bool highMotion=false,int scene=0,bool directSDK=false,bool useFSR=false,float jitterScale=1.f)
 {
     constexpr unsigned w=742,h=418,ow=1280,oh=720;
     Require(!useFSR||(!linearHDR&&!highMotion&&!directSDK),"Unsupported FSR probe combination");
     Require(!directSDK||(!linearHDR&&!highMotion),"Direct probe requires LDR and low-resolution motion");
     Require(!highMotion||scene==0,"Oracle high-resolution motion supports the base scene only");
+    Require(std::isfinite(jitterScale)&&jitterScale>0&&jitterScale<=1,"Invalid jitter-scale experiment");
     std::cout<<"Probe provider="<<(useFSR?"FSR":"DLSS K")<<" scene="<<scene
-        <<" bright="<<brightForeground<<" linearHDR="<<linearHDR<<" highMV="<<highMotion<<"\n";
+        <<" bright="<<brightForeground<<" linearHDR="<<linearHDR<<" highMV="<<highMotion<<" jitterScale="<<jitterScale<<"\n";
     oovr_global_configuration.quality=1;oovr_global_configuration.model=11;
     oovr_global_configuration.outputResolutionMotion=highMotion;
     DlssUpscaler nv;Fsr3Upscaler amd;
@@ -39,6 +40,7 @@ static void DisocclusionProbe(ID3D11Device* dev,ID3D11DeviceContext* ctx,const c
     const int variants=directSDK?6:5;double totals[6][3]{};uint64_t directDifferences=0;uint64_t selectedTotal=0,changedTotal=0,measuredChanges=0,worseChanges=0;double changedErrorBefore=0,changedErrorAfter=0;
     for(int frame=0;frame<72;++frame) {
         float jx=0,jy=0;DlssUpscaler::GetJitterOffset(&jx,&jy,frame,DlssUpscaler::GetJitterPhaseCount(w,ow));
+        jx*=jitterScale;jy*=jitterScale;
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
             const double px=(x+.5-jx)*ow/w,py=(y+.5-jy)*oh/h;const bool front=foreground(px,py,frame);
             const size_t n=size_t(y)*w+x;const auto c=code(signal(px,py,frame));

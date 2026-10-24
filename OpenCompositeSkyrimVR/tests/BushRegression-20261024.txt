@@ -1,0 +1,91 @@
+Bush comparison: changed build above, original deployment below
+==============================================================
+User supplied a cropped comparison after restoring the pre-change deployment and
+then switching back. The upper bush has visibly less separated foliage detail.
+Treat the reported motion-quality regression as evidence requiring investigation.
+The two crops do not provide matching frame times, input buffers or known truth.
+The minimal wall/SDK reproduction does not diagnose this bush or rule out a
+foliage-specific input regression.
+
+Saved evidence: OCU-Temporal-Test-20261024/bush-comparison-20261024 contains the
+original composite PNG, old-run.log, changed-run.log and changed-baseline.ini.
+The old run was archived before switching back, preserving the relevant log.
+Both runs created K/Balanced features with flags 0x42 and 2114x2114 -> 3644x3644.
+The installed vendor DLL remained the same across the restore/switch.
+
+Known differences that prevent attributing this to one changed feature
+--------------------------------------------------------------------
+* Original omitted dlssJitterScale and used its compiled default 0.4; current
+  explicitly selects 1.0. Logs confirm different amplitudes. The changed code
+  also corrects jitter conventions and tracks the actual per-eye raster jitter.
+* mipBiasEnabled changed from false to true. This affects the renderer's texture
+  sampling before DLSS; it cannot be reversed faithfully on captured color.
+* Original bias values were base 0.20 / edge 0.50; current values are both zero.
+  Earlier K replay with an all-white mask produced identical saved outputs, which
+  lowers its priority but does not turn this screenshot into a controlled test.
+* Original motion construction used camera fallback for small/zero native vectors
+  and an application dilation path; current preserves finite native total motion,
+  removes measured raster jitter, and leaves low-resolution dilation to DLSS.
+  Missing/incorrect native motion on foliage is still an open question.
+* Original sharpness default was 20; current is zero. Old evaluation logs show
+  sharp=20, but the logs alone do not establish an effect in this SDK/model.
+* Original resets during every open-menu evaluation. Current resets on menu
+  transitions, retaining history while a menu remains open.
+
+Reset-log finding and correction
+-------------------------------
+The tail initially suggested the original run was continuously resetting. Full
+inspection shows that is NOT true for the whole run: 184 of 754 logged dispatches
+have reset=1 and 570 have reset=0. The changed run has 40 of 378 logged dispatches
+reset=1 and 338 reset=0. Logging samples every 30 evaluations; these counts are
+not counts of all evaluated frames.
+
+Original no-reset intervals, local time on 2026-10-24:
+02:42:19.364..02:42:44.589 (128 logged samples)
+02:42:54.729..02:43:52.806 (254)
+02:43:55.301..02:44:36.943 (182)
+02:44:39.031..02:44:39.850 (6)
+Other logged intervals reset, including the final 02:44:40.237..02:44:43.051.
+The screenshot has not been assigned to one of these intervals. Repeated resets
+are a possible confound, not an established explanation for the bush difference.
+The user was asked whether menus/console were closed in both captures.
+
+Jitter isolation probe
+----------------------
+Extended the analytic test to regenerate color/depth at 0.4-scale jitter and
+submit matching jitter to DLSS; it does NOT merely rescale the SDK argument for
+already-rendered inputs. Other scene/provider inputs remain unchanged.
+
+K history error (red-channel 0..255 codes, frames 16..71):
+                              edge band    adjacent band    persistent band
+wall, jitter 1.0               13.2787       0.347425         0.130521
+wall, jitter 0.4               13.3404       0.360531         0.191529
+thin geometry, jitter 1.0      19.6922      15.246            9.85788
+thin geometry, jitter 0.4      20.3349      13.9216           9.32785
+
+This is mixed, not evidence of a universal improvement or a cure for the bush.
+Both new probe runs passed their controls and D3D11 debug checks. Commands:
+OCUTemporalGpuTest.exe --disocclusion <prefix> jitter04
+OCUTemporalGpuTest.exe --disocclusion <prefix> thin-jitter04
+See TemporalDisocclusionFollowup-20261024.txt for dimensions, scenes and controls.
+
+Prepared live isolation tests; none applied automatically
+-------------------------------------------------------
+The test kit contains Select-TemporalBushProbe.ps1 and three shortcuts:
+Bush-Test-LowJitter.cmd: changed baseline, only dlssJitterScale=0.40.
+Bush-Test-NoMipBias.cmd: changed baseline, only mipBiasEnabled=false.
+Bush-Test-Baseline.cmd: exact changed baseline, byte-for-byte restoration.
+The two experimental modes are independent; NoMipBias restores jitter to 1.0.
+Each checks the runtime and baseline hashes, requires game/configurator closed,
+archives the current run and verifies both INI destinations. No DLL is changed.
+CheckOnly preflight validated all three generated INI hashes without applying them.
+
+First compare LowJitter against the current changed baseline at the same bush,
+with normal gameplay, matching movement and menus closed. Then compare NoMipBias
+against that same baseline. These separate sampling changes from motion-path
+changes; neither is designated a production fix. The existing passive capture
+shortcut can record either profile while preserving its settings exactly.
+
+Installed DLL and INI remained unchanged while preparing these diagnostics:
+05DFD3D060C590024EF090D87924A0E2CA263F1D20B057F3A7F26CC89D23E7C9
+4B02FAD743154BF06DEDD2FF3CFDFC39E6FCA9D3CFF903FB70B215F13B6DF6B8

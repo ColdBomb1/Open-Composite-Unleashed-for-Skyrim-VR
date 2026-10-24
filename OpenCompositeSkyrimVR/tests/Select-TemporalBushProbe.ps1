@@ -1,0 +1,60 @@
+param(
+    [Parameter(Mandatory=$true)]
+    [ValidateSet('Baseline','LowJitter','NoMipBias')][string]$Mode,
+    [string]$KitDirectory = '',
+    [switch]$CheckOnly
+)
+$ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($KitDirectory)) { $KitDirectory = $PSScriptRoot }
+$receipt = Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
+$reference = Join-Path $KitDirectory 'bush-comparison-20261024/changed-baseline.ini'
+$referenceHash = '4B02FAD743154BF06DEDD2FF3CFDFC39E6FCA9D3CFF903FB70B215F13B6DF6B8'
+if ((Get-FileHash -LiteralPath $reference -Algorithm SHA256).Hash -ne $referenceHash) {
+    throw 'The recorded bush-comparison baseline has changed.'
+}
+$targets = @((Join-Path $receipt.gameDirectory 'opencomposite.ini'),
+             (Join-Path $receipt.stagingDirectory 'opencomposite.ini'))
+foreach ($folder in @($receipt.gameDirectory,$receipt.stagingDirectory)) {
+    if ((Get-FileHash -LiteralPath (Join-Path $folder 'openvr_api.dll')).Hash -ne $receipt.candidateSha256) {
+        throw 'This diagnostic requires the changed temporal build. No settings were written.'
+    }
+}
+$bytes = [IO.File]::ReadAllBytes($reference)
+$text = [Text.Encoding]::UTF8.GetString($bytes)
+$change = 'Exact changed-build baseline'
+if ($Mode -ne 'Baseline') {
+    $key = if ($Mode -eq 'LowJitter') { 'dlssJitterScale' } else { 'mipBiasEnabled' }
+    $value = if ($Mode -eq 'LowJitter') { '0.40' } else { 'false' }
+    $pattern = '(?m)^' + [regex]::Escape($key) + '=[^\r\n]*'
+    if ([regex]::Matches($text,$pattern).Count -ne 1) { throw "Ambiguous baseline key: $key" }
+    $text = [regex]::Replace($text,$pattern,($key + '=' + $value))
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($text)
+    $change = "$key=$value; all other settings restored from the changed-build baseline"
+}
+$hashTool = [Security.Cryptography.SHA256]::Create()
+try { $expectedHash = [BitConverter]::ToString($hashTool.ComputeHash($bytes)).Replace('-','') }
+finally { $hashTool.Dispose() }
+if ($CheckOnly) { Write-Output "$Mode : $change; INI SHA256=$expectedHash"; exit 0 }
+if ((Get-Process SkyrimVR -ErrorAction SilentlyContinue) -or
+    (Get-Process | Where-Object { $_.ProcessName -match 'Configurator' })) {
+    throw 'Close Skyrim VR and the configurator before changing the diagnostic profile.'
+}
+if (Test-Path -LiteralPath (Join-Path $receipt.gameDirectory 'TemporalCapture.request')) {
+    throw 'A capture is already armed. Complete it before switching this diagnostic profile.'
+}
+# Preserve the most recent run before replacing either hard-linked INI path.
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $KitDirectory 'Test-Profile.ps1') -Mode SaveRun
+if ($LASTEXITCODE -ne 0) { throw 'Could not archive the current run.' }
+foreach ($target in $targets) { [IO.File]::WriteAllBytes($target,$bytes) }
+foreach ($target in $targets) {
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $expectedHash) {
+        throw "Diagnostic INI verification failed: $target"
+    }
+}
+[ordered]@{mode=('BushProbe-' + $Mode); configuredAtUtc=[datetime]::UtcNow.ToString('o');
+    change=$change; iniSha256=$expectedHash; sourceIniSha256=$referenceHash;
+    dlssModel='K'; dlssPreset=1; afwEnabled=$false; aswEnabled=$false} |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $KitDirectory 'active-profile.json') -Encoding UTF8
+Write-Output "Applied $Mode : $change"
+Write-Output 'DLSS K/Balanced, same changed DLL, AFW/ASW off. Launch normally and compare the same bush while strafing.'
+Write-Output 'This is a diagnostic, not an accepted fix. Close the game and run Bush-Test-Baseline.cmd to return to the changed baseline.'
