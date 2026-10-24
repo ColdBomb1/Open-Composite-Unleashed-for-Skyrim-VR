@@ -9,6 +9,7 @@ static JSON HistoryFilterCases(ID3D11Device* d,ID3D11DeviceContext* c,const JSON
     auto hg=Load(manifest.at("historyPrimaryWorld").at(1)),baseline=Load(control);
     fw::Programs programs{{scatter.data(),scatter.size()},{gather.data(),gather.size()},{resolve.data(),resolve.size()},
         {hs.data(),hs.size()},{hg.data(),hg.size()},{resolve.data(),resolve.size()}};
+    programs.cacheUsability=manifest.value("cacheUsability",false);
     fw::World candidate,reference;Check(candidate.Prepare(d,programs,W,H),"history filter prepare");
     programs.historyGather={baseline.data(),baseline.size()};Check(reference.Prepare(d,programs,W,H),"history filter reference prepare");
     std::vector<uint32_t> colors(N),current(N,0xff403020u),dry(N);

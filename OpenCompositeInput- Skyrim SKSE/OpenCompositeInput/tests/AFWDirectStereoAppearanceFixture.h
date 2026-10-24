@@ -118,6 +118,7 @@ static JSON HistoryPrimaryWorldCases(ID3D11Device* d,ID3D11DeviceContext* c,cons
     auto hs=Load(manifest.at("historyPrimaryWorld").at(0)),hg=Load(manifest.at("historyPrimaryWorld").at(1));
     fw::Programs programs{{scatter.data(),scatter.size()},{gather.data(),gather.size()},{resolve.data(),resolve.size()},
         {hs.data(),hs.size()},{hg.data(),hg.size()},{resolve.data(),resolve.size()}};
+    programs.cacheUsability=manifest.value("cacheUsability",false);
     fw::World world;Check(world.Prepare(d,programs,W,H),"primary world prepare");
     std::vector<uint32_t> red(N,0xff000080u),blue(N,0xff800000u),dry(N),wet(N,0x00ff0000u);
     std::vector<float> depths(N,.8f),mv(N*2),zeros(N*2);std::vector<uint8_t> mask(N);

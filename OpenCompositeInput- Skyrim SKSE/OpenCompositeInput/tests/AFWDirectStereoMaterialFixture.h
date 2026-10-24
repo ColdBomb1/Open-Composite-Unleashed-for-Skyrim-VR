@@ -1,6 +1,6 @@
 #pragma once
 #include <DirectXPackedVector.h>
-static JSON MaterialMotionCases(ID3D11Device* d,ID3D11DeviceContext* c,const JSON& program,const JSON& manifest,bool planarGeometry=false){
+static JSON MaterialMotionCases(ID3D11Device* d,ID3D11DeviceContext* c,const JSON& program,const JSON& manifest,bool planarGeometry=false,const JSON* reference=nullptr){
     constexpr UINT W=257,H=193,N=W*H,FW=(W+15)/16,FH=(H+15)/16;
     std::vector<uint32_t> old(N),now(N),wet(N,0x00ff0000u),dry(N);
     std::vector<uint8_t> mask(N);std::vector<float> depth(N,.8f),wrong(N,.4f);
@@ -14,12 +14,24 @@ static JSON MaterialMotionCases(ID3D11Device* d,ID3D11DeviceContext* c,const JSO
     auto oldWater=Make(d,W,H,DXGI_FORMAT_R8G8B8A8_UNORM,wet.data()),nowWater=Make(d,W,H,DXGI_FORMAT_R8G8B8A8_UNORM,wet.data());
     afw_finished_material::Inputs inputs{oldZ.view.Get(),prior.view.Get(),oldMask.view.Get(),oldWater.view.Get(),
         nowZ.view.Get(),current.view.Get(),nowMask.view.Get(),nowWater.view.Get()};
-    auto code=Load(program);afw_finished_material::Motion pass;Check(pass.Prepare(d,{code.data(),code.size()},W,H),"material prepare");
+    auto code=Load(program);afw_finished_material::Motion pass,referencePass;
+    Check(pass.Prepare(d,{code.data(),code.size()},W,H,manifest.value("cooperativeMaterial",false)),"material prepare");
+    if(reference){auto old=Load(*reference);Check(referencePass.Prepare(d,{old.data(),old.size()},W,H),"reference material prepare");}
+    double maxReferenceFlow=0,maxReferenceConfidence=0;UINT fieldComparisons=0,changedFieldValues=0,changedAcceptance=0;
     std::array<float,16> identity{};for(UINT i=0;i<4;++i)identity[i*4+i]=1;
     auto transform=identity;
     auto run=[&](){c->PSSetShaderResources(5,1,current.view.GetAddressOf());Check(pass.Execute(transform,inputs),"material execute");
         Ptr<ID3D11ShaderResourceView> restored;c->PSGetShaderResources(5,1,&restored);Check(restored==current.view,"material restores outer state");
         auto bytes=Pixels(d,c,pass.Texture());Check(bytes.size()==FW*FH*8,"material half readback size");std::vector<float> field(FW*FH*4);
+        if(reference){
+            Check(referencePass.Execute(transform,inputs),"reference material execute");auto original=Pixels(d,c,referencePass.Texture());
+            for(size_t i=0;i<bytes.size()/2;++i){uint16_t a,b;memcpy(&a,bytes.data()+i*2,2);memcpy(&b,original.data()+i*2,2);
+                const double va=DirectX::PackedVector::XMConvertHalfToFloat(a),vb=DirectX::PackedVector::XMConvertHalfToFloat(b),delta=std::abs(va-vb);
+                changedFieldValues+=a!=b;
+                if(i%4<2)maxReferenceFlow=std::max(maxReferenceFlow,delta);
+                if(i%4==2){maxReferenceConfidence=std::max(maxReferenceConfidence,delta);changedAcceptance+=(va>0)!=(vb>0);}
+            }++fieldComparisons;
+        }
         for(size_t i=0;i<field.size();++i){uint16_t half;memcpy(&half,bytes.data()+i*2,2);field[i]=DirectX::PackedVector::XMConvertHalfToFloat(half);}return field;};
     auto noMotion=[&](){auto field=run();for(UINT i=0;i<FW*FH;++i)Check(field[i*4+2]==0,"unsupported material motion never admitted");};
     noMotion();JSON phases=JSON::array();
@@ -101,6 +113,7 @@ static JSON MaterialMotionCases(ID3D11Device* d,ID3D11DeviceContext* c,const JSO
     auto resolve=Load(manifest.at("historyPrimaryResolve")),hs=Load(manifest.at("historyPrimaryWorld").at(0)),hg=Load(manifest.at("historyPrimaryWorld").at(1));
     fw::Programs programs{{scatter.data(),scatter.size()},{gather.data(),gather.size()},{resolve.data(),resolve.size()},
         {hs.data(),hs.size()},{hg.data(),hg.size()},{resolve.data(),resolve.size()}};
+    programs.cacheUsability=manifest.value("cacheUsability",false);
     fw::World world;Check(world.Prepare(d,programs,W,H),"material world prepare");
     std::vector<float> zeros(N*2);auto motion=Make(d,W,H,DXGI_FORMAT_R32G32_FLOAT,zeros.data(),8);
     fw::Parameters parameters;parameters.width=parameters.sourceWidth=W;parameters.height=parameters.sourceHeight=H;parameters.border=6;parameters.transform=identity;
@@ -169,8 +182,11 @@ static JSON MaterialMotionCases(ID3D11Device* d,ID3D11DeviceContext* c,const JSO
         Check(completeError<partialError*.16,"plane color footprint removes at least 60 percent distant sampling RMSE");
         Check(completeStepError<partialStepError*.25,"plane color footprint reduces camera-phase temporal error");
     }
+    if(reference)Check(fieldComparisons==54&&changedFieldValues==0,"parallel material search matches every reference field value");
     c->ClearState();return {{"passed",true},{"phases",phases},{"geometryPlayerWaterGuards",4},{"constantIlluminationRejected",true},{"flatSignalRejected",true},
         {"sourceUnmodified",true},{"nativeTargetInputs",0},
+        {"referenceComparison",{{"fields",fieldComparisons},{"changedValues",changedFieldValues},{"changedAcceptance",changedAcceptance},
+            {"maximumFlowDifferencePixels",maxReferenceFlow},{"maximumConfidenceDifference",maxReferenceConfidence}}},
         {"syntheticTemporal",{{"frames",33},{"maximumFlowErrorPixels",maxFlowError},{"maximumStepErrorPixels",maxStepError}}},
         {"distantPlanes",distantPlanes},{"distantWrongSurfaceRejected",true},
         {"distantFootprint",{{"pixels",footprintPixels},{"baselineRMSE",std::sqrt(partialError/footprintPixels)},

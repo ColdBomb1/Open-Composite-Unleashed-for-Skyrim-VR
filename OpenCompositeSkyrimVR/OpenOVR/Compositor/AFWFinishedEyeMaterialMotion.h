@@ -13,7 +13,7 @@ struct Inputs {ID3D11ShaderResourceView *oldDepth,*oldColor,*oldPlayer,*oldWater
 class Motion {
     Ptr<ID3D11Device> device_;Ptr<ID3D11DeviceContext1> context_;Ptr<ID3DDeviceContextState> state_;
     Ptr<ID3D11ComputeShader> shader_;Ptr<ID3D11Buffer> constants_;Ptr<ID3D11SamplerState> sampler_;
-    Plane field_;UINT width_=0,height_=0;bool valid_=false;
+    Plane field_;UINT width_=0,height_=0;bool valid_=false,cooperative_=false;
     bool View(ID3D11ShaderResourceView* v,DXGI_FORMAT a,DXGI_FORMAT b=DXGI_FORMAT_UNKNOWN)const{
         if(!v)return false;Ptr<ID3D11Device> d;v->GetDevice(&d);if(d!=device_)return false;
         D3D11_SHADER_RESOURCE_VIEW_DESC sd{};v->GetDesc(&sd);Ptr<ID3D11Resource> r;v->GetResource(&r);Ptr<ID3D11Texture2D> t;
@@ -22,9 +22,9 @@ class Motion {
             td.Width==width_&&td.Height==height_&&td.ArraySize==1&&td.MipLevels==1&&td.SampleDesc.Count==1;
     }
 public:
-    bool Prepare(ID3D11Device* d,const Bytecode& code,UINT w,UINT h){
+    bool Prepare(ID3D11Device* d,const Bytecode& code,UINT w,UINT h,bool cooperative=false){
         *this=Motion{};if(!d||!code.data||!code.size||w<2||h<2||w>16384||h>16384)return false;
-        device_=d;width_=w;height_=h;Ptr<ID3D11DeviceContext> c;d->GetImmediateContext(&c);Ptr<ID3D11Device1> d1;
+        device_=d;width_=w;height_=h;cooperative_=cooperative;Ptr<ID3D11DeviceContext> c;d->GetImmediateContext(&c);Ptr<ID3D11Device1> d1;
         if(FAILED(c.As(&context_))||FAILED(device_.As(&d1)))return false;auto level=d->GetFeatureLevel();
         if(FAILED(d1->CreateDeviceContextState(0,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device),nullptr,&state_))||
             FAILED(d->CreateComputeShader(code.data,code.size,nullptr,&shader_)))return false;
@@ -46,7 +46,8 @@ public:
         context_->UpdateSubresource(constants_.Get(),0,nullptr,&p,0,0);context_->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
         ID3D11ShaderResourceView* views[]{in.oldDepth,in.oldColor,in.oldPlayer,in.oldWater,in.nowDepth,in.nowColor,in.nowPlayer,in.nowWater};
         context_->CSSetShaderResources(0,8,views);context_->CSSetSamplers(0,1,sampler_.GetAddressOf());context_->CSSetUnorderedAccessViews(0,1,field_.uav.GetAddressOf(),nullptr);
-        context_->CSSetShader(shader_.Get(),nullptr,0);context_->Dispatch((p.fieldWidth+7)/8,(p.fieldHeight+7)/8,1);
+        context_->CSSetShader(shader_.Get(),nullptr,0);
+        context_->Dispatch(cooperative_?p.fieldWidth:(p.fieldWidth+7)/8,cooperative_?p.fieldHeight:(p.fieldHeight+7)/8,1);
         context_->ClearState();context_->SwapDeviceContextState(prior.Get(),nullptr);valid_=true;return true;
     }
     ID3D11ShaderResourceView* View()const{return valid_?field_.srv.Get():nullptr;}

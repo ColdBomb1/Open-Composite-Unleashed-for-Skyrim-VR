@@ -19,7 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 INPUT = ROOT/'OpenCompositeInput- Skyrim SKSE/OpenCompositeInput'
 ARTIFACTS = ROOT/'OpenCompositeSkyrimVR/tests/artifacts'
-VERSION = 328
+VERSION = 333
 BASE = ARTIFACTS/f'v{VERSION}-direct-render-benchmark'
 PACK = ARTIFACTS/'direct-stereo-selectors-4/direct-programs.json'
 GAME = Path('C:/SteamLibrary2/steamapps/common/SkyrimVR')
@@ -99,6 +99,30 @@ def sources():
     if VERSION >= 328:
         files += [Path(__file__).with_name('prepare_afw_planar_history.py'),Path(__file__).with_name('replay_afw_planar_history.py')]
         files += sorted((BASE/'plane-history').glob('*.dxbc')) + sorted((BASE/'plane-current').glob('*.dxbc'))
+    if VERSION >= 329:
+        files += [Path(__file__).with_name('prepare_afw_fused_resolve.py'),Path(__file__).with_name('replay_afw_fused_resolve.py')]
+        files += [ROOT/'OpenCompositeSkyrimVR/tests/fixtures/finished-eye/water-detail.hlsl']
+        for name in ('cached-history0','cached-history1','cached-current0','cached-current1','invariant-material','fused-resolve'):
+            files += sorted((BASE/name).glob('*.dxbc'))
+    if VERSION >= 330:
+        files += [Path(__file__).with_name('prepare_afw_background_reduction.py'),
+                  Path(__file__).with_name('replay_afw_background_reduction.py'), BASE/'background-tests.json']
+        files += sorted((BASE/'background').glob('*.dxbc')) + sorted((BASE/'edgeBackground').glob('*.dxbc'))
+    if VERSION >= 331:
+        files += [Path(__file__).with_name('prepare_afw_cooperative_material.py'),
+                  Path(__file__).with_name('replay_afw_cooperative_material.py'),
+                  INPUT/'tests/AFWWorldStageCost.h',
+                  ROOT/'OpenCompositeSkyrimVR/tests/fixtures/finished-eye/material-motion-cooperative.hlsl']
+        files += sorted((BASE/'cooperative-material').glob('*.dxbc'))
+    if VERSION >= 332:
+        files += [Path(__file__).with_name('prepare_afw_reconstruction_batch.py'),
+                  Path(__file__).with_name('replay_afw_reconstruction_batch.py')]
+        files += sorted((BASE/'loop-history').glob('*.dxbc'))
+        files += sorted((BASE/'loop-current').glob('*.dxbc'))
+    if VERSION >= 333:
+        files += [Path(__file__).with_name('prepare_afw_final_composition.py'),
+                  Path(__file__).with_name('replay_afw_final_composition.py'),INPUT/'tests/AFWFinalCompositionCost.h']
+        files += sorted((BASE/'final-composition').glob('*.dxbc'))
     if VERSION >= 308:
         manifest = BASE/'warp-programs.json'
         files += [manifest, *sorted((BASE/'programs').glob('*.dxbc'))]
@@ -131,6 +155,8 @@ def tests():
         targets += ['OCUAFWFinishedEyeWorldTests']
     if VERSION >= 314:
         targets += ['OCUAFWFinishedWaterTests']
+    if VERSION >= 330:
+        targets += ['OCUAFWFinishedCost']
     run(['cmake', '--build', INPUT/'build/vs', '--config', 'Release', '--target', *targets, '--parallel', '4'], 'build')
     reports = []
     for test in (('Draw', 'Runtime', 'Warp') if VERSION >= 308 else ('Draw', 'Runtime')):
@@ -192,6 +218,11 @@ def tests():
                 if VERSION >= 324:
                     assert r['nativeWaterHistoryTest']['passed'] and r['nativeWaterHistoryTest']['maxError'] < .0002
                     assert r['nativeWaterHistory']['applied'] > 1000 and r['nativeWaterHistory']['rejected'] == 0
+                if VERSION >= 331:
+                    assert r['materialLayoutCases'] == 2 and r['cooperativeMaterial']
+                if VERSION >= 333:
+                    assert r['finalLayoutCases'] == 2 and r['finalPackedComposition']
+                    assert r['finalIntermediateBytesAvoided'] > 0
             reports.append(dict(path=str(report), sha256=sha(report), binary=str(exe), binarySHA256=sha(exe)))
     if VERSION in (323, 324, 326, 327):
         exe = INPUT/'build/vs/Release/OCUAFWDirectStereoWarpTests.exe'
@@ -252,6 +283,8 @@ def tests():
                 assert f['syntheticTemporal']['frames']>=33 and f['syntheticTemporal']['maximumStepErrorPixels']<.15
                 assert f['worldConsumer']['candidateRMSE']<.2*f['worldConsumer']['baselineRMSE']
                 assert f['worldConsumer']['depthExact'] and f['worldConsumer']['coverageExact']
+                if VERSION >= 331:
+                    assert f['referenceComparison']['fields'] == 54 and f['referenceComparison']['changedValues'] == 0
             if VERSION >= 321:
                 assert len(f['distantPlanes'])==3 and f['distantWrongSurfaceRejected']
                 assert all(p['accepted']>.8*p['total'] and p['flowRMSE']<.15 for p in f['distantPlanes'])
@@ -274,6 +307,22 @@ def tests():
                 assert plane['passed'] and plane['cases']==32 and plane['pixels']>=60000
                 assert plane['maxDepthError']<1e-6 and plane['movingAndDisplacedSurfacesRejected']
             reports.append(dict(path=str(report), sha256=sha(report), binary=str(exe), binarySHA256=sha(exe)))
+    if VERSION >= 330:
+        exe = INPUT/'build/vs/Release/OCUAFWFinishedCost.exe'
+        for device in ('hardware', 'warp'):
+            report = output/f'background-{device}.json'
+            run([exe, device, BASE/'background-tests.json', report], f'background-{device}')
+            r = read(report)
+            assert r['passed'] and r['cases'] == 30 and r['colorExact'] and r['depthExact'] and not r['debugWarnings']
+            reports.append(dict(path=str(report), sha256=sha(report), binary=str(exe), binarySHA256=sha(exe)))
+    if VERSION >= 333:
+        run(['python', Path(__file__).with_name('replay_afw_final_composition.py'), '--synthetic'], 'final-composition')
+        for path in sorted((BASE/'final-synthetic').glob('*/result.json')):
+            r=read(path)
+            assert r['passed'] and not r['debugWarnings']
+            assert all(x['alphaExact'] and x['partnerUntouched'] and x['maxDifference']<=1 for x in r['results'])
+            reports.append(dict(path=str(path),sha256=sha(path),binary=str(INPUT/'build/vs/Release/OCUAFWFinishedCost.exe'),
+                                binarySHA256=sha(INPUT/'build/vs/Release/OCUAFWFinishedCost.exe')))
     assert before == sources(), 'Source changed during validation'
     receipt = dict(passed=True, seconds=time.monotonic()-start, commands=commands, reports=reports,
                    sources=before, inputSHA256=sha(DLL), fullHistoricalSuiteRun=False,
@@ -362,7 +411,7 @@ def deploy():
     elif VERSION in (316, 325):
         print(f'V{VERSION} paired diagnostic armed: settle with distant water off-center, open/close menu once, hold the view for 150 seconds. Four bounded captures, no performance comparison.')
     else:
-        print(f'V{VERSION} armed: load scene, let it settle, open/close menu once, then hold the same view for {seconds} seconds. No captures.')
+        print(f'V{VERSION} armed: load scene, let it settle, open/close menu once, hold the same view through native/black/AFW/black/native, then stay in final native for 25 more seconds before exiting. No captures.')
 
 
 def restore():

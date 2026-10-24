@@ -13,7 +13,7 @@ class FinishedFrameWarp {
     afw_finished_world::World world_;
     afw_finished_water::Detail water_;
     afw_finished_material::Motion material_;
-    Bytes materialCode_;
+    Bytes materialCode_,waterResolveCode_;bool cacheUsability_=false,cooperativeMaterial_=false;
     afw_finished_world::Plane waterColor_;
     Bytes waterCode_;UINT waterModel_=0,appearanceMode_=0;bool waterApplied_=false,staticAppearance_=false;
     Ptr<ID3D11Texture2D> zeroMask_;
@@ -42,6 +42,13 @@ class FinishedFrameWarp {
             f.inputs.warped=color.srv.Get();f.inputs.warpedDepth=depth.srv.Get();
             return f.pass->Execute(*f.parameters,f.inputs,f.history,f.appearance)?f.pass->Color():nullptr;
         }
+        static bool Resolve(void* data,const afw_finished_world::Plane& color,const afw_finished_world::Plane& depth,
+            const afw_finished_world::Plane& old,const afw_finished_world::Plane& oldDepth,
+            const afw_finished_world::Plane& target,const afw_finished_world::Plane& targetDepth,const afw_finished_world::Plane& confidence){
+            auto& f=*static_cast<WaterFilter*>(data);f.inputs.warped=color.srv.Get();f.inputs.warpedDepth=depth.srv.Get();
+            afw_finished_water::Resolved output{old.srv.Get(),oldDepth.srv.Get(),target.uav.Get(),targetDepth.uav.Get(),confidence.uav.Get()};
+            return f.pass->Execute(*f.parameters,f.inputs,f.history,f.appearance,&output);
+        }
     };
     const afw_finished_world::Plane* FinalColor()const{return waterApplied_&&waterModel_<2?&waterColor_:world_.Color();}
 public:
@@ -51,7 +58,9 @@ public:
     void ClearHistory(){previous_={};previousWater_.Reset();previousLease_.reset();havePrevious_=valid_=false;}
     void EnableWater(Bytes code,UINT model=0){waterCode_=std::move(code);waterModel_=model;}
     void EnableStaticAppearance(UINT mode=1){staticAppearance_=true;appearanceMode_=mode;}
-    void EnableMaterialMotion(Bytes code){materialCode_=std::move(code);}
+    void EnableMaterialMotion(Bytes code,bool cooperative=false){materialCode_=std::move(code);cooperativeMaterial_=cooperative;}
+    void EnableWaterResolve(Bytes code){waterResolveCode_=std::move(code);}
+    void EnableUsabilityCache(){cacheUsability_=true;}
     bool WaterEnabled()const{return !waterCode_.empty();}
     ID3D11ShaderResourceView* PreviousPlane(UINT i)const{return havePrevious_&&i<4?previous_[i].Get():nullptr;}
     ID3D11ShaderResourceView* PreviousWater()const{return havePrevious_?previousWater_.Get():nullptr;}
@@ -66,9 +75,11 @@ public:
         if(!edgeResolve_.empty())p.edgeResolve={edgeResolve_.data(),edgeResolve_.size()};
         if(!historyCodes_[0].empty()||!historyCodes_[1].empty()){
             p.historyScatter={historyCodes_[0].data(),historyCodes_[0].size()};p.historyGather={historyCodes_[1].data(),historyCodes_[1].size()};}
+        p.cacheUsability=cacheUsability_;
         if(!world_.Prepare(d.Get(),p,width,height))return false;
-        if(WaterEnabled()&&!water_.Prepare(d.Get(),waterCode_.data(),waterCode_.size(),width,height))return false;
-        if(!materialCode_.empty()&&!material_.Prepare(d.Get(),{materialCode_.data(),materialCode_.size()},width,height))return false;
+        if(WaterEnabled()&&!water_.Prepare(d.Get(),waterCode_.data(),waterCode_.size(),width,height,waterResolveCode_.empty()))return false;
+        if(!waterResolveCode_.empty()&&!water_.PrepareResolve(waterResolveCode_.data(),waterResolveCode_.size()))return false;
+        if(!materialCode_.empty()&&!material_.Prepare(d.Get(),{materialCode_.data(),materialCode_.size()},width,height,cooperativeMaterial_))return false;
         D3D11_TEXTURE2D_DESC desc{};desc.Width=width;desc.Height=height;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
         desc.Format=DXGI_FORMAT_R8_UINT;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.Usage=D3D11_USAGE_IMMUTABLE;
         std::vector<uint8_t> zeros(size_t(width)*height);D3D11_SUBRESOURCE_DATA data{zeros.data(),width};
@@ -163,7 +174,7 @@ public:
             primary.historyWater=previousWater_.Get();primary.materialMotion=material_.View();materialApplied=true;
         }
         if(!world_.Execute(plan.current,{depth,color,playerMask?playerMask:zeroMaskView_.Get()},plan.hasHistory?&plan.history:nullptr,plan.hasHistory?&previous:nullptr,
-            beforeResolve?WaterFilter::Apply:nullptr,beforeResolve?&filter:nullptr,primary.motion?&primary:nullptr))
+            beforeResolve?WaterFilter::Apply:nullptr,beforeResolve?&filter:nullptr,primary.motion?&primary:nullptr,beforeResolve&&!waterResolveCode_.empty()?WaterFilter::Resolve:nullptr))
             throw std::runtime_error(std::string("finished_warp_execute:")+world_.Failure());
         if(applyWater&&!beforeResolve){
             filter.inputs.warped=world_.Color()->srv.Get();filter.inputs.warpedDepth=world_.Depth()->srv.Get();
@@ -190,8 +201,8 @@ public:
             {"ready",true},{"width",width_},{"height",height_},{"worldRevision",record.at("worldRevision")},
             {"sourceLayout","private_single_eye"},{"sourceDepthFormat",unsigned(DXGI_FORMAT_R24_UNORM_X8_TYPELESS)},
             {"nativeTargetInputs",0},{"compositedColorInputs",0},{"uiInputs",0},{"historyUsed",plan.hasHistory},{"historyReason",plan.historyReason},{"historyFrame",historyFrame},
-            {"playerMode",playerMask?"retained_player_separated":"current_source_unsegmented"},{"postProcessingAfterWarp",false},{"displayed",false},
-            {"materialMotion",{{"enabled",!materialCode_.empty()},{"applied",materialApplied},{"nativeTargetInputs",0},
+            {"playerMode",playerMask?"retained_player_separated":"current_source_unsegmented"},{"cachedSourceUsability",cacheUsability_},{"fusedWaterResolve",beforeResolve&&!waterResolveCode_.empty()},{"postProcessingAfterWarp",false},{"displayed",false},
+            {"materialMotion",{{"enabled",!materialCode_.empty()},{"applied",materialApplied},{"nativeTargetInputs",0},{"cooperative",cooperativeMaterial_},
                 {"gridStride",16},{"fieldBytes",materialCode_.empty()?0ull:uint64_t((width_+15)/16)*((height_+15)/16)*8},
                 {"depthChanged",false},{"coverageChanged",false},{"pixelAcceptanceMeasured",false}}},
             {"waterDetail",{{"enabled",WaterEnabled()},{"applied",waterApplied_},{"source",waterSource?waterSource->Report():JSON()},

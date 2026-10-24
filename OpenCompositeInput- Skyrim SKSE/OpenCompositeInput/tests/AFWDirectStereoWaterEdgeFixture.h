@@ -95,6 +95,7 @@ static JSON WaterOwnershipCases(ID3D11Device* d,ID3D11DeviceContext* c,const JSO
     namespace fw=afw_finished_world;constexpr UINT W=512,H=256,N=W*H;
     auto a=Load(manifest.at("world").at(0)),b=Load(manifest.at("world").at(1)),r=Load(manifest.at("edgeResolve"));
     fw::Programs programs{{a.data(),a.size()},{b.data(),b.size()},{r.data(),r.size()}};
+    programs.cacheUsability=manifest.value("cacheUsability",false);
     fw::World world;Check(world.Prepare(d,programs,W,H),"filter world prepare");
     std::vector<uint32_t> rgb(N,0xff204030u),prior(N,0xff906010u),zeros(N,0);std::vector<float> z(N,.8f);std::vector<float> movement(N*2,0);
     auto source=Make(d,W,H,DXGI_FORMAT_R8G8B8A8_UNORM,rgb.data()),history=Make(d,W,H,DXGI_FORMAT_R8G8B8A8_UNORM,prior.data());
@@ -149,6 +150,13 @@ struct ReplayWaterFilter {
         auto& f=*static_cast<ReplayWaterFilter*>(data);f.inputs.warped=color.srv.Get();f.inputs.warpedDepth=depth.srv.Get();
         return f.pass->Execute(f.parameters,f.inputs,f.history,f.appearance)?f.pass->Color():nullptr;
     }
+    static bool Resolve(void* data,const afw_finished_world::Plane& color,const afw_finished_world::Plane& depth,
+        const afw_finished_world::Plane& old,const afw_finished_world::Plane& oldDepth,
+        const afw_finished_world::Plane& target,const afw_finished_world::Plane& targetDepth,const afw_finished_world::Plane& confidence){
+        auto& f=*static_cast<ReplayWaterFilter*>(data);f.inputs.warped=color.srv.Get();f.inputs.warpedDepth=depth.srv.Get();
+        afw_finished_water::Resolved output{old.srv.Get(),oldDepth.srv.Get(),target.uav.Get(),targetDepth.uav.Get(),confidence.uav.Get()};
+        return f.pass->Execute(f.parameters,f.inputs,f.history,f.appearance,&output);
+    }
 };
 // One real consecutive capture pair, native target used only by external scoring.
 static JSON ReplayWaterTemporal(ID3D11Device* d,ID3D11DeviceContext* c,const std::vector<uint8_t>& code,
@@ -196,20 +204,27 @@ static JSON ReplayWaterTemporal(ID3D11Device* d,ID3D11DeviceContext* c,const std
         programs.historyGather={historyCodes[1].data(),historyCodes[1].size()};
         programs.edgeResolve={resolve.data(),resolve.size()};
     }
+    programs.cacheUsability=manifest.value("cacheUsability",false);
     fw::World world;Check(world.Prepare(d,programs,W,H),"temporal recorded world");afw_finished_water::Detail pass;
     // Optional source-only A/B of history filtering, with identical geometry,
     // appearance mode and frozen input resources. Never consumes native target.
-    fw::World referenceWorld;std::vector<uint8_t> referenceGather,referenceCurrentGather;
+    fw::World referenceWorld;std::vector<uint8_t> referenceGather,referenceCurrentGather,referenceScatter,referenceCurrentScatter;
     const bool filterReplay=recorded.contains("referenceHistoryGather");
-    if(filterReplay){referenceGather=Load(recorded.at("referenceHistoryGather"));auto referencePrograms=programs;
+    if(filterReplay){referenceGather=Load(recorded.at("referenceHistoryGather"));auto referencePrograms=programs;referencePrograms.cacheUsability=recorded.value("referenceCacheUsability",false);
         referencePrograms.historyGather={referenceGather.data(),referenceGather.size()};
         if(recorded.contains("referenceCurrentGather")){
             referenceCurrentGather=Load(recorded.at("referenceCurrentGather"));
             referencePrograms.gather={referenceCurrentGather.data(),referenceCurrentGather.size()};
         }
+        if(recorded.contains("referenceHistoryScatter")){
+            referenceScatter=Load(recorded.at("referenceHistoryScatter"));referencePrograms.historyScatter={referenceScatter.data(),referenceScatter.size()};
+            referenceCurrentScatter=Load(recorded.at("referenceCurrentScatter"));referencePrograms.scatter={referenceCurrentScatter.data(),referenceCurrentScatter.size()};
+        }
         Check(referenceWorld.Prepare(d,referencePrograms,W,H),"filter reference world");}
     fw::World* activeWorld=&world;
     Check(pass.Prepare(d,code.data(),code.size(),W,H),"temporal recorded water");
+    const bool fused=manifest.contains("waterFusedResolve");
+    if(fused){auto shader=Load(manifest.at("waterFusedResolve"));Check(pass.PrepareResolve(shader.data(),shader.size()),"fused recorded water");}
     std::vector<uint8_t> zeros(N);auto player=Make(d,W,H,DXGI_FORMAT_R8_UINT,zeros.data(),1);
     fw::Parameters p;p.width=p.sourceWidth=W;p.height=p.sourceHeight=H;p.border=UINT(std::ceil(std::min(W,H)*.02f));
     p.nearZ=parameters.nearZ;p.farZ=parameters.farZ;p.transform=parameters.transform;
@@ -227,27 +242,32 @@ static JSON ReplayWaterTemporal(ID3D11Device* d,ID3D11DeviceContext* c,const std
     const bool materialReplay=recorded.contains("referenceMaterialMotion");
     if(manifest.contains("materialMotion")){
         auto code=Load(manifest.at("materialMotion"));
-        Check(material.Prepare(d,{code.data(),code.size()},W,H),"recorded material prepare");
+        Check(material.Prepare(d,{code.data(),code.size()},W,H,manifest.value("cooperativeMaterial",false)),"recorded material prepare");
         materialTransform=recorded.at("materialTransform").get<std::array<float,16>>();
         if(materialReplay){auto referenceCode=Load(recorded.at("referenceMaterialMotion"));
-            Check(filterReplay&&referenceMaterial.Prepare(d,{referenceCode.data(),referenceCode.size()},W,H),"recorded reference material prepare");}
+            Check(filterReplay&&referenceMaterial.Prepare(d,{referenceCode.data(),referenceCode.size()},W,H,recorded.value("referenceCooperativeMaterial",false)),"recorded reference material prepare");}
     }
-    auto run=[&](bool temporal){filter.parameters.model=appearanceReplay||temporal?3:2;filter.history=appearanceReplay||temporal?&history:nullptr;
+    auto run=[&](bool temporal,bool materialOnly=false,bool worldOnly=false){filter.parameters.model=appearanceReplay||temporal?3:2;filter.history=appearanceReplay||temporal?&history:nullptr;
         if(primaryReplay)appearance.parameters.enabled=temporal||filterReplay?2:1;
         filter.appearance=appearanceReplay&&(temporal||primaryReplay)?&appearance:nullptr;
         activeWorld=filterReplay&&!temporal?&referenceWorld:&world;
         primary.historyWater=primary.materialMotion=nullptr;
         if((temporal||materialReplay)&&manifest.contains("materialMotion")){
             auto& activeMaterial=temporal?material:referenceMaterial;
-            Check(activeMaterial.Execute(materialTransform,{previous.depth,previous.color,previous.mask,history.water,
+            if(!worldOnly)Check(activeMaterial.Execute(materialTransform,{previous.depth,previous.color,previous.mask,history.water,
                 real.depth,real.color,real.mask,inputs.mask}),"recorded material execute");
             primary.historyWater=history.water;primary.materialMotion=activeMaterial.View();
         }
-        Check(activeWorld->Execute(p,real,appearanceReplay?&hp:nullptr,appearanceReplay?&previous:nullptr,ReplayWaterFilter::Apply,&filter,primaryReplay?&primary:nullptr),"temporal recorded execute");};
+        if(materialOnly)return;
+        Check(activeWorld->Execute(p,real,appearanceReplay?&hp:nullptr,appearanceReplay?&previous:nullptr,ReplayWaterFilter::Apply,&filter,primaryReplay?&primary:nullptr,fused&&(temporal||recorded.value("referenceFusedResolve",false))?ReplayWaterFilter::Resolve:nullptr),"temporal recorded execute");};
+    auto confidenceBytes=[&](){Ptr<ID3D11Resource> r;Ptr<ID3D11Texture2D> t;activeWorld->Edge().confidence->GetResource(&r);HR(r.As(&t),"confidence texture");return Pixels(d,c,t.Get());};
     run(false);auto reference=Pixels(d,c,activeWorld->Color()->texture.Get()),depth=Pixels(d,c,activeWorld->Depth()->texture.Get());
+    const auto referenceConfidence=confidenceBytes();
     const bool geometryComparison=recorded.value("geometryComparison",false);
     Check(!geometryComparison||(filterReplay&&recorded.contains("referenceCurrentGather")),"geometry comparison requires explicit shader controls");
     run(true);auto candidate=Pixels(d,c,activeWorld->Color()->texture.Get());
+    const bool confidenceExact=referenceConfidence==confidenceBytes();
+    if(fused)Check(confidenceExact,"fused source confidence exact");
     const bool depthExact=depth==Pixels(d,c,activeWorld->Depth()->texture.Get());
     if(!geometryComparison)Check(depthExact,"temporal depth exact");
     // Optional offline stage evidence. The crop selects output bytes only; it
@@ -260,6 +280,7 @@ static JSON ReplayWaterTemporal(ID3D11Device* d,ID3D11DeviceContext* c,const std
             std::pair{"history-depth",world.HistoryDepth()->texture.Get()},
             std::pair{"current-depth",world.CurrentDepth()->texture.Get()},
             std::pair{"current-water",pass.Texture()},std::pair{"resolved",world.Color()->texture.Get()}}){
+            if(!item.second)continue; // Fused correction has no standalone intermediate.
             const auto bytes=Pixels(d,c,item.second);std::ofstream stream(folder/(std::string(item.first)+"-crop.bin"),std::ios::binary);
             for(UINT y=0;y<rect[3];++y)stream.write(reinterpret_cast<const char*>(bytes.data()+((rect[1]+y)*W+rect[0])*4),rect[2]*4);
             Check(bool(stream),"stage crop output");
@@ -282,14 +303,26 @@ static JSON ReplayWaterTemporal(ID3D11Device* d,ID3D11DeviceContext* c,const std
     }
     const UINT timingIterations=manifest.contains("materialMotion")?16:4,timingSamples=manifest.contains("materialMotion")?9:3;
     JSON timing=JSON::array();if(measureTiming)for(bool newer:{false,true,true,false})timing.push_back({{"candidate",newer},{"timing",GpuCost(d,c,[&]{run(newer);},timingIterations,timingSamples)}});
+    JSON stages;
+    if(measureTiming&&recorded.value("profileStages",false)){
+        stages["materialMotion"]=GpuCost(d,c,[&]{run(true,true);},16,9);
+        stages["worldWaterResolve"]=GpuCost(d,c,[&]{run(true,false,true);},16,9);
+        if(recorded.value("profileDispatches",false))stages["dispatches"]=AFWWorldStageCost(d,c,[&]{run(true,false,true);});
+    }
     run(true);Check(candidate==Pixels(d,c,world.Color()->texture.Get()),"temporal capture deterministic");
+    if(recorded.value("saveCompositionInputs",false)){
+        auto depth=Pixels(d,c,world.Depth()->texture.Get()),confidence=confidenceBytes();
+        for(const auto& item:{std::pair{"composition-depth.bin",&depth},std::pair{"composition-confidence.bin",&confidence}}){
+            std::ofstream stream(folder/item.first,std::ios::binary);stream.write(reinterpret_cast<const char*>(item.second->data()),item.second->size());Check(bool(stream),"composition inputs");
+        }
+    }
     if(manifest.contains("materialMotion")){
         auto data=Pixels(d,c,material.Texture());std::ofstream stream(folder/"material-field.bin",std::ios::binary);
         stream.write(reinterpret_cast<const char*>(data.data()),data.size());Check(bool(stream),"material field evidence");
     }
     return {{"passed",true},{"changedPixels",changed},{"depthExact",depthExact},{"ownershipExact",ownershipChanged==0},
-        {"geometryComparison",geometryComparison},{"ownershipChanged",ownershipChanged},{"coverageLost",coverageLost},{"coverageGained",coverageGained},
-        {"nativeTargetInputs",0},{"historyFilterAB",filterReplay},{"timing",timing},
+        {"confidenceExact",confidenceExact},{"geometryComparison",geometryComparison},{"ownershipChanged",ownershipChanged},{"coverageLost",coverageLost},{"coverageGained",coverageGained},
+        {"nativeTargetInputs",0},{"historyFilterAB",filterReplay},{"timing",timing},{"stageTiming",stages},
         {"scope",appearanceReplay?"recorded current and old native source, full world/history/water, before player/UI; no current native target inputs":
             "one consecutive native source pair; current world and water; no player or history hole-fill; captured pauses not live age validation"}};
 }
@@ -301,6 +334,7 @@ static JSON ReplayWaterCurrent(ID3D11Device* d,ID3D11DeviceContext* c,const std:
     auto scatter=Load(manifest.at("world").at(0)),gather=Load(manifest.at("world").at(1)),resolve=Load(manifest.at("edgeResolve"));
     auto oldCode=Load(manifest.at("waterDetail"));
     fw::Programs programs{{scatter.data(),scatter.size()},{gather.data(),gather.size()},{resolve.data(),resolve.size()}};
+    programs.cacheUsability=manifest.value("cacheUsability",false);
     fw::World world;Check(world.Prepare(d,programs,W,H),"captured current world prepare");
     afw_finished_water::Detail reference,candidate;
     Check(reference.Prepare(d,oldCode.data(),oldCode.size(),W,H)&&candidate.Prepare(d,code.data(),code.size(),W,H),"captured water variants");

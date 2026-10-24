@@ -1,0 +1,207 @@
+{
+  "world": [
+    {
+      "entry": "ScatterSeeds",
+      "path": "local-runtime/8e670a1c11f0e44914869e49674dd913c4d0427203530d35341cc76c14440ace.dxbc",
+      "sha256": "8e670a1c11f0e44914869e49674dd913c4d0427203530d35341cc76c14440ace"
+    },
+    {
+      "entry": "GatherSeeds",
+      "path": "local-runtime/6121004dda0549228fdfdb6119daa570276b106e8bf57afa653206d5a55d0789.dxbc",
+      "sha256": "6121004dda0549228fdfdb6119daa570276b106e8bf57afa653206d5a55d0789"
+    },
+    {
+      "entry": "Resolve",
+      "path": "local-runtime/08745ccd3bbd15f72b8a6ff90321935b336b2348214f0b6eed13efb39a5d9abb.dxbc",
+      "sha256": "08745ccd3bbd15f72b8a6ff90321935b336b2348214f0b6eed13efb39a5d9abb"
+    },
+    {
+      "entry": "BuildSourceCameraMotion",
+      "path": "local-runtime/c17442430fc3b4a8def5206f0c61d1d767872c08c051748a308104c1452ecac4.dxbc",
+      "sha256": "c17442430fc3b4a8def5206f0c61d1d767872c08c051748a308104c1452ecac4"
+    }
+  ],
+  "player": [
+    {
+      "entry": "vertex",
+      "path": "local-runtime/f0905bde2ed41ef8c3260ae642e5eb7ae1108e4887cb29f600f56d882c665cfe.dxbc",
+      "sha256": "f0905bde2ed41ef8c3260ae642e5eb7ae1108e4887cb29f600f56d882c665cfe"
+    },
+    {
+      "entry": "mask",
+      "path": "local-runtime/20fdc0fcddcd450725d73a6cbb82d782418fb71bea6e51ecc9d240877222a7cc.dxbc",
+      "sha256": "20fdc0fcddcd450725d73a6cbb82d782418fb71bea6e51ecc9d240877222a7cc"
+    },
+    {
+      "entry": "color",
+      "path": "local-runtime/c8b03aa5b756952d5ca427aa41b22042474d9ad6550bdaa763749acc749f9285.dxbc",
+      "sha256": "c8b03aa5b756952d5ca427aa41b22042474d9ad6550bdaa763749acc749f9285"
+    },
+    {
+      "entry": "compose",
+      "path": "local-runtime/b5daacf8dcd2c654a17f72caf61d75fa038cd4573cba24862755f23c1a3d2794.dxbc",
+      "sha256": "b5daacf8dcd2c654a17f72caf61d75fa038cd4573cba24862755f23c1a3d2794"
+    }
+  ],
+  "background": {
+    "entry": "Main",
+    "path": "local-runtime/b04e6f36c691a6ec4c41e1e8c14bc7385339eab5ce38280856e79991fbb5cc31.dxbc",
+    "sha256": "b04e6f36c691a6ec4c41e1e8c14bc7385339eab5ce38280856e79991fbb5cc31"
+  },
+  "uiCompose": {
+    "entry": "Main",
+    "path": "local-runtime/88b4d6ad6b200ec20b34d5418ba75ea21ba7cb0fe764bc3bc013b6e61c752d53.dxbc",
+    "sha256": "88b4d6ad6b200ec20b34d5418ba75ea21ba7cb0fe764bc3bc013b6e61c752d53"
+  },
+  "waterDetail": {
+    "path": "local-runtime/6a1cd970974e70998a02a1b357e191d61423fe829eced60c872fb6cd5ff255aa.dxbc",
+    "sha256": "6a1cd970974e70998a02a1b357e191d61423fe829eced60c872fb6cd5ff255aa",
+    "entry": "main"
+  },
+  "waterMaterials": [
+    {
+      "path": "local-runtime/040d2824e9509026f0b897614ebdb39da8d4aa32886409c619da7a24c9a54681.dxbc",
+      "sha256": "040d2824e9509026f0b897614ebdb39da8d4aa32886409c619da7a24c9a54681"
+    },
+    {
+      "path": "local-runtime/c742f2f303a5cf8aa7c5a1f56dd565958a1d5533018f5165b5e51dd4083a4d73.dxbc",
+      "sha256": "c742f2f303a5cf8aa7c5a1f56dd565958a1d5533018f5165b5e51dd4083a4d73"
+    }
+  ],
+  "referenceWorld": [
+    {
+      "entry": "ScatterSeeds",
+      "path": "local-runtime/8e670a1c11f0e44914869e49674dd913c4d0427203530d35341cc76c14440ace.dxbc",
+      "sha256": "8e670a1c11f0e44914869e49674dd913c4d0427203530d35341cc76c14440ace"
+    },
+    {
+      "entry": "GatherSeeds",
+      "path": "local-runtime/6121004dda0549228fdfdb6119daa570276b106e8bf57afa653206d5a55d0789.dxbc",
+      "sha256": "6121004dda0549228fdfdb6119daa570276b106e8bf57afa653206d5a55d0789"
+    },
+    {
+      "entry": "Resolve",
+      "path": "local-runtime/08745ccd3bbd15f72b8a6ff90321935b336b2348214f0b6eed13efb39a5d9abb.dxbc",
+      "sha256": "08745ccd3bbd15f72b8a6ff90321935b336b2348214f0b6eed13efb39a5d9abb"
+    },
+    {
+      "entry": "BuildSourceCameraMotion",
+      "path": "local-runtime/c17442430fc3b4a8def5206f0c61d1d767872c08c051748a308104c1452ecac4.dxbc",
+      "sha256": "c17442430fc3b4a8def5206f0c61d1d767872c08c051748a308104c1452ecac4"
+    }
+  ],
+  "historyWorld": [
+    {
+      "entry": "ScatterSeeds",
+      "path": "local-runtime/3d52f6e786dbea8b6a9bd9be80a0a133bb19af7426cb84e8fb5d64b69a63f481.dxbc",
+      "sha256": "3d52f6e786dbea8b6a9bd9be80a0a133bb19af7426cb84e8fb5d64b69a63f481"
+    },
+    {
+      "entry": "GatherSeeds",
+      "path": "local-runtime/aae5f5edca6e53fc2e5ba547b075e900f68bf46c91253c706d4620b59b530eb0.dxbc",
+      "sha256": "aae5f5edca6e53fc2e5ba547b075e900f68bf46c91253c706d4620b59b530eb0"
+    }
+  ],
+  "referenceHistoryWorld": [
+    {
+      "entry": "ScatterSeeds",
+      "path": "local-runtime/3d52f6e786dbea8b6a9bd9be80a0a133bb19af7426cb84e8fb5d64b69a63f481.dxbc",
+      "sha256": "3d52f6e786dbea8b6a9bd9be80a0a133bb19af7426cb84e8fb5d64b69a63f481"
+    },
+    {
+      "entry": "GatherSeeds",
+      "path": "local-runtime/aae5f5edca6e53fc2e5ba547b075e900f68bf46c91253c706d4620b59b530eb0.dxbc",
+      "sha256": "aae5f5edca6e53fc2e5ba547b075e900f68bf46c91253c706d4620b59b530eb0"
+    }
+  ],
+  "uiComposePacked": {
+    "entry": "MainPacked",
+    "path": "local-runtime/5490bb8849372d59d02c1d9ad1952e5ee1114553b73d609c057aa0aa3eab8558.dxbc",
+    "sha256": "5490bb8849372d59d02c1d9ad1952e5ee1114553b73d609c057aa0aa3eab8558"
+  },
+  "edgeResolve": {
+    "entry": "Resolve",
+    "path": "local-runtime/febeb4231006f7cde47e40710e6e9275b75776cdcac0568e73bdb45ed807d88a.dxbc",
+    "sha256": "febeb4231006f7cde47e40710e6e9275b75776cdcac0568e73bdb45ed807d88a"
+  },
+  "edgeCompose": {
+    "entry": "Main",
+    "path": "local-runtime/4e31a66d6538a2d2d9323a8398aef35f6ba0106ee0f8b4509da07c7790c6d895.dxbc",
+    "sha256": "4e31a66d6538a2d2d9323a8398aef35f6ba0106ee0f8b4509da07c7790c6d895"
+  },
+  "edgeBackground": {
+    "entry": "Main",
+    "path": "local-runtime/87d38aae40af7f8ad7450e2d94e60756054f9bc43516ed86515dc1467448d85d.dxbc",
+    "sha256": "87d38aae40af7f8ad7450e2d94e60756054f9bc43516ed86515dc1467448d85d"
+  },
+  "waterCurrentLayer": {
+    "entry": "main",
+    "path": "local-runtime/2645bd1bbffb62c3c2cce3dd4c48f79d0039a6b609717f0f1103652c3673e1c3.dxbc",
+    "sha256": "2645bd1bbffb62c3c2cce3dd4c48f79d0039a6b609717f0f1103652c3673e1c3"
+  },
+  "waterTemporal": {
+    "entry": "main",
+    "path": "local-runtime/7a2e22590ff33326d9caf71a412e896d76f2b38f47d7dce7b6e0912824dc648d.dxbc",
+    "sha256": "7a2e22590ff33326d9caf71a412e896d76f2b38f47d7dce7b6e0912824dc648d"
+  },
+  "waterAppearance": {
+    "entry": "main",
+    "path": "local-runtime/793cc25c803b2b24c90fa9438eb72a209abefd2205fdf3239fbd8a5d8e455537.dxbc",
+    "sha256": "793cc25c803b2b24c90fa9438eb72a209abefd2205fdf3239fbd8a5d8e455537"
+  },
+  "waterHistoryPrimary": {
+    "entry": "main",
+    "path": "local-runtime/1ce5dfc3123385d0630f806a8a4cd41babcfa7354d93daa70ec947dd1f888036.dxbc",
+    "sha256": "1ce5dfc3123385d0630f806a8a4cd41babcfa7354d93daa70ec947dd1f888036"
+  },
+  "historySecondaryWorld": [
+    {
+      "entry": "ScatterSeeds",
+      "path": "local-runtime/03138df38b48143d7462aef1243b5920b71e939b4c86e6875925d0ce6b55c0c9.dxbc",
+      "sha256": "03138df38b48143d7462aef1243b5920b71e939b4c86e6875925d0ce6b55c0c9"
+    },
+    {
+      "entry": "GatherSeeds",
+      "path": "local-runtime/abf10141070f2d17b580ef5194a0f9410743140c3985c0bb65c98286396b7b20.dxbc",
+      "sha256": "abf10141070f2d17b580ef5194a0f9410743140c3985c0bb65c98286396b7b20"
+    }
+  ],
+  "historyPrimaryWorld": [
+    {
+      "entry": "ScatterSeeds",
+      "path": "local-runtime/69518e35bf43291348019f9055b510b3cb35f9e90a40c76ced13e31befd755e0.dxbc",
+      "sha256": "69518e35bf43291348019f9055b510b3cb35f9e90a40c76ced13e31befd755e0"
+    },
+    {
+      "entry": "GatherSeeds",
+      "path": "local-runtime/7004e2d46bc3f674fc188676d5ff15687602b577e4fa7275e53dd41a7131abdc.dxbc",
+      "sha256": "7004e2d46bc3f674fc188676d5ff15687602b577e4fa7275e53dd41a7131abdc"
+    }
+  ],
+  "historyPrimaryResolve": {
+    "entry": "Resolve",
+    "path": "local-runtime/8325e69ac5dc059704c41f84d1e6093cdd9ace1757c88e7a69f24f768f5b5c59.dxbc",
+    "sha256": "8325e69ac5dc059704c41f84d1e6093cdd9ace1757c88e7a69f24f768f5b5c59"
+  },
+  "materialMotion": {
+    "entry": "main",
+    "path": "local-runtime/808660f343c9b7527fa2606a1d73fe45b16759757c496c081e5af5117af15b6d.dxbc",
+    "sha256": "808660f343c9b7527fa2606a1d73fe45b16759757c496c081e5af5117af15b6d"
+  },
+  "nativeWaterHistory": {
+    "path": "local-runtime/aa447a721987d1d90ce89687e9c3e06ffdfb1d37b35cdc69a596f862f42116c5.dxbc",
+    "sha256": "aa447a721987d1d90ce89687e9c3e06ffdfb1d37b35cdc69a596f862f42116c5"
+  },
+  "waterFusedResolve": {
+    "entry": "main",
+    "path": "local-runtime/f970b8cb80c612b9d211be38e9f05af6e3800ae471fe3d620421431c0eb7aa3b.dxbc",
+    "sha256": "f970b8cb80c612b9d211be38e9f05af6e3800ae471fe3d620421431c0eb7aa3b"
+  },
+  "cacheUsability": true,
+  "cooperativeMaterial": true,
+  "finalComposePacked": {
+    "entry": "Main",
+    "path": "local-runtime/618feda92cd64f27ab9a077c3feb9c254f8dbc47cb56cf7f0fb385bee509c1c8.dxbc",
+    "sha256": "618feda92cd64f27ab9a077c3feb9c254f8dbc47cb56cf7f0fb385bee509c1c8"
+  }
+}

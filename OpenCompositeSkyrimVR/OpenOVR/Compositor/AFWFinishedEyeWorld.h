@@ -6,6 +6,11 @@
 #include <cmath>
 #include <cstdint>
 
+// Offline fixture hook; production builds contain no profiling calls.
+#ifndef AFW_WORLD_STAGE_DIAGNOSTIC
+#define AFW_WORLD_STAGE_DIAGNOSTIC(name) ((void)0)
+#endif
+
 // GPU-only consumer of one finished world image and, optionally, one previous
 // finished source. Player geometry and current per-eye UI are later layers.
 // This component grants no permission to suppress any original game draw.
@@ -44,7 +49,7 @@ struct EdgeEvidence {
 // Bytecode is compiled/cached by the owner before Prepare. Execute neither
 // compiles shaders nor allocates textures, reads back, waits, or touches files.
 struct Bytecode {const void* data=nullptr;size_t size=0;};
-struct Programs {Bytecode scatter,gather,resolve,historyScatter,historyGather,edgeResolve;};
+struct Programs {Bytecode scatter,gather,resolve,historyScatter,historyGather,edgeResolve;bool cacheUsability=false;};
 struct Plane {
     Ptr<ID3D11Texture2D> texture;
     Ptr<ID3D11ShaderResourceView> srv;
@@ -54,6 +59,8 @@ struct Plane {
 // mixed in. Preserve current alpha/confidence and depth; return a separate
 // prepared SRV (or the unchanged current SRV). No allocations or readbacks.
 using CurrentFilter = ID3D11ShaderResourceView* (*)(void*,const Plane&,const Plane&);
+// Optional fused correction+resolve. All targets are owned, distinct world planes.
+using CurrentResolve = bool (*)(void*,const Plane&,const Plane&,const Plane&,const Plane&,const Plane&,const Plane&,const Plane&);
 inline bool Inverse(const std::array<float,16>& input,std::array<float,16>& output) {
     double a[4][8]{};
     for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x){
@@ -80,6 +87,7 @@ class World {
     Ptr<ID3DDeviceContextState> state_;
     Ptr<ID3D11ComputeShader> scatter_,gather_,resolve_,historyScatter_,historyGather_;
     Ptr<ID3D11Buffer> parameters_,inverse_,visibility_;
+    bool cacheUsability_=false;Plane usable_;
     Plane seed_,currentColor_,currentDepth_,historyColor_,historyDepth_,color_,depth_,confidence_;
     uint32_t width_=0,height_=0;
     uint64_t executions_=0;
@@ -103,7 +111,7 @@ class World {
         return code.data&&code.size&&SUCCEEDED(device_->CreateComputeShader(code.data,code.size,nullptr,&shader));
     }
     bool Owned(ID3D11Resource* r)const {
-        for(const auto* p:{&seed_,&currentColor_,&currentDepth_,&historyColor_,&historyDepth_,&color_,&depth_,&confidence_})
+        for(const auto* p:{&usable_,&seed_,&currentColor_,&currentDepth_,&historyColor_,&historyDepth_,&color_,&depth_,&confidence_})
             if(r==p->texture.Get())return true;
         return false;
     }
@@ -119,6 +127,7 @@ class World {
         return d.Width==w&&d.Height==h&&d.ArraySize==1&&d.MipLevels==1&&d.SampleDesc.Count==1;
     }
     bool Inputs(const Parameters& p,const Images& images,bool history)const {
+        if(cacheUsability_&&(p.sourceWidth!=width_||p.sourceHeight!=height_))return false;
         if(p.width!=width_||p.height!=height_||p.sourceWidth<2||p.sourceHeight<2||
             p.sourceWidth>D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION||p.sourceHeight>D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION||
             uint64_t(p.border)*2+1>=(std::min)(p.sourceWidth,p.sourceHeight)||
@@ -149,8 +158,8 @@ class World {
         Scope(const Scope&)=delete;Scope& operator=(const Scope&)=delete;
     };
     void Unbind() {
-        ID3D11ShaderResourceView* s[17]{};ID3D11UnorderedAccessView* u[8]{};
-        context_->CSSetShaderResources(0,17,s);context_->CSSetUnorderedAccessViews(0,8,u,nullptr);
+        ID3D11ShaderResourceView* s[18]{};ID3D11UnorderedAccessView* u[8]{};
+        context_->CSSetShaderResources(0,18,s);context_->CSSetUnorderedAccessViews(0,8,u,nullptr);
         context_->CSSetShader(nullptr,nullptr,0);
     }
     void Project(Parameters p,const Images& images,const std::array<float,16>& inverse,
@@ -171,12 +180,16 @@ class World {
         const bool specialized=p.historical&&historyGather_;
         if(p.historical){auto* c=currentColor_.srv.Get();context_->CSSetShaderResources(6,1,&c);}
         const UINT clear[]{~0u,~0u,~0u,~0u};context_->ClearUnorderedAccessViewUint(seed_.uav.Get(),clear);
+        if(cacheUsability_){auto* output=usable_.uav.Get();context_->CSSetUnorderedAccessViews(5,1,&output,nullptr);}
         auto* seed=seed_.uav.Get();context_->CSSetUnorderedAccessViews(4,1,&seed,nullptr);
         context_->CSSetShader(specialized?historyScatter_.Get():scatter_.Get(),nullptr,0);context_->Dispatch((p.sourceWidth+7)/8,(p.sourceHeight+7)/8,1);
+        AFW_WORLD_STAGE_DIAGNOSTIC(p.historical?"history_scatter":"current_scatter");
         ID3D11UnorderedAccessView* empty=nullptr;context_->CSSetUnorderedAccessViews(4,1,&empty,nullptr);
+        if(cacheUsability_){context_->CSSetUnorderedAccessViews(5,1,&empty,nullptr);auto* view=usable_.srv.Get();context_->CSSetShaderResources(17,1,&view);}
         auto* seeds=seed_.srv.Get();context_->CSSetShaderResources(10,1,&seeds);
         ID3D11UnorderedAccessView* outputs[]{color.uav.Get(),depth.uav.Get()};context_->CSSetUnorderedAccessViews(5,2,outputs,nullptr);
         context_->CSSetShader(specialized?historyGather_.Get():gather_.Get(),nullptr,0);context_->Dispatch((width_+7)/8,(height_+7)/8,1);Unbind();
+        AFW_WORLD_STAGE_DIAGNOSTIC(p.historical?"history_gather":"current_gather");
     }
 public:
     World()=default;World(const World&)=delete;World& operator=(const World&)=delete;
@@ -206,10 +219,12 @@ public:
             !next.Make(next.historyDepth_,DXGI_FORMAT_R32_FLOAT)||!next.Make(next.color_,DXGI_FORMAT_R8G8B8A8_UNORM)||
             !next.Make(next.depth_,DXGI_FORMAT_R32_FLOAT))return Fail("allocation");
         if(edge&&!next.Make(next.confidence_,DXGI_FORMAT_R8_UNORM))return Fail("confidence_allocation");
+        next.cacheUsability_=programs.cacheUsability;
+        if(next.cacheUsability_&&!next.Make(next.usable_,DXGI_FORMAT_R8_UINT))return Fail("usability_allocation");
         next.failure_="not_executed";*this=std::move(next);return true;
     }
     bool Execute(Parameters current,const Images& real,const Parameters* history=nullptr,const Images* previous=nullptr,
-        CurrentFilter filter=nullptr,void* filterData=nullptr,const PrimaryEvidence* primary=nullptr) {
+        CurrentFilter filter=nullptr,void* filterData=nullptr,const PrimaryEvidence* primary=nullptr,CurrentResolve fused=nullptr) {
         valid_=false;
         if(!state_)return Fail("not_prepared");
         if(bool(history)!=bool(previous))return Fail("history_pair");
@@ -238,6 +253,7 @@ public:
             }
         }
         Scope scope(*this);
+        AFW_WORLD_STAGE_DIAGNOSTIC("begin_world");
         const bool historyFirst=history&&primary&&primary->historyFirst;
         if(!historyFirst)Project(current,real,currentInverse,disabled,real.depth,currentColor_,currentDepth_);
         if(history){auto p=*history;p.historical=1;
@@ -248,6 +264,13 @@ public:
             context_->ClearUnorderedAccessViewFloat(historyDepth_.uav.Get(),clearDepth);
         }
         if(historyFirst)Project(current,real,currentInverse,disabled,real.depth,currentColor_,currentDepth_,nullptr,true);
+        if(fused){
+            if(!filter||!confidence_.uav)return Fail("fused_resolve_contract");
+            if(!fused(filterData,currentColor_,currentDepth_,historyColor_,historyDepth_,color_,depth_,confidence_))
+                return Fail("fused_resolve_output");
+            AFW_WORLD_STAGE_DIAGNOSTIC("water_resolve");
+            ++executions_;valid_=true;failure_="none";return true;
+        }
         auto* currentView=currentColor_.srv.Get();
         if(filter){currentView=filter(filterData,currentColor_,currentDepth_);
             if(currentView!=currentColor_.srv.Get()&&!View(currentView,width_,height_,DXGI_FORMAT_R8G8B8A8_UNORM))
@@ -262,7 +285,7 @@ public:
     const char* Failure()const{return failure_;}
     bool Valid()const{return valid_;}
     uint64_t Executions()const{return executions_;}
-    uint64_t TextureBytes()const{return uint64_t(width_)*height_*(confidence_.texture?29:28);}
+    uint64_t TextureBytes()const{return uint64_t(width_)*height_*((confidence_.texture?29:28)+(cacheUsability_?1:0));}
     // Borrowed until next Execute/Prepare/destruction. On rejection no output is
     // exposed; an owner cannot inadvertently submit the previous successful eye.
     const Plane* Color()const{return valid_?&color_:nullptr;}

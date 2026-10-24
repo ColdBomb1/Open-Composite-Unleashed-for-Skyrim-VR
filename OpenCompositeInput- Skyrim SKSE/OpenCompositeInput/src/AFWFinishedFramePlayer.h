@@ -10,7 +10,7 @@ namespace afw_compact_trial {
 // material draw. Two mask slots preserve the immediately preceding real eye.
 class FinishedFramePlayer {
     std::array<Bytes,4> codes_;
-    Bytes backgroundCode_,edgeComposeCode_,edgeBackgroundCode_;
+    Bytes backgroundCode_,edgeComposeCode_,edgeBackgroundCode_,packedComposeCode_;
     std::array<afw_finished_player::Mask,2> masks_;
     afw_finished_player::Player player_;
     std::array<afw_finished_world::Camera,2> cameras_;
@@ -28,6 +28,7 @@ public:
     void Enable(std::array<Bytes,4> codes,Bytes background={}){codes_=std::move(codes);backgroundCode_=std::move(background);enabled_=true;}
     void EnableBackground(Bytes background){if(prepared_)throw std::runtime_error("background_already_prepared");backgroundCode_=std::move(background);}
     void EnableEdge(Bytes compose,Bytes background){if(prepared_)throw std::runtime_error("edge_already_prepared");edgeComposeCode_=std::move(compose);edgeBackgroundCode_=std::move(background);}
+    void EnablePacked(Bytes compose){if(prepared_)throw std::runtime_error("packed_already_prepared");packedComposeCode_=std::move(compose);}
     bool Enabled()const{return enabled_;}
     void Reset(){masks_={};player_={};current_={};previous_={};draws_.clear();saved_.clear();
         currentLease_.reset();previousLease_.reset();
@@ -37,6 +38,7 @@ public:
         Reset();if(!enabled_||!c)return false;Ptr<ID3D11Device> d;c->GetDevice(&d);
         afw_finished_player::Programs p{{codes_[0].data(),codes_[0].size()},{codes_[2].data(),codes_[2].size()},{codes_[3].data(),codes_[3].size()},{backgroundCode_.data(),backgroundCode_.size()}};
         p.edgeCompose={edgeComposeCode_.data(),edgeComposeCode_.size()};p.edgeBackground={edgeBackgroundCode_.data(),edgeBackgroundCode_.size()};
+        p.packedCompose={packedComposeCode_.data(),packedComposeCode_.size()};
         for(auto& mask:masks_)if(!mask.Prepare(d.Get(),p.vertex,{codes_[1].data(),codes_[1].size()},w,h))return false;
         if(!player_.Prepare(d.Get(),p,w,h,w,h))return false;
         width_=w;height_=h;prepared_=true;return true;
@@ -69,20 +71,21 @@ public:
             throw std::runtime_error(std::string("finished_player_mask:")+masks_[slot_].Failure());
         sourceReady_=true;return masks_[slot_].Image()->srv.Get();
     }
-    JSON Complete(ID3D11DeviceContext* c,const afw_finished_world::Plane* world,const afw_finished_world::Plane* depth,bool keep,int64_t historyInterval=60000000000ll,float maxJitterPixels=0,const afw_finished_world::EdgeEvidence* edge=nullptr){
+    JSON Complete(ID3D11DeviceContext* c,const afw_finished_world::Plane* world,const afw_finished_world::Plane* depth,bool keep,int64_t historyInterval=60000000000ll,float maxJitterPixels=0,const afw_finished_world::EdgeEvidence* edge=nullptr,const afw_finished_player::PackedTarget* packed=nullptr){
         if(!sourceReady_||!world||!depth)throw std::runtime_error("finished_player_world");
+        if(keep&&packed)throw std::runtime_error("finished_player_packed_snapshot");
         afw_finished_player::Projection projection;afw_finished_player::ColorParameters params;afw_finished_player::Crop crop;
         if(!afw_finished_player::Build(cameras_[eye_],cameras_[1-eye_],havePrevious_?&previousCamera_:nullptr,depthRange_,projection,params,crop,historyInterval,maxJitterPixels))
             throw std::runtime_error("finished_player_camera");
         crop.ui=0; // Target-eye UI is a later, separately owned layer.
         const afw_finished_world::Images source{current_[1].Get(),current_[0].Get(),masks_[slot_].Image()->srv.Get()};
         const afw_finished_world::Images history{previous_[1].Get(),previous_[0].Get(),havePrevious_?masks_[1-slot_].Image()->srv.Get():nullptr};
-        if(!player_.Execute(projection,params,crop,draws_.data(),UINT(draws_.size()),source,havePrevious_?&history:nullptr,world->srv.Get(),depth->srv.Get(),nullptr,edge))
+        if(!player_.Execute(projection,params,crop,draws_.data(),UINT(draws_.size()),source,havePrevious_?&history:nullptr,world->srv.Get(),depth->srv.Get(),nullptr,edge,packed))
             throw std::runtime_error(std::string("finished_player_reconstruct:")+player_.Failure());
         JSON record={{"event","finished_frame_player"},{"frame",frame_},{"generation",generation_},{"sourceEye",eye_},{"targetEye",1-eye_},
             {"width",width_},{"height",height_},{"draws",draws_.size()},{"historyUsed",bool(params.history)},{"ready",true},
             {"nativeTargetInputs",0},{"additionalMaterialDraws",0},{"worldPlayerSeparated",true},{"postProcessingAfterWarp",false},
-            {"uiInputs",0},{"displayed",false},{"filesPending",keep},{"performanceMeasured",false}};
+            {"uiInputs",packed?1:0},{"finalPackedComposition",bool(packed)},{"displayed",false},{"filesPending",keep},{"performanceMeasured",false}};
         record["worldBackgroundEstimated"]=!backgroundCode_.empty();
         if(keep){
             if(saved_.size()>=2)throw std::runtime_error("finished_player_save_limit");Saved saved{record,{}};Ptr<ID3D11Device> d;c->GetDevice(&d);

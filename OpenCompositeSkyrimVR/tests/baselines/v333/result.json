@@ -1,0 +1,162 @@
+{
+  "version": 333,
+  "passed": true,
+  "comparison": {
+    "nativeMs": 25.209856,
+    "renderOnlyMs": 15.847935999999997,
+    "renderPlusWarpMs": 18.315264,
+    "renderSavedMs": 9.361920000000001,
+    "warpIncrementMs": 2.467328000000002,
+    "netSavedMs": 6.894591999999999,
+    "netReductionPercent": 27.348795645639544
+  },
+  "dimensions": [
+    [
+      7294,
+      3647
+    ]
+  ],
+  "meaning": "GPU queue elapsed from player entry; WithSubmit includes reconstruction and both eye submissions. Pre-player work excluded; not GPU busy.",
+  "originalsRestored": true,
+  "visualFeedback": "No new visual problems",
+  "visualQualityValidated": true,
+  "phases": [
+    {
+      "phase": 0,
+      "mode": "native",
+      "samples": 151,
+      "gpuWithSubmitMs": 25.482239999999997,
+      "warpStageMs": null,
+      "warpMeasuredTotalMs": null
+    },
+    {
+      "phase": 1,
+      "mode": "render_only",
+      "samples": 240,
+      "gpuWithSubmitMs": 16.067583999999997,
+      "warpStageMs": null,
+      "warpMeasuredTotalMs": null
+    },
+    {
+      "phase": 2,
+      "mode": "render_plus_warp",
+      "samples": 213,
+      "gpuWithSubmitMs": 18.465792,
+      "warpStageMs": {
+        "seal_source": {
+          "median": 0.18767999999999999,
+          "p10": 0.184032,
+          "p90": 0.192384
+        },
+        "player_mask": {
+          "median": 0.033631999999999995,
+          "p10": 0.02784,
+          "p90": 0.043775999999999995
+        },
+        "world_and_water": {
+          "median": 1.978368,
+          "p10": 1.8421759999999998,
+          "p90": 2.712576
+        },
+        "player_reconstruction": {
+          "median": 0.29081599999999996,
+          "p10": 0.275456,
+          "p90": 0.32051199999999996
+        },
+        "ui_composition": {
+          "median": 0.0,
+          "p10": 0.0,
+          "p90": 0.001024
+        },
+        "pack_output": {
+          "median": 0.0,
+          "p10": 0.0,
+          "p90": 0.0
+        }
+      },
+      "warpMeasuredTotalMs": 2.5108479999999997
+    },
+    {
+      "phase": 3,
+      "mode": "render_plus_warp",
+      "samples": 313,
+      "gpuWithSubmitMs": 18.164735999999998,
+      "warpStageMs": {
+        "seal_source": {
+          "median": 0.190048,
+          "p10": 0.18595199999999998,
+          "p90": 0.195904
+        },
+        "player_mask": {
+          "median": 0.031872,
+          "p10": 0.029023999999999998,
+          "p90": 0.038368
+        },
+        "world_and_water": {
+          "median": 2.0090879999999998,
+          "p10": 1.8657279999999998,
+          "p90": 2.689024
+        },
+        "player_reconstruction": {
+          "median": 0.28876799999999997,
+          "p10": 0.27955199999999997,
+          "p90": 0.319488
+        },
+        "ui_composition": {
+          "median": 0.0,
+          "p10": 0.0,
+          "p90": 0.002048
+        },
+        "pack_output": {
+          "median": 0.0,
+          "p10": 0.0,
+          "p90": 0.0
+        }
+      },
+      "warpMeasuredTotalMs": 2.56512
+    },
+    {
+      "phase": 4,
+      "mode": "render_only",
+      "samples": 244,
+      "gpuWithSubmitMs": 15.628287999999998,
+      "warpStageMs": null,
+      "warpMeasuredTotalMs": null
+    },
+    {
+      "phase": 5,
+      "mode": "native",
+      "samples": 154,
+      "gpuWithSubmitMs": 24.937472,
+      "warpStageMs": null,
+      "warpMeasuredTotalMs": null
+    }
+  ],
+  "attribution": "Hands plus UI stage improved from 0.406016 to 0.289792 ms. Scene workload varied; do not attribute the full cross-run AFW interval decrease to final composition fusion.",
+  "qualityBaselineCommit": "e34882b",
+  "acceptedDate": "2026-10-23",
+  "runtimeDLLs": {
+    "input": {
+      "path": "local-runtime/cb563ad2508fb9f27b86610baf07b3512a1c03500caee18325c02c2a5edd3f47.dll",
+      "sha256": "cb563ad2508fb9f27b86610baf07b3512a1c03500caee18325c02c2a5edd3f47"
+    },
+    "core": {
+      "path": "local-runtime/8b8e5742147af9087d366df330faca13441e0670de22c7f3be672688c3ead428.dll",
+      "sha256": "8b8e5742147af9087d366df330faca13441e0670de22c7f3be672688c3ead428"
+    }
+  },
+  "runtimeSHA256": "e4c0dfefb480319fb4b5095fff3c34c68a07d9d6c75e7bfac4a7e76c08ab9f7e",
+  "visualReview": {
+    "version": 333,
+    "comparedWith": 332,
+    "answer": "No new visual problems",
+    "areas": [
+      "water",
+      "hands",
+      "UI",
+      "peripheral edges"
+    ],
+    "timestamp": "2026-10-23T22:40:35.935588-04:00"
+  },
+  "architecture": "Qualified native-atlas suppression/replacement plus finished-eye reconstruction; not a physical one-eye engine pipeline."
+}

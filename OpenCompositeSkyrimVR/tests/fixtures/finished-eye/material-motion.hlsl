@@ -23,16 +23,16 @@ static const float MAX_FLOW=8;
 #define AFW_MATERIAL_TAP_SPACING 3
 #endif
 bool Valid(float d) {return isfinite(d)&&d>=0&&d<1;}
-float Error(float2 center,float2 offset,float3 current[TAPS]) {
+float Error(float2 center,float2 offset,float3 current[TAPS],float3 currentSum,float currentSquare) {
 #ifdef AFW_MATERIAL_CORRELATION
-    float3 oldSum=0,currentSum=0;float oldSquare=0,currentSquare=0,crossTerm=0;uint i=0;
+    float3 oldSum=0;float oldSquare=0,crossTerm=0;uint i=0;
     [unroll]for(int y=-2;y<=2;++y)[unroll]for(int x=-2;x<=2;++x){
         float2 uv=(center+float2(x,y)*AFW_MATERIAL_TAP_SPACING+offset+.5)/dimensions;
         // Center before summation as well: distant water may have only a few
         // UNORM codes of contrast on a much brighter base reflection.
         float3 reference=current[TAPS/2];
         float3 a=oldColor.SampleLevel(linearClamp,uv,0).rgb-reference,b=current[i++]-reference;
-        oldSum+=a;currentSum+=b;oldSquare+=dot(a,a);currentSquare+=dot(b,b);crossTerm+=dot(a,b);
+        oldSum+=a;oldSquare+=dot(a,a);crossTerm+=dot(a,b);
     }
     float va=max(0,(oldSquare-dot(oldSum,oldSum)/TAPS)/TAPS);
     float vb=max(0,(currentSquare-dot(currentSum,currentSum)/TAPS)/TAPS);
@@ -101,7 +101,9 @@ void main(uint3 tid:SV_DispatchThreadID) {
     }
     float variance=max(0,(square-dot(sum,sum)/TAPS)/TAPS);
     if(variance<4.0/(255*255))return;
-    float zero=Error(center,0,current);if(zero<1.0/(255*255))return;
+    float3 currentSum=0;float currentSquare=0;
+    [unroll]for(uint j=0;j<TAPS;++j){float3 b=current[j]-current[TAPS/2];currentSum+=b;currentSquare+=dot(b,b); }
+    float zero=Error(center,0,current,currentSum,currentSquare);if(zero<1.0/(255*255))return;
     // Refine the no-motion basin as well as the global coarse winner. Repeated
     // wave textures can otherwise make a distant coarse sample beat the samples
     // surrounding a small, real displacement, even when that nearby match is exact.
@@ -109,20 +111,23 @@ void main(uint3 tid:SV_DispatchThreadID) {
     [unroll]for(int level=0;level<3;++level){
         float step=2.0/(1<<level);float2 initial=nearFlow;
         [loop]for(int y=-1;y<=1;++y)[loop]for(int x=-1;x<=1;++x){
+            if(x==0&&y==0)continue;
             float2 delta=clamp(initial+float2(x,y)*step,-MAX_FLOW,MAX_FLOW);
-            float e=Error(center,delta,current);if(e<nearBest){nearBest=e;nearFlow=delta;}
+            float e=Error(center,delta,current,currentSum,currentSquare);if(e<nearBest){nearBest=e;nearFlow=delta;}
         }
     }
     float best=zero;float2 flow=0;
     [loop]for(int y=-2;y<=2;++y)[loop]for(int x=-2;x<=2;++x){
-        float2 delta=float2(x,y)*4;float e=Error(center,delta,current);
+        if(x==0&&y==0)continue;
+        float2 delta=float2(x,y)*4;float e=Error(center,delta,current,currentSum,currentSquare);
         if(e<best){best=e;flow=delta;}
     }
     [unroll]for(int level=0;level<3;++level){
         float step=2.0/(1<<level);float2 initial=flow;
         [loop]for(int y=-1;y<=1;++y)[loop]for(int x=-1;x<=1;++x){
+            if(x==0&&y==0)continue;
             float2 delta=clamp(initial+float2(x,y)*step,-MAX_FLOW,MAX_FLOW);
-            float e=Error(center,delta,current);if(e<best){best=e;flow=delta;}
+            float e=Error(center,delta,current,currentSum,currentSquare);if(e<best){best=e;flow=delta;}
         }
     }
     float2 basinDelta=flow-nearFlow;
@@ -136,16 +141,16 @@ void main(uint3 tid:SV_DispatchThreadID) {
     // Refine continuously instead of snapping the estimated wave movement to
     // half-pixel steps. A positive local Hessian is required; every proposal
     // must actually improve the original patch cost.
-    float xm=Error(center,flow+float2(-.5,0),current),xp=Error(center,flow+float2(.5,0),current);
-    float ym=Error(center,flow+float2(0,-.5),current),yp=Error(center,flow+float2(0,.5),current);
+    float xm=Error(center,flow+float2(-.5,0),current,currentSum,currentSquare),xp=Error(center,flow+float2(.5,0),current,currentSum,currentSquare);
+    float ym=Error(center,flow+float2(0,-.5),current,currentSum,currentSquare),yp=Error(center,flow+float2(0,.5),current,currentSum,currentSquare);
     float hxx=4*(xp+xm-2*best),hyy=4*(yp+ym-2*best);
-    float hxy=Error(center,flow+.5,current)+Error(center,flow-.5,current)
-        -Error(center,flow+float2(-.5,.5),current)-Error(center,flow+float2(.5,-.5),current);
+    float hxy=Error(center,flow+.5,current,currentSum,currentSquare)+Error(center,flow-.5,current,currentSum,currentSquare)
+        -Error(center,flow+float2(-.5,.5),current,currentSum,currentSquare)-Error(center,flow+float2(.5,-.5),current,currentSum,currentSquare);
     float det=hxx*hyy-hxy*hxy;
     if(hxx>1e-8&&hyy>1e-8&&det>1e-12){
         float2 gradient=float2(xp-xm,yp-ym);
         float2 delta=-float2(hyy*gradient.x-hxy*gradient.y,hxx*gradient.y-hxy*gradient.x)/det;
-        delta=clamp(delta,-.5,.5);float e=Error(center,flow+delta,current);
+        delta=clamp(delta,-.5,.5);float e=Error(center,flow+delta,current,currentSum,currentSquare);
         if(e<best){best=e;flow+=delta;}
     }
     // Check the entire translated patch remains the same water surface. The

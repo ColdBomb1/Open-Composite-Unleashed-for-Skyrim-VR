@@ -1,5 +1,8 @@
+static void AFWDiagnosticMark(const char*);
+#define AFW_WORLD_STAGE_DIAGNOSTIC(name) AFWDiagnosticMark(name)
 #include "AFWCompactFeatureFixture.h"
 #include "AFWGpuCost.h"
+#include "AFWWorldStageCost.h"
 #include "../../../OpenCompositeSkyrimVR/OpenOVR/Compositor/AFWFinishedEyeWater.h"
 #include "../../../OpenCompositeSkyrimVR/OpenOVR/Compositor/AFWFinishedEyeWorld.h"
 #include <thread>
@@ -18,7 +21,7 @@ static Image Make(ID3D11Device* d,UINT w,UINT h,DXGI_FORMAT format,const void* d
 static std::vector<uint8_t> Pixels(ID3D11Device* d,ID3D11DeviceContext* c,ID3D11Texture2D* t){
     D3D11_TEXTURE2D_DESC desc{};t->GetDesc(&desc);desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     Ptr<ID3D11Texture2D> s;HR(d->CreateTexture2D(&desc,nullptr,&s),"water readback");c->CopyResource(s.Get(),t);
-    const UINT bytes=desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT?8:4;
+    const UINT bytes=desc.Format==DXGI_FORMAT_R8_UNORM||desc.Format==DXGI_FORMAT_R8_UINT?1:desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT?8:4;
     D3D11_MAPPED_SUBRESOURCE map{};HR(c->Map(s.Get(),0,D3D11_MAP_READ,0,&map),"water map");std::vector<uint8_t> result(size_t(desc.Width)*desc.Height*bytes);
     for(UINT y=0;y<desc.Height;++y)memcpy(result.data()+size_t(y)*desc.Width*bytes,static_cast<uint8_t*>(map.pData)+size_t(y)*map.RowPitch,size_t(desc.Width)*bytes);
     c->Unmap(s.Get(),0);return result;
@@ -111,7 +114,7 @@ int main(int argc,char** argv)try{
     if(job.value("historyPrimary",false))result["historyPrimary"]=HistoryPrimaryCases(d.Get(),c.Get(),code);
     if(job.value("historyPrimary",false))result["historyPrimaryWorld"]=HistoryPrimaryWorldCases(d.Get(),c.Get(),job.at("worldPrograms"));
     if(job.contains("historyFilterControl"))result["historyFilter"]=HistoryFilterCases(d.Get(),c.Get(),job.at("worldPrograms"),job.at("historyFilterControl"));
-    if(job.contains("materialMotion"))result["materialMotion"]=MaterialMotionCases(d.Get(),c.Get(),job.at("materialMotion"),job.at("worldPrograms"),job.value("planarHistory",false));
+    if(job.contains("materialMotion"))result["materialMotion"]=MaterialMotionCases(d.Get(),c.Get(),job.at("materialMotion"),job.at("worldPrograms"),job.value("planarHistory",false),job.contains("referenceMaterialMotion")?&job.at("referenceMaterialMotion"):nullptr);
     if(job.value("waterStability",false))result["waterStability"]=WaterStabilityCases(d.Get(),c.Get(),job.at("worldPrograms"));
     if(job.value("planarHistory",false))result["planarHistory"]=PlanarHistoryCases(d.Get(),c.Get(),job.at("worldPrograms"));
     result["borrowedSourceGuardTested"]=true;result["materialOpticalGuardTested"]=true;JSON frames=JSON::array();

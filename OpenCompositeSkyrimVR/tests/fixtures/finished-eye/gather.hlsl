@@ -114,7 +114,14 @@ bool CurrentAllowsHistory(float2 uv,float z) {
 }
 [numthreads(8,8,1)]
 void ScatterSeeds(uint3 tid:SV_DispatchThreadID) {
-    if(any(tid.xy>=sourceDimensions)||!Usable(tid.xy))return;
+    if(any(tid.xy>=sourceDimensions))return;
+    bool usable=Usable(tid.xy);
+#ifdef AFW_CACHE_USABILITY
+    // Every in-bounds source pixel is initialized before projection rejection.
+    // Gather reuses the exact same immutable depth/motion/player decision.
+    usableOutput[tid.xy]=usable;
+#endif
+    if(!usable)return;
     float z=sourceDepth[tid.xy];float4 clip=Project((float2(tid.xy)+.5)/sourceDimensions,z);
     if(!all(isfinite(clip))||clip.w<=0)return;
     float2 uv=ClipUV(clip);float raw=z==1?1:clip.z/clip.w;
@@ -285,7 +292,14 @@ bool GatherSurface(float2 targetUV,float seed,out float4 color,out float raw,out
     if(!all(isfinite(lookup))||any(lookup.xy<0)||any(lookup.xy>=1))return false;
     // Fixed-point refinement starts on a FORWARD-visible surface, rather than
     // guessing the target's depth from an unrelated source ray.
-    [unroll]for(int step=0;step<2;++step) {
+    // The large historical gather benefits from keeping the refinement body
+    // once in the shader. Iterations, arithmetic and rejection order stay fixed.
+#ifdef AFW_LOOP_GATHER_REFINEMENT
+    [loop]
+#else
+    [unroll]
+#endif
+    for(int step=0;step<2;++step) {
         uint2 nearest=min(uint2(lookup.xy*sourceDimensions),sourceDimensions-1);
         reason=2;
         if(!Usable(nearest))return false;
@@ -303,7 +317,12 @@ bool GatherSurface(float2 targetUV,float seed,out float4 color,out float raw,out
 #ifdef AFW_HISTORY_DETAIL_GATE
     float3 detailMin=1e30,detailMax=-1e30;
 #endif
-    [unroll]for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
+#ifdef AFW_LOOP_GATHER_ROWS
+    [loop]
+#else
+    [unroll]
+#endif
+    for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
         int2 p=base+int2(x,y);if(any(p<0)||any(p>=int2(sourceDimensions))||!Usable(p))continue;
         float d=sourceDepth[p];float4 c=sourceColor[p];
         if(!all(isfinite(c))||(seed==1?d!=1:abs(d-lookup.z)>2.3841858e-7+.01*max(1-lookup.z,0)))continue;

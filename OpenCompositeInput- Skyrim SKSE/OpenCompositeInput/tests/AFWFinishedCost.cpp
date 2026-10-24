@@ -56,6 +56,95 @@ static JSON CopyCost(ID3D11Device* d,ID3D11DeviceContext* c,const JSON& job){
     return {{"passed",true},{"wholeFramePerformance",false},{"results",results},
         {"scope","frozen source-composite snapshot plus UI composition and packing only; excludes game rendering and reconstruction"}};
 }
+static UINT DebugWarnings(ID3D11Device* d){
+    if(!(d->GetCreationFlags()&D3D11_CREATE_DEVICE_DEBUG))return 0;
+    Ptr<ID3D11InfoQueue> info;HR(d->QueryInterface(IID_PPV_ARGS(&info)),"cost debug queue");UINT warnings=0;
+    for(UINT64 i=0;i<info->GetNumStoredMessages();++i){SIZE_T n=0;info->GetMessage(i,nullptr,&n);std::vector<char> bytes(n);
+        auto* message=reinterpret_cast<D3D11_MESSAGE*>(bytes.data());info->GetMessage(i,message,&n);
+        if(message->Severity<=D3D11_MESSAGE_SEVERITY_WARNING){++warnings;std::cerr<<message->pDescription<<'\n';}}
+    return warnings;
+}
+static JSON BackgroundReductionCases(ID3D11Device* d,ID3D11DeviceContext* c,const JSON& job){
+    UINT cases=0;uint64_t pixels=0;
+    for(const auto size:{std::array<UINT,2>{2,3},{7,9},{32,32},{97,53},{258,131}}){
+        const auto w=size[0],h=size[1],ow=(w+3)/4,oh=(h+3)/4;
+        for(UINT pattern=0;pattern<3;++pattern)for(UINT guided=0;guided<2;++guided){
+            std::vector<uint8_t> colors(size_t(w)*h*4),confidence(size_t(w)*h),zs(size_t(w)*h*4);
+            for(UINT p=0;p<w*h;++p){
+                const uint32_t rgba=(p*2654435761u)^0x35bfec92u;memcpy(colors.data()+size_t(p)*4,&rgba,4);
+                colors[p*4+3]=pattern==0?0:pattern==1?255:colors[p*4+3];confidence[p]=p%4?255:uint8_t(p);
+                float z=float(p%31)/30;
+                if(pattern==2){if(p%13==0)z=std::numeric_limits<float>::quiet_NaN();else if(p%17==0)z=-.1f;else if(p%19==0)z=1.1f;}
+                memcpy(zs.data()+size_t(p)*4,&z,4);
+            }
+            auto color=Image(d,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,colors),depth=Image(d,w,h,DXGI_FORMAT_R32_FLOAT,zs);
+            auto edge=Image(d,w,h,DXGI_FORMAT_R8_UNORM,confidence,1);
+            std::array<fw::Plane,2> output,outputDepth;
+            const UINT dimensions[]{w,h,ow,oh};D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(dimensions);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            D3D11_SUBRESOURCE_DATA data{dimensions};Ptr<ID3D11Buffer> cb;HR(d->CreateBuffer(&bd,&data,&cb),"background reduction constants");
+            for(UINT i=0;i<2;++i){
+                const auto code=Load(job.at(i?"candidatePrograms":"referencePrograms").at(guided?"edgeBackground":"background"));
+                Ptr<ID3D11ComputeShader> shader;HR(d->CreateComputeShader(code.data(),code.size(),nullptr,&shader),"background reduction shader");
+                output[i]=Image(d,ow,oh,DXGI_FORMAT_R8G8B8A8_UNORM,{});outputDepth[i]=Image(d,ow,oh,DXGI_FORMAT_R32_FLOAT,{});
+                c->ClearState();const float poison[]{.71f,.23f,.93f,.17f};c->ClearUnorderedAccessViewFloat(output[i].uav.Get(),poison);c->ClearUnorderedAccessViewFloat(outputDepth[i].uav.Get(),poison);
+                ID3D11ShaderResourceView* inputs[]{color.srv.Get(),depth.srv.Get()};c->CSSetShaderResources(0,2,inputs);auto* support=edge.srv.Get();c->CSSetShaderResources(12,1,&support);
+                ID3D11UnorderedAccessView* targets[]{output[i].uav.Get(),outputDepth[i].uav.Get()};c->CSSetUnorderedAccessViews(0,2,targets,nullptr);
+                c->CSSetConstantBuffers(0,1,cb.GetAddressOf());c->CSSetShader(shader.Get(),nullptr,0);c->Dispatch((ow+7)/8,(oh+7)/8,1);c->ClearState();
+            }
+            Check(Digest(d,c,&output[0])==Digest(d,c,&output[1]),"background color exact including partial tiles");
+            Check(Digest(d,c,&outputDepth[0])==Digest(d,c,&outputDepth[1]),"background donor depth exact");
+            ++cases;pixels+=uint64_t(ow)*oh;
+        }
+    }
+    const auto warnings=DebugWarnings(d);Check(!warnings,"background debug warnings");
+    return {{"passed",true},{"cases",cases},{"pixels",pixels},{"colorExact",true},{"depthExact",true},{"debugWarnings",warnings}};
+}
+static JSON CompositionCost(ID3D11Device* d,ID3D11DeviceContext* c,const JSON& job){
+    const UINT w=job.at("width"),h=job.at("height");Check(w>=2&&w<=8192&&h>=2&&h<=8192,"composition dimensions");
+    auto world=Image(d,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,Load(job.at("worldColor")));
+    auto worldDepth=Image(d,w,h,DXGI_FORMAT_R32_FLOAT,Load(job.at("worldDepth")));
+    auto confidence=Image(d,w,h,DXGI_FORMAT_R8_UNORM,Load(job.at("confidence")),1);
+    const auto mask=Load(job.at("playerMask"));auto pixels=Load(job.at("sourceColor"));
+    Check(mask.size()==size_t(w)*h&&pixels.size()==size_t(w)*h*4,"composition player source sizes");
+    std::vector<float> depths(size_t(w)*h,1.f);
+    for(size_t p=0;p<depths.size();++p){
+        if(mask[p]&&job.value("syntheticPlayer",true)){depths[p]=.1f;pixels[p*4+3]=p%5?255:0;}
+        else pixels[p*4+3]=0;
+    }
+    std::vector<uint8_t> depthBytes(depths.size()*4);memcpy(depthBytes.data(),depths.data(),depthBytes.size());
+    auto player=Image(d,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,pixels),playerDepth=Image(d,w,h,DXGI_FORMAT_R32_FLOAT,depthBytes);
+    std::array<afw_finished_player::Background,2> background;
+    std::array<Ptr<ID3D11ComputeShader>,2> shader;std::array<fw::Plane,2> color,depth;
+    for(UINT i=0;i<2;++i){const auto& m=job.at(i?"candidatePrograms":"referencePrograms");
+        const auto base=Load(m.at("background")),guided=Load(m.at("edgeBackground")),compose=Load(m.at("edgeCompose"));
+        Check(background[i].Prepare(d,{base.data(),base.size()},w,h,{guided.data(),guided.size()}),"composition background");
+        HR(d->CreateComputeShader(compose.data(),compose.size(),nullptr,&shader[i]),"composition shader");
+        color[i]=Image(d,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,{});depth[i]=Image(d,w,h,DXGI_FORMAT_R32_FLOAT,{});
+    }
+    const afw_finished_player::Crop crop{0,0,w,h,w,0,0,1};
+    D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(crop);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA initial{&crop};Ptr<ID3D11Buffer> cb;HR(d->CreateBuffer(&bd,&initial,&cb),"composition constants");
+    const fw::EdgeEvidence edge{confidence.srv.Get()};
+    auto build=[&](UINT i){c->ClearState();background[i].Execute(c,world.srv.Get(),worldDepth.srv.Get(),&edge);c->ClearState();};
+    auto compose=[&](UINT i){c->ClearState();
+        ID3D11ShaderResourceView* input[]{world.srv.Get(),worldDepth.srv.Get(),player.srv.Get(),playerDepth.srv.Get(),nullptr};
+        c->CSSetShaderResources(0,5,input);background[i].Bind(c);auto* support=edge.confidence;c->CSSetShaderResources(12,1,&support);
+        ID3D11UnorderedAccessView* output[]{color[i].uav.Get(),depth[i].uav.Get()};c->CSSetUnorderedAccessViews(0,2,output,nullptr);
+        c->CSSetConstantBuffers(0,1,cb.GetAddressOf());c->CSSetShader(shader[i].Get(),nullptr,0);c->Dispatch((w+7)/8,(h+7)/8,1);c->ClearState();
+    };
+    auto run=[&](UINT i){build(i);compose(i);};run(0);run(1);
+    const auto expected=Digest(d,c,&color[0]),expectedDepth=Digest(d,c,&depth[0]);
+    Check(expected==Digest(d,c,&color[1])&&expectedDepth==Digest(d,c,&depth[1]),"composition A/B exact color and depth");
+    JSON timing=JSON::array(),stages=JSON::array();
+    if(job.value("benchmark",true)){
+        for(UINT i:{0u,1u,1u,0u})timing.push_back({{"candidate",i!=0},{"timing",GpuCost(d,c,[&]{run(i);},16,9)}});
+        for(UINT i=0;i<2;++i)stages.push_back({{"background",GpuCost(d,c,[&]{build(i);},16,9)},{"composition",GpuCost(d,c,[&]{compose(i);},16,9)}});
+    }
+    Check(expected==Digest(d,c,&color[1])&&expectedDepth==Digest(d,c,&depth[1]),"composition stable after timing");
+    const auto warnings=DebugWarnings(d);Check(!warnings,"composition debug warnings");
+    return {{"passed",true},{"pixelsExact",true},{"depthExact",true},{"timing",timing},{"stages",stages},{"debugWarnings",warnings},
+        {"scope","recorded reconstructed world plus synthetic player coverage; background and composition only, no game rendering or player raster"}};
+}
 static JSON EdgeCost(ID3D11Device* d,ID3D11DeviceContext* c,const JSON& job,const fw::World& world,UINT w,UINT h,UINT frame){
     const auto& manifest=job.at("edgePrograms");
     const auto base=Load(manifest.at("background")),guided=Load(manifest.at("edgeBackground"));
@@ -99,11 +188,15 @@ static JSON EdgeCost(ID3D11Device* d,ID3D11DeviceContext* c,const JSON& job,cons
     return {{"stagesReferenceCandidate",stages},{"frame",frame},{"width",w},{"height",h},{"changedPixels",changed},{"reliableInteriorPixels",interior},{"reliableInteriorUnchanged",stable==interior},
         {"depthExact",true},{"abbaReferenceCandidateCandidateReference",abba},{"scope","background hierarchy and world composition only; frozen game world, no player raster, water, UI or game rendering"}};
 }
+#include "AFWFinalCompositionCost.h"
 int main(int argc,char** argv)try{
     Check(argc==4,"hardware|warp job output.json");const auto job=JSON::parse(Read(argv[2]));const bool debug=job.value("debug",true);
     Ptr<ID3D11Device> d;Ptr<ID3D11DeviceContext> c;HR(D3D11CreateDevice(nullptr,std::string(argv[1])=="warp"?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE,nullptr,
         debug?D3D11_CREATE_DEVICE_DEBUG:0,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c),"device");
+    if(job.value("finalCompositionCost",false)){std::ofstream(argv[3])<<FinalCompositionCost(d.Get(),c.Get(),job).dump(2);return 0;}
     if(job.value("copyCost",false)){std::ofstream(argv[3])<<CopyCost(d.Get(),c.Get(),job).dump(2);return 0;}
+    if(job.value("compositionCost",false)){std::ofstream(argv[3])<<CompositionCost(d.Get(),c.Get(),job).dump(2);return 0;}
+    if(job.value("backgroundReductionCases",false)){std::ofstream(argv[3])<<BackgroundReductionCases(d.Get(),c.Get(),job).dump(2);return 0;}
     std::array<std::vector<uint8_t>,4> code;for(UINT i=0;i<4;++i)code[i]=Load(job.at("programs").at(i));
     fw::Programs programs{{code[0].data(),code[0].size()},{code[1].data(),code[1].size()},{code[2].data(),code[2].size()}};
     std::vector<uint8_t> edgeCode;

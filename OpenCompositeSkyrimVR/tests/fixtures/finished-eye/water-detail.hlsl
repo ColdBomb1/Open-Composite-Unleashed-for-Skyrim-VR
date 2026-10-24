@@ -230,36 +230,68 @@ float3 CurrentWater(float4 original,float2 targetRay,float2 surfaceUV) {
     float3 a,b;if(!Fine(surfaceUV,direction,a)||!Fine(groundUV,direction,b))return original.rgb;
     return saturate(original.rgb+(b-a)*transmission);
 }
-[numthreads(8,8,1)]
-void main(uint3 tid:SV_DispatchThreadID) {
-    uint2 p=tid.xy;if(any(p>=dimensions))return;
-    float4 original=warpedColor[p];result[p]=original;
+float4 WaterColor(uint2 p) {
+    float4 original=warpedColor[p];
     float raw=warpedDepth[p];bool sky=raw==1;
-    if((!enabled&&model!=3)||(model>=2?original.a<=0:original.a<.999)||(!FiniteDepth(raw)&&!(sky&&appearanceEnabled==2)))return;
+    if((!enabled&&model!=3)||(model>=2?original.a<=0:original.a<.999)||(!FiniteDepth(raw)&&!(sky&&appearanceEnabled==2)))return original;
     float2 targetUV=(float2(p)+.5)/dimensions;
     float2 targetRay=lerp(targetFov.xz,targetFov.yw,targetUV);
     float z=sky?1:Linear(raw);
     float3 s=mul(targetToSource,float4(targetRay*z,-z,sky?0:1)).xyz;
-    if(!all(isfinite(s))||s.z>=0)return;
+    if(!all(isfinite(s))||s.z>=0)return original;
     float2 surfaceUV=UV(s);
     if(appearanceEnabled==2&&historyEnabled&&historyConfidence>0&&original.a>=.999){
         float expected=sky?1:(farZ-nearZ*farZ/-s.z)/(farZ-nearZ);
         float4 primary=PrimaryHistory(surfaceUV,expected,sky);
-        if(primary.a>0){result[p]=float4(lerp(original.rgb,primary.rgb,primary.a),original.a);return;}
+        if(primary.a>0){return float4(lerp(original.rgb,primary.rgb,primary.a),original.a);}
     }
-    if(sky)return;
+    if(sky)return original;
     if(appearanceEnabled==1&&historyEnabled&&historyConfidence>0&&original.a>=.999){
         float expected=(farZ-nearZ*farZ/-s.z)/(farZ-nearZ);
         if(StaticCurrentSurface(surfaceUV,expected)){
             float4 stable=TemporalSurface(targetUV,warpedDepth[p],false);
-            result[p]=float4(lerp(original.rgb,stable.rgb,stable.a),original.a);
-            return;
+            return float4(lerp(original.rgb,stable.rgb,stable.a),original.a);
+            return original;
         }
     }
-    if(!Covered(surfaceUV))return;
+    if(!Covered(surfaceUV))return original;
     float4 old=TemporalSurface(targetUV,warpedDepth[p],true);
     // The common stable-water case avoids the three riverbed lookup iterations.
-    if(old.a>=.999){result[p]=float4(old.rgb,original.a);return;}
+    if(old.a>=.999){return float4(old.rgb,original.a);}
     float3 corrected=CurrentWater(original,targetRay,surfaceUV);
-    result[p]=float4(lerp(corrected,old.rgb,old.a),original.a);
+    return float4(lerp(corrected,old.rgb,old.a),original.a);
 }
+
+#ifndef AFW_FUSED_RESOLVE
+[numthreads(8,8,1)]
+void main(uint3 tid:SV_DispatchThreadID) {
+    if(any(tid.xy>=dimensions))return;
+    result[tid.xy]=WaterColor(tid.xy);
+}
+#else
+// Same history-primary resolve as mesh.hlsl, fused after current water color.
+// Preserve the intermediate RGBA8 quantization that the separate pass applied.
+Texture2D<float4> resolvedHistoryColor : register(t14);
+Texture2D<float> resolvedHistoryDepth : register(t15);
+RWTexture2D<float> resolvedDepth : register(u1);
+RWTexture2D<float> resolvedConfidence : register(u2);
+[numthreads(8,8,1)]
+void main(uint3 tid:SV_DispatchThreadID) {
+    uint2 p=tid.xy;if(any(p>=dimensions))return;
+    float4 now=round(saturate(WaterColor(p))*255.0)/255.0,old=resolvedHistoryColor[p];
+    float z=warpedDepth[p],previous=resolvedHistoryDepth[p];
+    float coverage=now.a>0?saturate((now.a-.01)/.99):old.a>0?saturate((old.a-.01)/.99):0;
+    if(now.a>0){
+        if(old.a>0&&abs(z-previous)<1.1920929e-7+.005*max(1-z,0)){
+            float currentConfidence=saturate((now.a-.01)/.99);
+            float historyConfidence=saturate((old.a-.01)/.99);
+            float currentWeight=(1-historyConfidence)*currentConfidence;
+            float total=historyConfidence+currentWeight;coverage=total;
+            if(total>.0001)now.rgb=lerp(now.rgb,old.rgb,historyConfidence/total);
+        }
+        result[p]=float4(now.rgb,1);resolvedDepth[p]=z;
+    }else if(old.a>0){result[p]=float4(old.rgb,128.0/255.0);resolvedDepth[p]=previous;}
+    else{result[p]=0;resolvedDepth[p]=1;}
+    resolvedConfidence[p]=coverage;
+}
+#endif

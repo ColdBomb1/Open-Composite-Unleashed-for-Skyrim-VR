@@ -46,10 +46,18 @@ bool StaticHistory(uint2 p) {
         dot(residual,residual)<=max(.25,.0025*dot(movement,movement));
 #endif
 }
+#ifdef AFW_CACHE_USABILITY
+RWTexture2D<uint> usableOutput : register(u5);
+Texture2D<uint> usableSource : register(t17);
+#endif
 bool Usable(uint2 p) {
+#ifdef AFW_GATHER_CACHED_USABILITY
+    return usableSource[p]!=0;
+#else
     return all(p>=border) && all(p<sourceDimensions-border) && ValidDepth(sourceDepth[p]) &&
         (historical || !excludeCurrentPlayer || sourceMask[p]==0) &&
         (!historical || StaticHistory(p));
+#endif
 }
 groupshared uint broken, count, start, active[64];
 // Coarse quads only on locally planar, single-owner surfaces. Edge groups fall

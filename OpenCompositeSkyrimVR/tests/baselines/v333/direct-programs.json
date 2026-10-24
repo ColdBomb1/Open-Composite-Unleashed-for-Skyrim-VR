@@ -1,0 +1,4389 @@
+{
+  "schema": 1,
+  "kind": "native_coordinate_direct_selectors",
+  "programs": [
+    {
+      "original": {
+        "path": "local-runtime/09d7cf7b9e118ae0bfb7912e09e737500f14e34ad6339871fb1bcfc974c9b168.dxbc",
+        "sha256": "09d7cf7b9e118ae0bfb7912e09e737500f14e34ad6339871fb1bcfc974c9b168"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/e718a534ce6cee0ecaa4f2d1e0613f9eb1affdaa5f462f696bf81ba541d54438.dxbc",
+          "sha256": "e718a534ce6cee0ecaa4f2d1e0613f9eb1affdaa5f462f696bf81ba541d54438"
+        },
+        {
+          "path": "local-runtime/6f50506e49a71bd0a0aa833343150d52b781900c6d1a00ee1d1acd8f5ef1c58f.dxbc",
+          "sha256": "6f50506e49a71bd0a0aa833343150d52b781900c6d1a00ee1d1acd8f5ef1c58f"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "RENDER_SHADOWMASK",
+            "value": null
+          },
+          {
+            "name": "SHADOWFILTER",
+            "value": "2"
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/015adb414a68ff8e31c4738affa1663748190bc1eca39aacfc0add2c67c93ac5.dxbc",
+        "sha256": "015adb414a68ff8e31c4738affa1663748190bc1eca39aacfc0add2c67c93ac5"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/e44b2931ac56ecff57e04ba6e33d8471a2c29cdae83a073f74ed5d50614c2552.dxbc",
+          "sha256": "e44b2931ac56ecff57e04ba6e33d8471a2c29cdae83a073f74ed5d50614c2552"
+        },
+        {
+          "path": "local-runtime/1f36e86f0228cc2a5be04008578b6baee4c26d59aa75afaa1cd846f716280516.dxbc",
+          "sha256": "1f36e86f0228cc2a5be04008578b6baee4c26d59aa75afaa1cd846f716280516"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/04cdcc7e18dec16b4b89758a7d7c97aa424a2ed34e54e5e0b56109d6de274782.dxbc",
+        "sha256": "04cdcc7e18dec16b4b89758a7d7c97aa424a2ed34e54e5e0b56109d6de274782"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/a8b22bc131a541f0583fbd44deed054a7c8a011ca769efee5ce33acbf58d41e1.dxbc",
+          "sha256": "a8b22bc131a541f0583fbd44deed054a7c8a011ca769efee5ce33acbf58d41e1"
+        },
+        {
+          "path": "local-runtime/ac1b86187fa9ca8d60186ed4e08239d4ad2f6c12817746e76a28f638731474e3.dxbc",
+          "sha256": "ac1b86187fa9ca8d60186ed4e08239d4ad2f6c12817746e76a28f638731474e3"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "FALLOFF",
+            "value": null
+          },
+          {
+            "name": "SOFT",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/1157140b8bee40b478fee5c28aef65e45fa8e56307d517680fd90eff27b0cd6e.dxbc",
+        "sha256": "1157140b8bee40b478fee5c28aef65e45fa8e56307d517680fd90eff27b0cd6e"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/f50173b9c73d1e5cbde5ef8ca8381682d65a75578d2cdfce65a90562b094e2fd.dxbc",
+          "sha256": "f50173b9c73d1e5cbde5ef8ca8381682d65a75578d2cdfce65a90562b094e2fd"
+        },
+        {
+          "path": "local-runtime/ec0a2dded4ac01eaa741dd57d077a565d73e5f352d6fb90584def617389bbb1c.dxbc",
+          "sha256": "ec0a2dded4ac01eaa741dd57d077a565d73e5f352d6fb90584def617389bbb1c"
+        }
+      ],
+      "stage": 0,
+      "family": "Sky.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "TEX",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Sky.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/0e33a310b6d36973092dcec6e374a250fe7ac7b16ae2a0a066a905b859673b87.dxbc",
+        "sha256": "0e33a310b6d36973092dcec6e374a250fe7ac7b16ae2a0a066a905b859673b87"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/d670b7224d2fd3e5ed983e372b02dce2e7e372378bdd8acdbab6d7ba86acd8ac.dxbc",
+          "sha256": "d670b7224d2fd3e5ed983e372b02dce2e7e372378bdd8acdbab6d7ba86acd8ac"
+        },
+        {
+          "path": "local-runtime/932a12904f941233b3c1f9a53aa2ff83f5a11f84c11667ac2e7bd8882918ef95.dxbc",
+          "sha256": "932a12904f941233b3c1f9a53aa2ff83f5a11f84c11667ac2e7bd8882918ef95"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": ""
+          },
+          {
+            "name": "TREE_ANIM",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/0229617b391076a284319b9c619ff818432b3c5b263619a539baa39fd89ff340.dxbc",
+        "sha256": "0229617b391076a284319b9c619ff818432b3c5b263619a539baa39fd89ff340"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/e22e813916292c553510f9c88cf031edd35b1a6746f9ac27958a4fb253fc46b6.dxbc",
+          "sha256": "e22e813916292c553510f9c88cf031edd35b1a6746f9ac27958a4fb253fc46b6"
+        },
+        {
+          "path": "local-runtime/598c862ea00f4f149c80a338ebc41b5e106f68ff02282a23ffffcc6b6a93a3b5.dxbc",
+          "sha256": "598c862ea00f4f149c80a338ebc41b5e106f68ff02282a23ffffcc6b6a93a3b5"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "SKINNED",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "ALPHA_TEST",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "TREE_ANIM",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/13119f70af00619d5390ca18f17a61167c8a9ef834fe9396cfc8d9cc82d8336b.dxbc",
+        "sha256": "13119f70af00619d5390ca18f17a61167c8a9ef834fe9396cfc8d9cc82d8336b"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/40c5a0af35ec04d289c61bcb26d6acc699f857ecaa8618612658faf3b1d8f4d5.dxbc",
+          "sha256": "40c5a0af35ec04d289c61bcb26d6acc699f857ecaa8618612658faf3b1d8f4d5"
+        },
+        {
+          "path": "local-runtime/971c3f85f155db6c65d7f521becc971ac9a128d87dea36368a53c4fd2ab0b592.dxbc",
+          "sha256": "971c3f85f155db6c65d7f521becc971ac9a128d87dea36368a53c4fd2ab0b592"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/15e27cf89689964cf6335379dd1ee7c6ca9fb9c427be8460327bb55ff869df12.dxbc",
+        "sha256": "15e27cf89689964cf6335379dd1ee7c6ca9fb9c427be8460327bb55ff869df12"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/3a7c8220ea970e2902a8bf929d5d326b27fac7551ca6bb0c24d18fc1c862aca2.dxbc",
+          "sha256": "3a7c8220ea970e2902a8bf929d5d326b27fac7551ca6bb0c24d18fc1c862aca2"
+        },
+        {
+          "path": "local-runtime/83a8f85b44e7e578c5b3c846072ca13f57b7714983886b134ad7bd9b826b9a0d.dxbc",
+          "sha256": "83a8f85b44e7e578c5b3c846072ca13f57b7714983886b134ad7bd9b826b9a0d"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD_INDEX",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "INDEXED_TEXTURE",
+            "value": null
+          },
+          {
+            "name": "PARTICLES",
+            "value": null
+          },
+          {
+            "name": "LIGHTING",
+            "value": null
+          },
+          {
+            "name": "SOFT",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/19182544fbdb3c90b9f243a4165dade4004707aed585cbfab23351d56ce0b515.dxbc",
+        "sha256": "19182544fbdb3c90b9f243a4165dade4004707aed585cbfab23351d56ce0b515"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/c08509e1cc4176766c94b6daccfb3c5119b3dacfeec34ed6b0500fd278caf6fd.dxbc",
+          "sha256": "c08509e1cc4176766c94b6daccfb3c5119b3dacfeec34ed6b0500fd278caf6fd"
+        },
+        {
+          "path": "local-runtime/cb8ec09ddd6c2d76c2681c8ef6f68405face0bb6f658a4f6ae3e913b3f8f9ff2.dxbc",
+          "sha256": "cb8ec09ddd6c2d76c2681c8ef6f68405face0bb6f658a4f6ae3e913b3f8f9ff2"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "MODELSPACENORMALS",
+            "value": ""
+          },
+          {
+            "name": "LODLANDSCAPE",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/34a92e831d35fdd8c3e70acb18c84dddee9ba4486b80fcf1d5f6f7b458c1eccd.dxbc",
+        "sha256": "34a92e831d35fdd8c3e70acb18c84dddee9ba4486b80fcf1d5f6f7b458c1eccd"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/2bef11b3c3b990f9f3d4ad156166d8c9487bab13e9cac13eb2db103a263230f1.dxbc",
+          "sha256": "2bef11b3c3b990f9f3d4ad156166d8c9487bab13e9cac13eb2db103a263230f1"
+        },
+        {
+          "path": "local-runtime/7b91d720e3413185c136ed15fccb1f7c2587294934d52591a5307e13ec9780a5.dxbc",
+          "sha256": "7b91d720e3413185c136ed15fccb1f7c2587294934d52591a5307e13ec9780a5"
+        }
+      ],
+      "stage": 0,
+      "family": "Water.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "WATER",
+            "value": null
+          },
+          {
+            "name": "FOG",
+            "value": null
+          },
+          {
+            "name": "NORMAL_TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "VERTEX_ALPHA_DEPTH",
+            "value": null
+          },
+          {
+            "name": "FLOWMAP",
+            "value": null
+          },
+          {
+            "name": "SPECULAR",
+            "value": null
+          },
+          {
+            "name": "NUM_SPECULAR_LIGHTS",
+            "value": "0"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Water.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/33bb8d32fcb190a4afd72b2b57b03c7b801bd97dcb128dea642604c7aa2fc3ee.dxbc",
+        "sha256": "33bb8d32fcb190a4afd72b2b57b03c7b801bd97dcb128dea642604c7aa2fc3ee"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/8d49d2aeca813108ccc08952d866b1bec5d720147144dbeeebaf10d40cd98ee2.dxbc",
+          "sha256": "8d49d2aeca813108ccc08952d866b1bec5d720147144dbeeebaf10d40cd98ee2"
+        },
+        {
+          "path": "local-runtime/6d6ecd724d236c34e0ffe52d0089380dc3d64f3b14b9768bb622864a31c54e4e.dxbc",
+          "sha256": "6d6ecd724d236c34e0ffe52d0089380dc3d64f3b14b9768bb622864a31c54e4e"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "RENDER_NORMAL",
+            "value": null
+          },
+          {
+            "name": "RENDER_NORMAL_FALLOFF",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/34d0583001631281a3710d31105d164e38fc0cf42bda1e637a351031e9e045bd.dxbc",
+        "sha256": "34d0583001631281a3710d31105d164e38fc0cf42bda1e637a351031e9e045bd"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/a4411af35b6e3d6e32e4012ec6e8a366bf570ec5ea148f2bbf642e86ea8268b6.dxbc",
+          "sha256": "a4411af35b6e3d6e32e4012ec6e8a366bf570ec5ea148f2bbf642e86ea8268b6"
+        },
+        {
+          "path": "local-runtime/d49a6f8d9f312a3ca1a8720259d9e4a7f91f0ff71e2244d94ced55a9af348d72.dxbc",
+          "sha256": "d49a6f8d9f312a3ca1a8720259d9e4a7f91f0ff71e2244d94ced55a9af348d72"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "ALPHA_TEST",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/1646e385a4d2238dc4c49ef7728319648b568aa2640fb43a1b49ba96c4bee076.dxbc",
+        "sha256": "1646e385a4d2238dc4c49ef7728319648b568aa2640fb43a1b49ba96c4bee076"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/8054cb6d454c2fa731b403834880b2bd643efbb0b5535a33a720cb0dbaf3e28e.dxbc",
+          "sha256": "8054cb6d454c2fa731b403834880b2bd643efbb0b5535a33a720cb0dbaf3e28e"
+        },
+        {
+          "path": "local-runtime/21fbabdf8765adc8d0c811b7f8ad0061e6b0a5f3558459fb5d99a4a2fd911282.dxbc",
+          "sha256": "21fbabdf8765adc8d0c811b7f8ad0061e6b0a5f3558459fb5d99a4a2fd911282"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "SKINNED",
+            "value": ""
+          },
+          {
+            "name": "MODELSPACENORMALS",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/485277d51502e2e13d1be382162ee5c2f128a8b6d11aab8738f55097076b00bd.dxbc",
+        "sha256": "485277d51502e2e13d1be382162ee5c2f128a8b6d11aab8738f55097076b00bd"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/e99bb43e0c168ab4696f191024a37d64afe1a6d76f9f6fe37f37637fd71d275f.dxbc",
+          "sha256": "e99bb43e0c168ab4696f191024a37d64afe1a6d76f9f6fe37f37637fd71d275f"
+        },
+        {
+          "path": "local-runtime/b0e3b056d3e441b05824cda94f982ad10a65d36b14d8756f079e0c4b6782e579.dxbc",
+          "sha256": "b0e3b056d3e441b05824cda94f982ad10a65d36b14d8756f079e0c4b6782e579"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD_INDEX",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "INDEXED_TEXTURE",
+            "value": null
+          },
+          {
+            "name": "PARTICLES",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/365cdaae22133a87db48dab7281adfd18d00f8c48c524bfc193048dcbb6b0a10.dxbc",
+        "sha256": "365cdaae22133a87db48dab7281adfd18d00f8c48c524bfc193048dcbb6b0a10"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/dd7f70723d68eff6d6f5b1c2680513bf7a1ac10e93cade3cfbd3e86895b47f79.dxbc",
+          "sha256": "dd7f70723d68eff6d6f5b1c2680513bf7a1ac10e93cade3cfbd3e86895b47f79"
+        },
+        {
+          "path": "local-runtime/dcdd098d6a54a0da9fba900e2888ed59efe5bd5859328d72d27b1fbe2878148c.dxbc",
+          "sha256": "dcdd098d6a54a0da9fba900e2888ed59efe5bd5859328d72d27b1fbe2878148c"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": ""
+          },
+          {
+            "name": "SKINNED",
+            "value": ""
+          },
+          {
+            "name": "MODELSPACENORMALS",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/389294306b5cde5c26b37674026c2cc467660565b0754403f90291670b9d5181.dxbc",
+        "sha256": "389294306b5cde5c26b37674026c2cc467660565b0754403f90291670b9d5181"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/10a7552df576d3b2934ab6a86fb17236213bdebbc93c87311a5fb9b54e0491e7.dxbc",
+          "sha256": "10a7552df576d3b2934ab6a86fb17236213bdebbc93c87311a5fb9b54e0491e7"
+        },
+        {
+          "path": "local-runtime/7a6d39b8dda17ad03c653c68fa0fa476cc3d7d687d9950fb4cc0623fcc9e840e.dxbc",
+          "sha256": "7a6d39b8dda17ad03c653c68fa0fa476cc3d7d687d9950fb4cc0623fcc9e840e"
+        }
+      ],
+      "stage": 0,
+      "family": "RunGrass.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "GRASS_LIGHTING",
+            "value": null
+          },
+          {
+            "name": "GRASS_COLLISION",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "RunGrass.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/3ab7f101928caf002fa4a9cda798b5c75428ff4dc0063918ab08b6fddfa75c6b.dxbc",
+        "sha256": "3ab7f101928caf002fa4a9cda798b5c75428ff4dc0063918ab08b6fddfa75c6b"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/6fd8e2b43253bff1d1e6614fb2e6d5ca56c66c2cdb58afad789f49738eb5ef12.dxbc",
+          "sha256": "6fd8e2b43253bff1d1e6614fb2e6d5ca56c66c2cdb58afad789f49738eb5ef12"
+        },
+        {
+          "path": "local-runtime/8aaed31b64a067548e02e82aca1a6b31d068068beaa9ca644da75aacc309968a.dxbc",
+          "sha256": "8aaed31b64a067548e02e82aca1a6b31d068068beaa9ca644da75aacc309968a"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": ""
+          },
+          {
+            "name": "SKINNED",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/547f6275c51177037c9358eccf32d969ec2a2606002fa3b5e50f223bea2ec2af.dxbc",
+        "sha256": "547f6275c51177037c9358eccf32d969ec2a2606002fa3b5e50f223bea2ec2af"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/bf984948eb989f5e9daf144ab86c38efb520649d0a334822c0d28ae068b15708.dxbc",
+          "sha256": "bf984948eb989f5e9daf144ab86c38efb520649d0a334822c0d28ae068b15708"
+        },
+        {
+          "path": "local-runtime/81acfd02176c9641b054c2598831d8bbf068571f7b72578099f5a685121eb95a.dxbc",
+          "sha256": "81acfd02176c9641b054c2598831d8bbf068571f7b72578099f5a685121eb95a"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "FALLOFF",
+            "value": null
+          },
+          {
+            "name": "LIGHTING",
+            "value": null
+          },
+          {
+            "name": "SOFT",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/5d6e5540d29bb6b5966ff71c5bbb6f3f3f69741e47c56e97f38c1e8a2a5d33ff.dxbc",
+        "sha256": "5d6e5540d29bb6b5966ff71c5bbb6f3f3f69741e47c56e97f38c1e8a2a5d33ff"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/f0864cfffdf7b26c1816689e15c6cfd88517b3267ec675a556172c6317e9c43a.dxbc",
+          "sha256": "f0864cfffdf7b26c1816689e15c6cfd88517b3267ec675a556172c6317e9c43a"
+        },
+        {
+          "path": "local-runtime/8d0f5e65ce4b44b6a805535890a6d7ebfce0c94a795c9641cfe82ca1d19a3bf6.dxbc",
+          "sha256": "8d0f5e65ce4b44b6a805535890a6d7ebfce0c94a795c9641cfe82ca1d19a3bf6"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "PROJECTED_UV",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/60d69450de4dc2d6fbdb966db60732e19528919822622c738c173a313c38ad91.dxbc",
+        "sha256": "60d69450de4dc2d6fbdb966db60732e19528919822622c738c173a313c38ad91"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/e33ed97204c032907999e805afe74882e4aeb3acfa8a8e6ba7f936237b171cbe.dxbc",
+          "sha256": "e33ed97204c032907999e805afe74882e4aeb3acfa8a8e6ba7f936237b171cbe"
+        },
+        {
+          "path": "local-runtime/c3b50874ad901b0038bafbca98aeec064938b06424af9374588845713e8736e2.dxbc",
+          "sha256": "c3b50874ad901b0038bafbca98aeec064938b06424af9374588845713e8736e2"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "ALPHA_TEST",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "TREE_ANIM",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/567021a1b1f9e0a947f006913bb388705f30d36d04565c9da5ebf9d1fbebeb84.dxbc",
+        "sha256": "567021a1b1f9e0a947f006913bb388705f30d36d04565c9da5ebf9d1fbebeb84"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/1a2cc83e4160d4f692e5017ff20a5d1d7ee636b2e759f44c32b6c1e03be4d0e3.dxbc",
+          "sha256": "1a2cc83e4160d4f692e5017ff20a5d1d7ee636b2e759f44c32b6c1e03be4d0e3"
+        },
+        {
+          "path": "local-runtime/8faf6657a502a5dec4674487936baebce5bd55811b34d47b398edcbad9fade7c.dxbc",
+          "sha256": "8faf6657a502a5dec4674487936baebce5bd55811b34d47b398edcbad9fade7c"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "SKINNED",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "ALPHA_TEST",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/6db8c27c0378f9d6dbb324f79a2f845fc2660283e008f21225ced5b67a2eb8b9.dxbc",
+        "sha256": "6db8c27c0378f9d6dbb324f79a2f845fc2660283e008f21225ced5b67a2eb8b9"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/35a7aed289454876a3a52c408507468b0b30240068190f2ee2d072b7408098f1.dxbc",
+          "sha256": "35a7aed289454876a3a52c408507468b0b30240068190f2ee2d072b7408098f1"
+        },
+        {
+          "path": "local-runtime/4413e17e6718f13e2077568313b6877e86357e804ff743aa6cf2425561e0459c.dxbc",
+          "sha256": "4413e17e6718f13e2077568313b6877e86357e804ff743aa6cf2425561e0459c"
+        }
+      ],
+      "stage": 0,
+      "family": "DistantTree.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "DistantTree.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/7643c84b7fcc64f20f966a02475cb2d569873813b2db6396458431ba827960cb.dxbc",
+        "sha256": "7643c84b7fcc64f20f966a02475cb2d569873813b2db6396458431ba827960cb"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/58b092c0deef3436fe6d4e4927f8db28ac7066f89331f9292263849bb6c812d4.dxbc",
+          "sha256": "58b092c0deef3436fe6d4e4927f8db28ac7066f89331f9292263849bb6c812d4"
+        },
+        {
+          "path": "local-runtime/aff10e55bea7077cccef478e95456a6ca5bba987d0a9245ab892d669bd669b38.dxbc",
+          "sha256": "aff10e55bea7077cccef478e95456a6ca5bba987d0a9245ab892d669bd669b38"
+        }
+      ],
+      "stage": 0,
+      "family": "Sky.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "DITHER",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Sky.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/6559a30b57912a88e6e7c64f5b05b6c130b0b0e03b5ba4d15641e43020aab360.dxbc",
+        "sha256": "6559a30b57912a88e6e7c64f5b05b6c130b0b0e03b5ba4d15641e43020aab360"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/0579899e8f9c50cbdc7dcf0a9bdef8010bc4ce53a51cc8951cac0d847da2a89c.dxbc",
+          "sha256": "0579899e8f9c50cbdc7dcf0a9bdef8010bc4ce53a51cc8951cac0d847da2a89c"
+        },
+        {
+          "path": "local-runtime/c95a44f36f14d8f2c8c9693e3c6b89f8590879e4196b62ba1f36d401654a7cb9.dxbc",
+          "sha256": "c95a44f36f14d8f2c8c9693e3c6b89f8590879e4196b62ba1f36d401654a7cb9"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": ""
+          },
+          {
+            "name": "PROJECTED_UV",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/7047ac6162645e5af280bf518d07b6b3f3e5010a26c45ed4f41f1ea97dd59950.dxbc",
+        "sha256": "7047ac6162645e5af280bf518d07b6b3f3e5010a26c45ed4f41f1ea97dd59950"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/875b4d3d68a2feeb05f1e189d1e22616e30b8fb5c836f804a7b98992d92b3571.dxbc",
+          "sha256": "875b4d3d68a2feeb05f1e189d1e22616e30b8fb5c836f804a7b98992d92b3571"
+        },
+        {
+          "path": "local-runtime/9fe401b7ad46e8b8490a4d2cd3487e9decfe501a93a37dda9570b40da6091528.dxbc",
+          "sha256": "9fe401b7ad46e8b8490a4d2cd3487e9decfe501a93a37dda9570b40da6091528"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": ""
+          },
+          {
+            "name": "MULTI_TEXTURE",
+            "value": ""
+          },
+          {
+            "name": "LANDSCAPE",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/91ebd62fe69463bff0fda1eb5ed8135b3b3a8c5984eb91b3996c805dca4e5607.dxbc",
+        "sha256": "91ebd62fe69463bff0fda1eb5ed8135b3b3a8c5984eb91b3996c805dca4e5607"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/e1719a12a2e2bdfe45b2a86bc0579d57df05cc7871bf640bd93adcadadcbda3a.dxbc",
+          "sha256": "e1719a12a2e2bdfe45b2a86bc0579d57df05cc7871bf640bd93adcadadcbda3a"
+        },
+        {
+          "path": "local-runtime/db1b099a6b1b5d5ac8b04a3061ac413c715018e14c91049987273df3190dbb0b.dxbc",
+          "sha256": "db1b099a6b1b5d5ac8b04a3061ac413c715018e14c91049987273df3190dbb0b"
+        }
+      ],
+      "stage": 0,
+      "family": "Water.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "WATER",
+            "value": null
+          },
+          {
+            "name": "FOG",
+            "value": null
+          },
+          {
+            "name": "NORMAL_TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "VERTEX_ALPHA_DEPTH",
+            "value": null
+          },
+          {
+            "name": "SPECULAR",
+            "value": null
+          },
+          {
+            "name": "NUM_SPECULAR_LIGHTS",
+            "value": "0"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Water.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/4a6a5b445216706484b8e89bdd483a4855e6098993fe5c340160385e03c6e4a5.dxbc",
+        "sha256": "4a6a5b445216706484b8e89bdd483a4855e6098993fe5c340160385e03c6e4a5"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/b8a1957ceb0e5a6d42338da8ceef8abdb7247bf962a4ab191e70be16d4be5ea3.dxbc",
+          "sha256": "b8a1957ceb0e5a6d42338da8ceef8abdb7247bf962a4ab191e70be16d4be5ea3"
+        },
+        {
+          "path": "local-runtime/d024cf78bb897aaa83730f7eb6b54d19d444fc71592f460711fdde64a9ebad91.dxbc",
+          "sha256": "d024cf78bb897aaa83730f7eb6b54d19d444fc71592f460711fdde64a9ebad91"
+        }
+      ],
+      "stage": 0,
+      "family": "RunGrass.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "GRASS_LIGHTING",
+            "value": null
+          },
+          {
+            "name": "GRASS_COLLISION",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "RunGrass.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/8e6a4cad31412b33956ee3a452ca38dbae81c6bf58d2dc7c01991e3c69475846.dxbc",
+        "sha256": "8e6a4cad31412b33956ee3a452ca38dbae81c6bf58d2dc7c01991e3c69475846"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/c81538174432fc82b9889e346a088fcf4e42216a8d4e11049290dc67cb022ff1.dxbc",
+          "sha256": "c81538174432fc82b9889e346a088fcf4e42216a8d4e11049290dc67cb022ff1"
+        },
+        {
+          "path": "local-runtime/00d9cf9d26c4e17f1f62b09e85826e8a0572edf192aa1a1ab1fa729c94dc2f69.dxbc",
+          "sha256": "00d9cf9d26c4e17f1f62b09e85826e8a0572edf192aa1a1ab1fa729c94dc2f69"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "NO_PIXEL_SHADER",
+            "value": null
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/940d4fb12c7dd44f0d25559e2ed9dae6b955006ae2ec67ce77b7bb7ee07161b2.dxbc",
+        "sha256": "940d4fb12c7dd44f0d25559e2ed9dae6b955006ae2ec67ce77b7bb7ee07161b2"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/1e0d70a8241d03b6aeccd0e158a8079d6fc43c5e1b2ee7716ab96be5879b43fd.dxbc",
+          "sha256": "1e0d70a8241d03b6aeccd0e158a8079d6fc43c5e1b2ee7716ab96be5879b43fd"
+        },
+        {
+          "path": "local-runtime/1f03a21ded1e17d057f4a1bfe4fc68d627a0fb4baec5bd5ff477a4d1719b43f0.dxbc",
+          "sha256": "1f03a21ded1e17d057f4a1bfe4fc68d627a0fb4baec5bd5ff477a4d1719b43f0"
+        }
+      ],
+      "stage": 0,
+      "family": "Water.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "WATER",
+            "value": null
+          },
+          {
+            "name": "FOG",
+            "value": null
+          },
+          {
+            "name": "STENCIL",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Water.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/afde7c0c9013012612685f963991debad0c90b7c6186e1241a6b080dd5cf1be1.dxbc",
+        "sha256": "afde7c0c9013012612685f963991debad0c90b7c6186e1241a6b080dd5cf1be1"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/39e739ae3665285c3606cc6036760f542f2d7bc7e644eaa19cf1536c14e7045d.dxbc",
+          "sha256": "39e739ae3665285c3606cc6036760f542f2d7bc7e644eaa19cf1536c14e7045d"
+        },
+        {
+          "path": "local-runtime/25ddd6e9349c147f9f80fbd027b461910ad4e0bde33308da4719f096980f3dd2.dxbc",
+          "sha256": "25ddd6e9349c147f9f80fbd027b461910ad4e0bde33308da4719f096980f3dd2"
+        }
+      ],
+      "stage": 0,
+      "family": "DistantTree.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "DistantTree.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/b44eef435fcfcc428b906409379583b995b01f7fcdd243d7f6ae3bc2ce7620b3.dxbc",
+        "sha256": "b44eef435fcfcc428b906409379583b995b01f7fcdd243d7f6ae3bc2ce7620b3"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/d2bf8cc62b9e884a1577385b6ae4841e659531a98713adc0dee6115fdb2d08c3.dxbc",
+          "sha256": "d2bf8cc62b9e884a1577385b6ae4841e659531a98713adc0dee6115fdb2d08c3"
+        },
+        {
+          "path": "local-runtime/5e544c0ddef634d205b1c26a1429e36a609e2ce6709dce85a50fa744b78343f6.dxbc",
+          "sha256": "5e544c0ddef634d205b1c26a1429e36a609e2ce6709dce85a50fa744b78343f6"
+        }
+      ],
+      "stage": 0,
+      "family": "Sky.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "OCCLUSION",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Sky.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/b29b82bb9d9de371268d6aa9edb3b5f7260ab64eaf52a92e15c8886b266ba7ce.dxbc",
+        "sha256": "b29b82bb9d9de371268d6aa9edb3b5f7260ab64eaf52a92e15c8886b266ba7ce"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/85ca2a6c75a89a5b357f070ad96c05283df26c4fc597dac6593b4fabc0fa758c.dxbc",
+          "sha256": "85ca2a6c75a89a5b357f070ad96c05283df26c4fc597dac6593b4fabc0fa758c"
+        },
+        {
+          "path": "local-runtime/8cbfe0cb617d9230475f8ed30a69f048c609fcb1bbd9839b41d662cc96fd07b8.dxbc",
+          "sha256": "8cbfe0cb617d9230475f8ed30a69f048c609fcb1bbd9839b41d662cc96fd07b8"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "LOD_LANDSCAPE",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "NO_PIXEL_SHADER",
+            "value": null
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/aa384cd9b86690ab88900f5c3c17fe7a17ad435afc75f3f0fffb344791a8b773.dxbc",
+        "sha256": "aa384cd9b86690ab88900f5c3c17fe7a17ad435afc75f3f0fffb344791a8b773"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/34a6f4e872b557f062ba66c2fffb3a6865057a0d286ff718c273a2040d24379e.dxbc",
+          "sha256": "34a6f4e872b557f062ba66c2fffb3a6865057a0d286ff718c273a2040d24379e"
+        },
+        {
+          "path": "local-runtime/6c2a2da88de24bf4fd4d12c29146cd1748d7640e1142a545ec234bac721386f7.dxbc",
+          "sha256": "6c2a2da88de24bf4fd4d12c29146cd1748d7640e1142a545ec234bac721386f7"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "FALLOFF",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/9b50f49b544f69f851238134c39e141cc3ad3aff92a7aa8ef5f1d19a472f9d26.dxbc",
+        "sha256": "9b50f49b544f69f851238134c39e141cc3ad3aff92a7aa8ef5f1d19a472f9d26"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/cd917b4114f9a8b3c5a3510b765a019d1fb447a25ff3b1ced8a068d9eaa18e3f.dxbc",
+          "sha256": "cd917b4114f9a8b3c5a3510b765a019d1fb447a25ff3b1ced8a068d9eaa18e3f"
+        },
+        {
+          "path": "local-runtime/90f955276270a81becb578a2a752d107d63d30f59a8cadbb1f7c0c527d52a828.dxbc",
+          "sha256": "90f955276270a81becb578a2a752d107d63d30f59a8cadbb1f7c0c527d52a828"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "MOTIONVECTORS_NORMALS",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/b5a4bbe985c1fc2274464f8a942f4da81f98d1047671bc5ed254bbe68672ba02.dxbc",
+        "sha256": "b5a4bbe985c1fc2274464f8a942f4da81f98d1047671bc5ed254bbe68672ba02"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/da0996426c9e2b59c9af906cbdc6bbb9a5f0decff044087d88fd93a08e0177df.dxbc",
+          "sha256": "da0996426c9e2b59c9af906cbdc6bbb9a5f0decff044087d88fd93a08e0177df"
+        },
+        {
+          "path": "local-runtime/44f2ce9c3c8af775b215b9cbc638a6f14cb36c2c481f9ce55edc68aa9bb88741.dxbc",
+          "sha256": "44f2ce9c3c8af775b215b9cbc638a6f14cb36c2c481f9ce55edc68aa9bb88741"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD_INDEX",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "INDEXED_TEXTURE",
+            "value": null
+          },
+          {
+            "name": "PARTICLES",
+            "value": null
+          },
+          {
+            "name": "SOFT",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/c9abf90102b00e187ad997a549438b5568d74c0b10ab710e04bfc52d7d959374.dxbc",
+        "sha256": "c9abf90102b00e187ad997a549438b5568d74c0b10ab710e04bfc52d7d959374"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/6d3e51591ecc3768b67d8df42977054efda652709f6c8b7c4699c2c02c39ba36.dxbc",
+          "sha256": "6d3e51591ecc3768b67d8df42977054efda652709f6c8b7c4699c2c02c39ba36"
+        },
+        {
+          "path": "local-runtime/b0df49681922185e46d607800f6c376f8c6760f9b2bdf2858f880a2c44fc0ea3.dxbc",
+          "sha256": "b0df49681922185e46d607800f6c376f8c6760f9b2bdf2858f880a2c44fc0ea3"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "NORMALS",
+            "value": null
+          },
+          {
+            "name": "ALPHA_TEST",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/c6bafb85f583d6af527f37113a2f6e5a65959749db22d1f45693b865a4b48c47.dxbc",
+        "sha256": "c6bafb85f583d6af527f37113a2f6e5a65959749db22d1f45693b865a4b48c47"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/49b4c3354477f0ea8cef8fa6a56e923cea31dc71af9066af2f6d93191fe456b7.dxbc",
+          "sha256": "49b4c3354477f0ea8cef8fa6a56e923cea31dc71af9066af2f6d93191fe456b7"
+        },
+        {
+          "path": "local-runtime/4cc2abdae20f624ca84673986736f40d888e3400cd57ebd850a0db67c3bef66a.dxbc",
+          "sha256": "4cc2abdae20f624ca84673986736f40d888e3400cd57ebd850a0db67c3bef66a"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "SOFT",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/d73502ad118c3187fc70c603be4047566c30113dff71ee3d711a5d43a2db657d.dxbc",
+        "sha256": "d73502ad118c3187fc70c603be4047566c30113dff71ee3d711a5d43a2db657d"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/a022fd7feaad157e5a2aca69fb5fbc03ef3a5ba614517c518951dec706464830.dxbc",
+          "sha256": "a022fd7feaad157e5a2aca69fb5fbc03ef3a5ba614517c518951dec706464830"
+        },
+        {
+          "path": "local-runtime/09bd950e6aacb9ded01c621907f46a083f4a9f0c87e11132c2d3afe302a5cdb3.dxbc",
+          "sha256": "09bd950e6aacb9ded01c621907f46a083f4a9f0c87e11132c2d3afe302a5cdb3"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/fb023ee61532acf65df07ff78d1fa8678573d85291aa8cbead3f20d1fb45ff74.dxbc",
+        "sha256": "fb023ee61532acf65df07ff78d1fa8678573d85291aa8cbead3f20d1fb45ff74"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/e4178e3876a934ba97965adff81e53756c89b2fe645e83d7cf61910233e24234.dxbc",
+          "sha256": "e4178e3876a934ba97965adff81e53756c89b2fe645e83d7cf61910233e24234"
+        },
+        {
+          "path": "local-runtime/e4165cdf0579382816706c75a46c2ec6c39129747fbc34cbee6426f82f6649df.dxbc",
+          "sha256": "e4165cdf0579382816706c75a46c2ec6c39129747fbc34cbee6426f82f6649df"
+        }
+      ],
+      "stage": 0,
+      "family": "Effect.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": null
+          },
+          {
+            "name": "TEXCOORD",
+            "value": null
+          },
+          {
+            "name": "TEXTURE",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Effect.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/f89dd2f56a040be9f9157a5bb7831a05bddd69a5e022636561706de5ba55403e.dxbc",
+        "sha256": "f89dd2f56a040be9f9157a5bb7831a05bddd69a5e022636561706de5ba55403e"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/e4e80004c750a495877b386fd7fae71eafba1b4341ba4ff5a64ec2fb8bb8ea41.dxbc",
+          "sha256": "e4e80004c750a495877b386fd7fae71eafba1b4341ba4ff5a64ec2fb8bb8ea41"
+        },
+        {
+          "path": "local-runtime/1f86370a3d5dcb6309562197076267670a77a382b5bf201a2e87111afd76251d.dxbc",
+          "sha256": "1f86370a3d5dcb6309562197076267670a77a382b5bf201a2e87111afd76251d"
+        }
+      ],
+      "stage": 0,
+      "family": "Utility.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "SKINNED",
+            "value": null
+          },
+          {
+            "name": "RENDER_DEPTH",
+            "value": null
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "NO_PIXEL_SHADER",
+            "value": null
+          }
+        ],
+        "path": "Utility.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/fb6de167ffafd7c00b62c46f820c144e80658a3fe14effd9febb63131ec98e16.dxbc",
+        "sha256": "fb6de167ffafd7c00b62c46f820c144e80658a3fe14effd9febb63131ec98e16"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/1060f330a17f9381db981916e73ab188906202b42915a0b96361b51190abce86.dxbc",
+          "sha256": "1060f330a17f9381db981916e73ab188906202b42915a0b96361b51190abce86"
+        },
+        {
+          "path": "local-runtime/5d8a364116f639385916ac0eaa3a5eb817d9f11643260407c6744154a0fc481b.dxbc",
+          "sha256": "5d8a364116f639385916ac0eaa3a5eb817d9f11643260407c6744154a0fc481b"
+        }
+      ],
+      "stage": 0,
+      "family": "Sky.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "TEX",
+            "value": null
+          },
+          {
+            "name": "CLOUDS",
+            "value": null
+          },
+          {
+            "name": "TEXFADE",
+            "value": null
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Sky.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/c617930eaa1445e8dea6f0e59f7456cee4a0a6379af8b8d51b54a0b9f69b5eb9.dxbc",
+        "sha256": "c617930eaa1445e8dea6f0e59f7456cee4a0a6379af8b8d51b54a0b9f69b5eb9"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/f8d27119d56f22b878e9daf4ecd734731d6fa59c230651383f57ea3b16edddad.dxbc",
+          "sha256": "f8d27119d56f22b878e9daf4ecd734731d6fa59c230651383f57ea3b16edddad"
+        },
+        {
+          "path": "local-runtime/df77a780251076ec90461c52dadbe4de8562158018aedb3aa5d986f60050ffa6.dxbc",
+          "sha256": "df77a780251076ec90461c52dadbe4de8562158018aedb3aa5d986f60050ffa6"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "SKINNED",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/e72e7106d8e8aeb5901b1b9854ac658fb25c6ce17308bfb7beb08a5032350167.dxbc",
+        "sha256": "e72e7106d8e8aeb5901b1b9854ac658fb25c6ce17308bfb7beb08a5032350167"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/60b09a971780f0984e9205133ab02341d44450ab56c8b885cd2a98f4aaa9085e.dxbc",
+          "sha256": "60b09a971780f0984e9205133ab02341d44450ab56c8b885cd2a98f4aaa9085e"
+        },
+        {
+          "path": "local-runtime/56019d94f0ce3300f3aa617fe0f140046975e92321176227eb5ca6e61bce88d2.dxbc",
+          "sha256": "56019d94f0ce3300f3aa617fe0f140046975e92321176227eb5ca6e61bce88d2"
+        }
+      ],
+      "stage": 0,
+      "family": "Lighting.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "VSHADER",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": null
+          },
+          {
+            "name": "VC",
+            "value": ""
+          },
+          {
+            "name": "SKINNED",
+            "value": ""
+          },
+          {
+            "name": "TREE_ANIM",
+            "value": ""
+          },
+          {
+            "name": "SHADOWSPLITCOUNT",
+            "value": "3"
+          },
+          {
+            "name": "SCREEN_SPACE_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_MATERIALS",
+            "value": null
+          },
+          {
+            "name": "WETTERNESS",
+            "value": null
+          },
+          {
+            "name": "LIGHT_LIMIT_FIX",
+            "value": null
+          },
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "CLOUD_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "WATER_EFFECTS",
+            "value": null
+          },
+          {
+            "name": "SSS",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VOLUMETRIC_SHADOWS",
+            "value": null
+          },
+          {
+            "name": "LOD_BLENDING",
+            "value": null
+          },
+          {
+            "name": "ISL",
+            "value": null
+          },
+          {
+            "name": "CS_HAIR",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_VARIATION",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "EXTENDED_TRANSLUCENCY",
+            "value": null
+          },
+          {
+            "name": "UNIFIED_WATER",
+            "value": null
+          }
+        ],
+        "path": "Lighting.hlsl",
+        "profile": "vs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/e2b60e58b8b88ee4a0e4659fc8d4769b771e23f318da305972805a04812261d5.dxbc",
+        "sha256": "e2b60e58b8b88ee4a0e4659fc8d4769b771e23f318da305972805a04812261d5"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/f16c6ff386d9e0d4615e9c5cef8e8d4f52f98a2fa1e5d5fbf30695480d526efc.dxbc",
+          "sha256": "f16c6ff386d9e0d4615e9c5cef8e8d4f52f98a2fa1e5d5fbf30695480d526efc"
+        },
+        {
+          "path": "local-runtime/25e2b30d1275d75fcc34ba83511833493d523ef95f7a3139b999807b57154a36.dxbc",
+          "sha256": "25e2b30d1275d75fcc34ba83511833493d523ef95f7a3139b999807b57154a36"
+        }
+      ],
+      "stage": 2,
+      "family": "SubsurfaceScattering/SeparableSSSCS.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "BURLEY",
+            "value": ""
+          },
+          {
+            "name": "VR",
+            "value": ""
+          },
+          {
+            "name": "COMPUTESHADER",
+            "value": ""
+          },
+          {
+            "name": "WINPC",
+            "value": ""
+          },
+          {
+            "name": "DX11",
+            "value": ""
+          }
+        ],
+        "path": "SubsurfaceScattering/SeparableSSSCS.hlsl",
+        "profile": "cs_5_0"
+      }
+    },
+    {
+      "original": {
+        "path": "local-runtime/d7653261e18ac7163c17fae0f4d9e0b2ea3fe252d19ab9e4756ce945a5c8fb26.dxbc",
+        "sha256": "d7653261e18ac7163c17fae0f4d9e0b2ea3fe252d19ab9e4756ce945a5c8fb26"
+      },
+      "cameras": [
+        {
+          "path": "local-runtime/4096b89f3c9e61a44b8a255fcfec52b6a6d355cf3d269f8fdf4ff671df43de20.dxbc",
+          "sha256": "4096b89f3c9e61a44b8a255fcfec52b6a6d355cf3d269f8fdf4ff671df43de20"
+        },
+        {
+          "path": "local-runtime/1cb2b76f766223ce0ae041568e7685481dfbdb4eca25281cfae85290eff4fc8c.dxbc",
+          "sha256": "1cb2b76f766223ce0ae041568e7685481dfbdb4eca25281cfae85290eff4fc8c"
+        }
+      ],
+      "stage": 2,
+      "family": "DeferredCompositeCS.hlsl",
+      "recipe": {
+        "entry": "main",
+        "flags": 34818,
+        "macros": [
+          {
+            "name": "DYNAMIC_CUBEMAPS",
+            "value": null
+          },
+          {
+            "name": "SKYLIGHTING",
+            "value": null
+          },
+          {
+            "name": "IBL",
+            "value": null
+          },
+          {
+            "name": "FRAMEBUFFER",
+            "value": null
+          },
+          {
+            "name": "TERRAIN_BLENDING",
+            "value": null
+          },
+          {
+            "name": "VR",
+            "value": ""
+          },
+          {
+            "name": "COMPUTESHADER",
+            "value": ""
+          },
+          {
+            "name": "WINPC",
+            "value": ""
+          },
+          {
+            "name": "DX11",
+            "value": ""
+          }
+        ],
+        "path": "DeferredCompositeCS.hlsl",
+        "profile": "cs_5_0"
+      }
+    }
+  ],
+  "passed": true,
+  "nativeRecipesReproduced": 45,
+  "constantBuffersUnchanged": true,
+  "pixelShadersUnchanged": true,
+  "textureStorageUnchanged": true,
+  "installedFilesChanged": false,
+  "nativeWorkSuppressedInGame": false,
+  "performanceMeasured": false,
+  "deploymentReady": false,
+  "seconds": 3.8853719000180718,
+  "compilerBinarySHA256": "5235bf767fbe998c9770cd55bd280185a19dfeff715d9705e19bf5dd65dc6b10",
+  "compiler": {
+    "path": "C:\\WINDOWS\\System32\\D3DCompiler_47.dll",
+    "sha256": "2e3526354dbcd9cf013f7b741c549df2170fe6af607628442216a21e7d584883",
+    "historicalSHA256": "6d36f1567b80e5f9314a1bbca3894694e35febbd69cedb6dabe9bed9ff5879cc"
+  },
+  "generatorSHA256": "5506ce846c2a729c383bce2d53ef280b9bebee9b3fe29174d7a94e43dbc1a8be",
+  "overlay": {
+    "overlayFiles": [
+      {
+        "path": "Common/AFWCompactDomain.hlsli",
+        "sha256": "cd176503b0fb72e06413f9c08545cea96f82d02885532c49d7b11cb60eca65f4"
+      },
+      {
+        "path": "Common/VR.hlsli",
+        "sha256": "892c9d4951f823702c3672a33ce372e38c67c5998bca7e2fb67296a4352312c0"
+      },
+      {
+        "path": "DeferredCompositeCS.hlsl",
+        "sha256": "051760a37799192fc4768f3a37d9ff373d4ed8c3ebe9c29f8d2a4a2a5afa7db8"
+      },
+      {
+        "path": "SubsurfaceScattering/SeparableSSSCS.hlsl",
+        "sha256": "9eb082c59d8e0ccf4b5430f61522c9fe760f973d0b902ff1ab271dc5a6ad535c"
+      }
+    ]
+  }
+}

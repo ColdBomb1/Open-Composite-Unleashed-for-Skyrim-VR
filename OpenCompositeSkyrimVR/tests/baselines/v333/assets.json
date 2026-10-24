@@ -1,0 +1,847 @@
+{
+  "8e670a1c11f0e44914869e49674dd913c4d0427203530d35341cc76c14440ace.dxbc": {
+    "sha256": "8e670a1c11f0e44914869e49674dd913c4d0427203530d35341cc76c14440ace",
+    "bytes": 4376,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/000-000-000-000-000-000-000-000-000-world-0.dxbc"
+  },
+  "6121004dda0549228fdfdb6119daa570276b106e8bf57afa653206d5a55d0789.dxbc": {
+    "sha256": "6121004dda0549228fdfdb6119daa570276b106e8bf57afa653206d5a55d0789",
+    "bytes": 36848,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/001-001-001-001-001-001-001-001-001-world-1.dxbc"
+  },
+  "08745ccd3bbd15f72b8a6ff90321935b336b2348214f0b6eed13efb39a5d9abb.dxbc": {
+    "sha256": "08745ccd3bbd15f72b8a6ff90321935b336b2348214f0b6eed13efb39a5d9abb",
+    "bytes": 3072,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/002-002-002-002-002-002-002-002-002-world-2.dxbc"
+  },
+  "c17442430fc3b4a8def5206f0c61d1d767872c08c051748a308104c1452ecac4.dxbc": {
+    "sha256": "c17442430fc3b4a8def5206f0c61d1d767872c08c051748a308104c1452ecac4",
+    "bytes": 2268,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/003-003-003-003-003-003-003-003-003-world-3.dxbc"
+  },
+  "f0905bde2ed41ef8c3260ae642e5eb7ae1108e4887cb29f600f56d882c665cfe.dxbc": {
+    "sha256": "f0905bde2ed41ef8c3260ae642e5eb7ae1108e4887cb29f600f56d882c665cfe",
+    "bytes": 1460,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/004-004-004-004-004-004-004-004-004-player-0.dxbc"
+  },
+  "20fdc0fcddcd450725d73a6cbb82d782418fb71bea6e51ecc9d240877222a7cc.dxbc": {
+    "sha256": "20fdc0fcddcd450725d73a6cbb82d782418fb71bea6e51ecc9d240877222a7cc",
+    "bytes": 1408,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/005-005-005-005-005-005-005-005-005-player-1.dxbc"
+  },
+  "c8b03aa5b756952d5ca427aa41b22042474d9ad6550bdaa763749acc749f9285.dxbc": {
+    "sha256": "c8b03aa5b756952d5ca427aa41b22042474d9ad6550bdaa763749acc749f9285",
+    "bytes": 9548,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/006-006-006-006-006-006-006-006-006-player-2.dxbc"
+  },
+  "b5daacf8dcd2c654a17f72caf61d75fa038cd4573cba24862755f23c1a3d2794.dxbc": {
+    "sha256": "b5daacf8dcd2c654a17f72caf61d75fa038cd4573cba24862755f23c1a3d2794",
+    "bytes": 26724,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/007-007-007-007-007-007-007-007-007-player-3.dxbc"
+  },
+  "b04e6f36c691a6ec4c41e1e8c14bc7385339eab5ce38280856e79991fbb5cc31.dxbc": {
+    "sha256": "b04e6f36c691a6ec4c41e1e8c14bc7385339eab5ce38280856e79991fbb5cc31",
+    "bytes": 9944,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/008-008-008-Main.dxbc"
+  },
+  "88b4d6ad6b200ec20b34d5418ba75ea21ba7cb0fe764bc3bc013b6e61c752d53.dxbc": {
+    "sha256": "88b4d6ad6b200ec20b34d5418ba75ea21ba7cb0fe764bc3bc013b6e61c752d53",
+    "bytes": 1200,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/009-009-009-009-009-009-009-009-009-uiCompose-0.dxbc"
+  },
+  "6a1cd970974e70998a02a1b357e191d61423fe829eced60c872fb6cd5ff255aa.dxbc": {
+    "sha256": "6a1cd970974e70998a02a1b357e191d61423fe829eced60c872fb6cd5ff255aa",
+    "bytes": 20456,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/010-010-010-010-010-010-010-010-010-waterDetail-0.dxbc"
+  },
+  "040d2824e9509026f0b897614ebdb39da8d4aa32886409c619da7a24c9a54681.dxbc": {
+    "sha256": "040d2824e9509026f0b897614ebdb39da8d4aa32886409c619da7a24c9a54681",
+    "bytes": 97404,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/011-011-011-011-011-011-011-011-011-waterMaterials-0.dxbc"
+  },
+  "c742f2f303a5cf8aa7c5a1f56dd565958a1d5533018f5165b5e51dd4083a4d73.dxbc": {
+    "sha256": "c742f2f303a5cf8aa7c5a1f56dd565958a1d5533018f5165b5e51dd4083a4d73",
+    "bytes": 89024,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/012-012-012-012-012-012-012-012-012-waterMaterials-1.dxbc"
+  },
+  "3d52f6e786dbea8b6a9bd9be80a0a133bb19af7426cb84e8fb5d64b69a63f481.dxbc": {
+    "sha256": "3d52f6e786dbea8b6a9bd9be80a0a133bb19af7426cb84e8fb5d64b69a63f481",
+    "bytes": 4596,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/017-017-017-017-017-017-017-017-017-historyWorld-0.dxbc"
+  },
+  "aae5f5edca6e53fc2e5ba547b075e900f68bf46c91253c706d4620b59b530eb0.dxbc": {
+    "sha256": "aae5f5edca6e53fc2e5ba547b075e900f68bf46c91253c706d4620b59b530eb0",
+    "bytes": 45056,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/018-018-018-018-018-018-018-018-018-historyWorld-1.dxbc"
+  },
+  "5490bb8849372d59d02c1d9ad1952e5ee1114553b73d609c057aa0aa3eab8558.dxbc": {
+    "sha256": "5490bb8849372d59d02c1d9ad1952e5ee1114553b73d609c057aa0aa3eab8558",
+    "bytes": 1280,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/021-021-021-021-021-021-021-021-021-uiComposePacked-0.dxbc"
+  },
+  "febeb4231006f7cde47e40710e6e9275b75776cdcac0568e73bdb45ed807d88a.dxbc": {
+    "sha256": "febeb4231006f7cde47e40710e6e9275b75776cdcac0568e73bdb45ed807d88a",
+    "bytes": 3236,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/022-022-022-022-022-022-022-022-022-edgeResolve-0.dxbc"
+  },
+  "4e31a66d6538a2d2d9323a8398aef35f6ba0106ee0f8b4509da07c7790c6d895.dxbc": {
+    "sha256": "4e31a66d6538a2d2d9323a8398aef35f6ba0106ee0f8b4509da07c7790c6d895",
+    "bytes": 26960,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/023-023-023-023-023-023-023-023-023-edgeCompose-0.dxbc"
+  },
+  "87d38aae40af7f8ad7450e2d94e60756054f9bc43516ed86515dc1467448d85d.dxbc": {
+    "sha256": "87d38aae40af7f8ad7450e2d94e60756054f9bc43516ed86515dc1467448d85d",
+    "bytes": 10488,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/024-024-024-Main.dxbc"
+  },
+  "2645bd1bbffb62c3c2cce3dd4c48f79d0039a6b609717f0f1103652c3673e1c3.dxbc": {
+    "sha256": "2645bd1bbffb62c3c2cce3dd4c48f79d0039a6b609717f0f1103652c3673e1c3",
+    "bytes": 22128,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/025-025-025-025-025-025-025-025-025-waterCurrentLayer-0.dxbc"
+  },
+  "7a2e22590ff33326d9caf71a412e896d76f2b38f47d7dce7b6e0912824dc648d.dxbc": {
+    "sha256": "7a2e22590ff33326d9caf71a412e896d76f2b38f47d7dce7b6e0912824dc648d",
+    "bytes": 34148,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/026-026-026-026-026-026-026-026-026-waterTemporal-0.dxbc"
+  },
+  "793cc25c803b2b24c90fa9438eb72a209abefd2205fdf3239fbd8a5d8e455537.dxbc": {
+    "sha256": "793cc25c803b2b24c90fa9438eb72a209abefd2205fdf3239fbd8a5d8e455537",
+    "bytes": 56676,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/027-027-027-027-027-027-027-027-027-waterAppearance-0.dxbc"
+  },
+  "1ce5dfc3123385d0630f806a8a4cd41babcfa7354d93daa70ec947dd1f888036.dxbc": {
+    "sha256": "1ce5dfc3123385d0630f806a8a4cd41babcfa7354d93daa70ec947dd1f888036",
+    "bytes": 76272,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/028-028-028-028-028-028-028-028-028-waterHistoryPrimary-0.dxbc"
+  },
+  "03138df38b48143d7462aef1243b5920b71e939b4c86e6875925d0ce6b55c0c9.dxbc": {
+    "sha256": "03138df38b48143d7462aef1243b5920b71e939b4c86e6875925d0ce6b55c0c9",
+    "bytes": 4460,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/029-029-029-029-ScatterSeeds.dxbc"
+  },
+  "abf10141070f2d17b580ef5194a0f9410743140c3985c0bb65c98286396b7b20.dxbc": {
+    "sha256": "abf10141070f2d17b580ef5194a0f9410743140c3985c0bb65c98286396b7b20",
+    "bytes": 34480,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/030-GatherSeeds.dxbc"
+  },
+  "69518e35bf43291348019f9055b510b3cb35f9e90a40c76ced13e31befd755e0.dxbc": {
+    "sha256": "69518e35bf43291348019f9055b510b3cb35f9e90a40c76ced13e31befd755e0",
+    "bytes": 4504,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/031-031-031-031-ScatterSeeds.dxbc"
+  },
+  "7004e2d46bc3f674fc188676d5ff15687602b577e4fa7275e53dd41a7131abdc.dxbc": {
+    "sha256": "7004e2d46bc3f674fc188676d5ff15687602b577e4fa7275e53dd41a7131abdc",
+    "bytes": 115964,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/032-GatherSeeds.dxbc"
+  },
+  "8325e69ac5dc059704c41f84d1e6093cdd9ace1757c88e7a69f24f768f5b5c59.dxbc": {
+    "sha256": "8325e69ac5dc059704c41f84d1e6093cdd9ace1757c88e7a69f24f768f5b5c59",
+    "bytes": 3208,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/033-033-033-033-033-033-033-033-033-historyPrimaryResolve-0.dxbc"
+  },
+  "808660f343c9b7527fa2606a1d73fe45b16759757c496c081e5af5117af15b6d.dxbc": {
+    "sha256": "808660f343c9b7527fa2606a1d73fe45b16759757c496c081e5af5117af15b6d",
+    "bytes": 104920,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/034-034-main.dxbc"
+  },
+  "aa447a721987d1d90ce89687e9c3e06ffdfb1d37b35cdc69a596f862f42116c5.dxbc": {
+    "sha256": "aa447a721987d1d90ce89687e9c3e06ffdfb1d37b35cdc69a596f862f42116c5",
+    "bytes": 7504,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/035-035-035-035-035-035-035-native-water-history.dxbc"
+  },
+  "f970b8cb80c612b9d211be38e9f05af6e3800ae471fe3d620421431c0eb7aa3b.dxbc": {
+    "sha256": "f970b8cb80c612b9d211be38e9f05af6e3800ae471fe3d620421431c0eb7aa3b",
+    "bytes": 77688,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/programs/036-036-036-036-main.dxbc"
+  },
+  "618feda92cd64f27ab9a077c3feb9c254f8dbc47cb56cf7f0fb385bee509c1c8.dxbc": {
+    "sha256": "618feda92cd64f27ab9a077c3feb9c254f8dbc47cb56cf7f0fb385bee509c1c8",
+    "bytes": 27108,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v333-direct-render-benchmark/final-composition/Main.dxbc"
+  },
+  "09d7cf7b9e118ae0bfb7912e09e737500f14e34ad6339871fb1bcfc974c9b168.dxbc": {
+    "sha256": "09d7cf7b9e118ae0bfb7912e09e737500f14e34ad6339871fb1bcfc974c9b168",
+    "bytes": 2088,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/09d7cf7b9e118ae0bfb7912e09e737500f14e34ad6339871fb1bcfc974c9b168.dxbc"
+  },
+  "e718a534ce6cee0ecaa4f2d1e0613f9eb1affdaa5f462f696bf81ba541d54438.dxbc": {
+    "sha256": "e718a534ce6cee0ecaa4f2d1e0613f9eb1affdaa5f462f696bf81ba541d54438",
+    "bytes": 1772,
+    "original": "e718a534ce6cee0ecaa4f2d1e0613f9eb1affdaa5f462f696bf81ba541d54438.dxbc"
+  },
+  "6f50506e49a71bd0a0aa833343150d52b781900c6d1a00ee1d1acd8f5ef1c58f.dxbc": {
+    "sha256": "6f50506e49a71bd0a0aa833343150d52b781900c6d1a00ee1d1acd8f5ef1c58f",
+    "bytes": 1772,
+    "original": "6f50506e49a71bd0a0aa833343150d52b781900c6d1a00ee1d1acd8f5ef1c58f.dxbc"
+  },
+  "015adb414a68ff8e31c4738affa1663748190bc1eca39aacfc0add2c67c93ac5.dxbc": {
+    "sha256": "015adb414a68ff8e31c4738affa1663748190bc1eca39aacfc0add2c67c93ac5",
+    "bytes": 7212,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/015adb414a68ff8e31c4738affa1663748190bc1eca39aacfc0add2c67c93ac5.dxbc"
+  },
+  "e44b2931ac56ecff57e04ba6e33d8471a2c29cdae83a073f74ed5d50614c2552.dxbc": {
+    "sha256": "e44b2931ac56ecff57e04ba6e33d8471a2c29cdae83a073f74ed5d50614c2552",
+    "bytes": 6556,
+    "original": "e44b2931ac56ecff57e04ba6e33d8471a2c29cdae83a073f74ed5d50614c2552.dxbc"
+  },
+  "1f36e86f0228cc2a5be04008578b6baee4c26d59aa75afaa1cd846f716280516.dxbc": {
+    "sha256": "1f36e86f0228cc2a5be04008578b6baee4c26d59aa75afaa1cd846f716280516",
+    "bytes": 6556,
+    "original": "1f36e86f0228cc2a5be04008578b6baee4c26d59aa75afaa1cd846f716280516.dxbc"
+  },
+  "04cdcc7e18dec16b4b89758a7d7c97aa424a2ed34e54e5e0b56109d6de274782.dxbc": {
+    "sha256": "04cdcc7e18dec16b4b89758a7d7c97aa424a2ed34e54e5e0b56109d6de274782",
+    "bytes": 6420,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/04cdcc7e18dec16b4b89758a7d7c97aa424a2ed34e54e5e0b56109d6de274782.dxbc"
+  },
+  "a8b22bc131a541f0583fbd44deed054a7c8a011ca769efee5ce33acbf58d41e1.dxbc": {
+    "sha256": "a8b22bc131a541f0583fbd44deed054a7c8a011ca769efee5ce33acbf58d41e1",
+    "bytes": 5828,
+    "original": "a8b22bc131a541f0583fbd44deed054a7c8a011ca769efee5ce33acbf58d41e1.dxbc"
+  },
+  "ac1b86187fa9ca8d60186ed4e08239d4ad2f6c12817746e76a28f638731474e3.dxbc": {
+    "sha256": "ac1b86187fa9ca8d60186ed4e08239d4ad2f6c12817746e76a28f638731474e3",
+    "bytes": 5828,
+    "original": "ac1b86187fa9ca8d60186ed4e08239d4ad2f6c12817746e76a28f638731474e3.dxbc"
+  },
+  "1157140b8bee40b478fee5c28aef65e45fa8e56307d517680fd90eff27b0cd6e.dxbc": {
+    "sha256": "1157140b8bee40b478fee5c28aef65e45fa8e56307d517680fd90eff27b0cd6e",
+    "bytes": 3764,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/1157140b8bee40b478fee5c28aef65e45fa8e56307d517680fd90eff27b0cd6e.dxbc"
+  },
+  "f50173b9c73d1e5cbde5ef8ca8381682d65a75578d2cdfce65a90562b094e2fd.dxbc": {
+    "sha256": "f50173b9c73d1e5cbde5ef8ca8381682d65a75578d2cdfce65a90562b094e2fd",
+    "bytes": 3340,
+    "original": "f50173b9c73d1e5cbde5ef8ca8381682d65a75578d2cdfce65a90562b094e2fd.dxbc"
+  },
+  "ec0a2dded4ac01eaa741dd57d077a565d73e5f352d6fb90584def617389bbb1c.dxbc": {
+    "sha256": "ec0a2dded4ac01eaa741dd57d077a565d73e5f352d6fb90584def617389bbb1c",
+    "bytes": 3340,
+    "original": "ec0a2dded4ac01eaa741dd57d077a565d73e5f352d6fb90584def617389bbb1c.dxbc"
+  },
+  "0e33a310b6d36973092dcec6e374a250fe7ac7b16ae2a0a066a905b859673b87.dxbc": {
+    "sha256": "0e33a310b6d36973092dcec6e374a250fe7ac7b16ae2a0a066a905b859673b87",
+    "bytes": 7852,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/0e33a310b6d36973092dcec6e374a250fe7ac7b16ae2a0a066a905b859673b87.dxbc"
+  },
+  "d670b7224d2fd3e5ed983e372b02dce2e7e372378bdd8acdbab6d7ba86acd8ac.dxbc": {
+    "sha256": "d670b7224d2fd3e5ed983e372b02dce2e7e372378bdd8acdbab6d7ba86acd8ac",
+    "bytes": 7196,
+    "original": "d670b7224d2fd3e5ed983e372b02dce2e7e372378bdd8acdbab6d7ba86acd8ac.dxbc"
+  },
+  "932a12904f941233b3c1f9a53aa2ff83f5a11f84c11667ac2e7bd8882918ef95.dxbc": {
+    "sha256": "932a12904f941233b3c1f9a53aa2ff83f5a11f84c11667ac2e7bd8882918ef95",
+    "bytes": 7196,
+    "original": "932a12904f941233b3c1f9a53aa2ff83f5a11f84c11667ac2e7bd8882918ef95.dxbc"
+  },
+  "0229617b391076a284319b9c619ff818432b3c5b263619a539baa39fd89ff340.dxbc": {
+    "sha256": "0229617b391076a284319b9c619ff818432b3c5b263619a539baa39fd89ff340",
+    "bytes": 7276,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/0229617b391076a284319b9c619ff818432b3c5b263619a539baa39fd89ff340.dxbc"
+  },
+  "e22e813916292c553510f9c88cf031edd35b1a6746f9ac27958a4fb253fc46b6.dxbc": {
+    "sha256": "e22e813916292c553510f9c88cf031edd35b1a6746f9ac27958a4fb253fc46b6",
+    "bytes": 6888,
+    "original": "e22e813916292c553510f9c88cf031edd35b1a6746f9ac27958a4fb253fc46b6.dxbc"
+  },
+  "598c862ea00f4f149c80a338ebc41b5e106f68ff02282a23ffffcc6b6a93a3b5.dxbc": {
+    "sha256": "598c862ea00f4f149c80a338ebc41b5e106f68ff02282a23ffffcc6b6a93a3b5",
+    "bytes": 6888,
+    "original": "598c862ea00f4f149c80a338ebc41b5e106f68ff02282a23ffffcc6b6a93a3b5.dxbc"
+  },
+  "13119f70af00619d5390ca18f17a61167c8a9ef834fe9396cfc8d9cc82d8336b.dxbc": {
+    "sha256": "13119f70af00619d5390ca18f17a61167c8a9ef834fe9396cfc8d9cc82d8336b",
+    "bytes": 7180,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/13119f70af00619d5390ca18f17a61167c8a9ef834fe9396cfc8d9cc82d8336b.dxbc"
+  },
+  "40c5a0af35ec04d289c61bcb26d6acc699f857ecaa8618612658faf3b1d8f4d5.dxbc": {
+    "sha256": "40c5a0af35ec04d289c61bcb26d6acc699f857ecaa8618612658faf3b1d8f4d5",
+    "bytes": 6524,
+    "original": "40c5a0af35ec04d289c61bcb26d6acc699f857ecaa8618612658faf3b1d8f4d5.dxbc"
+  },
+  "971c3f85f155db6c65d7f521becc971ac9a128d87dea36368a53c4fd2ab0b592.dxbc": {
+    "sha256": "971c3f85f155db6c65d7f521becc971ac9a128d87dea36368a53c4fd2ab0b592",
+    "bytes": 6524,
+    "original": "971c3f85f155db6c65d7f521becc971ac9a128d87dea36368a53c4fd2ab0b592.dxbc"
+  },
+  "15e27cf89689964cf6335379dd1ee7c6ca9fb9c427be8460327bb55ff869df12.dxbc": {
+    "sha256": "15e27cf89689964cf6335379dd1ee7c6ca9fb9c427be8460327bb55ff869df12",
+    "bytes": 6076,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/15e27cf89689964cf6335379dd1ee7c6ca9fb9c427be8460327bb55ff869df12.dxbc"
+  },
+  "3a7c8220ea970e2902a8bf929d5d326b27fac7551ca6bb0c24d18fc1c862aca2.dxbc": {
+    "sha256": "3a7c8220ea970e2902a8bf929d5d326b27fac7551ca6bb0c24d18fc1c862aca2",
+    "bytes": 5504,
+    "original": "3a7c8220ea970e2902a8bf929d5d326b27fac7551ca6bb0c24d18fc1c862aca2.dxbc"
+  },
+  "83a8f85b44e7e578c5b3c846072ca13f57b7714983886b134ad7bd9b826b9a0d.dxbc": {
+    "sha256": "83a8f85b44e7e578c5b3c846072ca13f57b7714983886b134ad7bd9b826b9a0d",
+    "bytes": 5504,
+    "original": "83a8f85b44e7e578c5b3c846072ca13f57b7714983886b134ad7bd9b826b9a0d.dxbc"
+  },
+  "19182544fbdb3c90b9f243a4165dade4004707aed585cbfab23351d56ce0b515.dxbc": {
+    "sha256": "19182544fbdb3c90b9f243a4165dade4004707aed585cbfab23351d56ce0b515",
+    "bytes": 6632,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/19182544fbdb3c90b9f243a4165dade4004707aed585cbfab23351d56ce0b515.dxbc"
+  },
+  "c08509e1cc4176766c94b6daccfb3c5119b3dacfeec34ed6b0500fd278caf6fd.dxbc": {
+    "sha256": "c08509e1cc4176766c94b6daccfb3c5119b3dacfeec34ed6b0500fd278caf6fd",
+    "bytes": 5944,
+    "original": "c08509e1cc4176766c94b6daccfb3c5119b3dacfeec34ed6b0500fd278caf6fd.dxbc"
+  },
+  "cb8ec09ddd6c2d76c2681c8ef6f68405face0bb6f658a4f6ae3e913b3f8f9ff2.dxbc": {
+    "sha256": "cb8ec09ddd6c2d76c2681c8ef6f68405face0bb6f658a4f6ae3e913b3f8f9ff2",
+    "bytes": 5944,
+    "original": "cb8ec09ddd6c2d76c2681c8ef6f68405face0bb6f658a4f6ae3e913b3f8f9ff2.dxbc"
+  },
+  "34a92e831d35fdd8c3e70acb18c84dddee9ba4486b80fcf1d5f6f7b458c1eccd.dxbc": {
+    "sha256": "34a92e831d35fdd8c3e70acb18c84dddee9ba4486b80fcf1d5f6f7b458c1eccd",
+    "bytes": 4580,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/34a92e831d35fdd8c3e70acb18c84dddee9ba4486b80fcf1d5f6f7b458c1eccd.dxbc"
+  },
+  "2bef11b3c3b990f9f3d4ad156166d8c9487bab13e9cac13eb2db103a263230f1.dxbc": {
+    "sha256": "2bef11b3c3b990f9f3d4ad156166d8c9487bab13e9cac13eb2db103a263230f1",
+    "bytes": 4212,
+    "original": "2bef11b3c3b990f9f3d4ad156166d8c9487bab13e9cac13eb2db103a263230f1.dxbc"
+  },
+  "7b91d720e3413185c136ed15fccb1f7c2587294934d52591a5307e13ec9780a5.dxbc": {
+    "sha256": "7b91d720e3413185c136ed15fccb1f7c2587294934d52591a5307e13ec9780a5",
+    "bytes": 4212,
+    "original": "7b91d720e3413185c136ed15fccb1f7c2587294934d52591a5307e13ec9780a5.dxbc"
+  },
+  "33bb8d32fcb190a4afd72b2b57b03c7b801bd97dcb128dea642604c7aa2fc3ee.dxbc": {
+    "sha256": "33bb8d32fcb190a4afd72b2b57b03c7b801bd97dcb128dea642604c7aa2fc3ee",
+    "bytes": 6660,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/33bb8d32fcb190a4afd72b2b57b03c7b801bd97dcb128dea642604c7aa2fc3ee.dxbc"
+  },
+  "8d49d2aeca813108ccc08952d866b1bec5d720147144dbeeebaf10d40cd98ee2.dxbc": {
+    "sha256": "8d49d2aeca813108ccc08952d866b1bec5d720147144dbeeebaf10d40cd98ee2",
+    "bytes": 5968,
+    "original": "8d49d2aeca813108ccc08952d866b1bec5d720147144dbeeebaf10d40cd98ee2.dxbc"
+  },
+  "6d6ecd724d236c34e0ffe52d0089380dc3d64f3b14b9768bb622864a31c54e4e.dxbc": {
+    "sha256": "6d6ecd724d236c34e0ffe52d0089380dc3d64f3b14b9768bb622864a31c54e4e",
+    "bytes": 5968,
+    "original": "6d6ecd724d236c34e0ffe52d0089380dc3d64f3b14b9768bb622864a31c54e4e.dxbc"
+  },
+  "34d0583001631281a3710d31105d164e38fc0cf42bda1e637a351031e9e045bd.dxbc": {
+    "sha256": "34d0583001631281a3710d31105d164e38fc0cf42bda1e637a351031e9e045bd",
+    "bytes": 5976,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/34d0583001631281a3710d31105d164e38fc0cf42bda1e637a351031e9e045bd.dxbc"
+  },
+  "a4411af35b6e3d6e32e4012ec6e8a366bf570ec5ea148f2bbf642e86ea8268b6.dxbc": {
+    "sha256": "a4411af35b6e3d6e32e4012ec6e8a366bf570ec5ea148f2bbf642e86ea8268b6",
+    "bytes": 5380,
+    "original": "a4411af35b6e3d6e32e4012ec6e8a366bf570ec5ea148f2bbf642e86ea8268b6.dxbc"
+  },
+  "d49a6f8d9f312a3ca1a8720259d9e4a7f91f0ff71e2244d94ced55a9af348d72.dxbc": {
+    "sha256": "d49a6f8d9f312a3ca1a8720259d9e4a7f91f0ff71e2244d94ced55a9af348d72",
+    "bytes": 5380,
+    "original": "d49a6f8d9f312a3ca1a8720259d9e4a7f91f0ff71e2244d94ced55a9af348d72.dxbc"
+  },
+  "1646e385a4d2238dc4c49ef7728319648b568aa2640fb43a1b49ba96c4bee076.dxbc": {
+    "sha256": "1646e385a4d2238dc4c49ef7728319648b568aa2640fb43a1b49ba96c4bee076",
+    "bytes": 8352,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/1646e385a4d2238dc4c49ef7728319648b568aa2640fb43a1b49ba96c4bee076.dxbc"
+  },
+  "8054cb6d454c2fa731b403834880b2bd643efbb0b5535a33a720cb0dbaf3e28e.dxbc": {
+    "sha256": "8054cb6d454c2fa731b403834880b2bd643efbb0b5535a33a720cb0dbaf3e28e",
+    "bytes": 7956,
+    "original": "8054cb6d454c2fa731b403834880b2bd643efbb0b5535a33a720cb0dbaf3e28e.dxbc"
+  },
+  "21fbabdf8765adc8d0c811b7f8ad0061e6b0a5f3558459fb5d99a4a2fd911282.dxbc": {
+    "sha256": "21fbabdf8765adc8d0c811b7f8ad0061e6b0a5f3558459fb5d99a4a2fd911282",
+    "bytes": 7956,
+    "original": "21fbabdf8765adc8d0c811b7f8ad0061e6b0a5f3558459fb5d99a4a2fd911282.dxbc"
+  },
+  "485277d51502e2e13d1be382162ee5c2f128a8b6d11aab8738f55097076b00bd.dxbc": {
+    "sha256": "485277d51502e2e13d1be382162ee5c2f128a8b6d11aab8738f55097076b00bd",
+    "bytes": 6000,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/485277d51502e2e13d1be382162ee5c2f128a8b6d11aab8738f55097076b00bd.dxbc"
+  },
+  "e99bb43e0c168ab4696f191024a37d64afe1a6d76f9f6fe37f37637fd71d275f.dxbc": {
+    "sha256": "e99bb43e0c168ab4696f191024a37d64afe1a6d76f9f6fe37f37637fd71d275f",
+    "bytes": 5428,
+    "original": "e99bb43e0c168ab4696f191024a37d64afe1a6d76f9f6fe37f37637fd71d275f.dxbc"
+  },
+  "b0e3b056d3e441b05824cda94f982ad10a65d36b14d8756f079e0c4b6782e579.dxbc": {
+    "sha256": "b0e3b056d3e441b05824cda94f982ad10a65d36b14d8756f079e0c4b6782e579",
+    "bytes": 5428,
+    "original": "b0e3b056d3e441b05824cda94f982ad10a65d36b14d8756f079e0c4b6782e579.dxbc"
+  },
+  "365cdaae22133a87db48dab7281adfd18d00f8c48c524bfc193048dcbb6b0a10.dxbc": {
+    "sha256": "365cdaae22133a87db48dab7281adfd18d00f8c48c524bfc193048dcbb6b0a10",
+    "bytes": 8380,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/365cdaae22133a87db48dab7281adfd18d00f8c48c524bfc193048dcbb6b0a10.dxbc"
+  },
+  "dd7f70723d68eff6d6f5b1c2680513bf7a1ac10e93cade3cfbd3e86895b47f79.dxbc": {
+    "sha256": "dd7f70723d68eff6d6f5b1c2680513bf7a1ac10e93cade3cfbd3e86895b47f79",
+    "bytes": 7984,
+    "original": "dd7f70723d68eff6d6f5b1c2680513bf7a1ac10e93cade3cfbd3e86895b47f79.dxbc"
+  },
+  "dcdd098d6a54a0da9fba900e2888ed59efe5bd5859328d72d27b1fbe2878148c.dxbc": {
+    "sha256": "dcdd098d6a54a0da9fba900e2888ed59efe5bd5859328d72d27b1fbe2878148c",
+    "bytes": 7984,
+    "original": "dcdd098d6a54a0da9fba900e2888ed59efe5bd5859328d72d27b1fbe2878148c.dxbc"
+  },
+  "389294306b5cde5c26b37674026c2cc467660565b0754403f90291670b9d5181.dxbc": {
+    "sha256": "389294306b5cde5c26b37674026c2cc467660565b0754403f90291670b9d5181",
+    "bytes": 13996,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/389294306b5cde5c26b37674026c2cc467660565b0754403f90291670b9d5181.dxbc"
+  },
+  "10a7552df576d3b2934ab6a86fb17236213bdebbc93c87311a5fb9b54e0491e7.dxbc": {
+    "sha256": "10a7552df576d3b2934ab6a86fb17236213bdebbc93c87311a5fb9b54e0491e7",
+    "bytes": 13604,
+    "original": "10a7552df576d3b2934ab6a86fb17236213bdebbc93c87311a5fb9b54e0491e7.dxbc"
+  },
+  "7a6d39b8dda17ad03c653c68fa0fa476cc3d7d687d9950fb4cc0623fcc9e840e.dxbc": {
+    "sha256": "7a6d39b8dda17ad03c653c68fa0fa476cc3d7d687d9950fb4cc0623fcc9e840e",
+    "bytes": 13680,
+    "original": "7a6d39b8dda17ad03c653c68fa0fa476cc3d7d687d9950fb4cc0623fcc9e840e.dxbc"
+  },
+  "3ab7f101928caf002fa4a9cda798b5c75428ff4dc0063918ab08b6fddfa75c6b.dxbc": {
+    "sha256": "3ab7f101928caf002fa4a9cda798b5c75428ff4dc0063918ab08b6fddfa75c6b",
+    "bytes": 8772,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/3ab7f101928caf002fa4a9cda798b5c75428ff4dc0063918ab08b6fddfa75c6b.dxbc"
+  },
+  "6fd8e2b43253bff1d1e6614fb2e6d5ca56c66c2cdb58afad789f49738eb5ef12.dxbc": {
+    "sha256": "6fd8e2b43253bff1d1e6614fb2e6d5ca56c66c2cdb58afad789f49738eb5ef12",
+    "bytes": 8396,
+    "original": "6fd8e2b43253bff1d1e6614fb2e6d5ca56c66c2cdb58afad789f49738eb5ef12.dxbc"
+  },
+  "8aaed31b64a067548e02e82aca1a6b31d068068beaa9ca644da75aacc309968a.dxbc": {
+    "sha256": "8aaed31b64a067548e02e82aca1a6b31d068068beaa9ca644da75aacc309968a",
+    "bytes": 8396,
+    "original": "8aaed31b64a067548e02e82aca1a6b31d068068beaa9ca644da75aacc309968a.dxbc"
+  },
+  "547f6275c51177037c9358eccf32d969ec2a2606002fa3b5e50f223bea2ec2af.dxbc": {
+    "sha256": "547f6275c51177037c9358eccf32d969ec2a2606002fa3b5e50f223bea2ec2af",
+    "bytes": 6476,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/547f6275c51177037c9358eccf32d969ec2a2606002fa3b5e50f223bea2ec2af.dxbc"
+  },
+  "bf984948eb989f5e9daf144ab86c38efb520649d0a334822c0d28ae068b15708.dxbc": {
+    "sha256": "bf984948eb989f5e9daf144ab86c38efb520649d0a334822c0d28ae068b15708",
+    "bytes": 5884,
+    "original": "bf984948eb989f5e9daf144ab86c38efb520649d0a334822c0d28ae068b15708.dxbc"
+  },
+  "81acfd02176c9641b054c2598831d8bbf068571f7b72578099f5a685121eb95a.dxbc": {
+    "sha256": "81acfd02176c9641b054c2598831d8bbf068571f7b72578099f5a685121eb95a",
+    "bytes": 5884,
+    "original": "81acfd02176c9641b054c2598831d8bbf068571f7b72578099f5a685121eb95a.dxbc"
+  },
+  "5d6e5540d29bb6b5966ff71c5bbb6f3f3f69741e47c56e97f38c1e8a2a5d33ff.dxbc": {
+    "sha256": "5d6e5540d29bb6b5966ff71c5bbb6f3f3f69741e47c56e97f38c1e8a2a5d33ff",
+    "bytes": 7448,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/5d6e5540d29bb6b5966ff71c5bbb6f3f3f69741e47c56e97f38c1e8a2a5d33ff.dxbc"
+  },
+  "f0864cfffdf7b26c1816689e15c6cfd88517b3267ec675a556172c6317e9c43a.dxbc": {
+    "sha256": "f0864cfffdf7b26c1816689e15c6cfd88517b3267ec675a556172c6317e9c43a",
+    "bytes": 6732,
+    "original": "f0864cfffdf7b26c1816689e15c6cfd88517b3267ec675a556172c6317e9c43a.dxbc"
+  },
+  "8d0f5e65ce4b44b6a805535890a6d7ebfce0c94a795c9641cfe82ca1d19a3bf6.dxbc": {
+    "sha256": "8d0f5e65ce4b44b6a805535890a6d7ebfce0c94a795c9641cfe82ca1d19a3bf6",
+    "bytes": 6732,
+    "original": "8d0f5e65ce4b44b6a805535890a6d7ebfce0c94a795c9641cfe82ca1d19a3bf6.dxbc"
+  },
+  "60d69450de4dc2d6fbdb966db60732e19528919822622c738c173a313c38ad91.dxbc": {
+    "sha256": "60d69450de4dc2d6fbdb966db60732e19528919822622c738c173a313c38ad91",
+    "bytes": 6732,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/60d69450de4dc2d6fbdb966db60732e19528919822622c738c173a313c38ad91.dxbc"
+  },
+  "e33ed97204c032907999e805afe74882e4aeb3acfa8a8e6ba7f936237b171cbe.dxbc": {
+    "sha256": "e33ed97204c032907999e805afe74882e4aeb3acfa8a8e6ba7f936237b171cbe",
+    "bytes": 6136,
+    "original": "e33ed97204c032907999e805afe74882e4aeb3acfa8a8e6ba7f936237b171cbe.dxbc"
+  },
+  "c3b50874ad901b0038bafbca98aeec064938b06424af9374588845713e8736e2.dxbc": {
+    "sha256": "c3b50874ad901b0038bafbca98aeec064938b06424af9374588845713e8736e2",
+    "bytes": 6136,
+    "original": "c3b50874ad901b0038bafbca98aeec064938b06424af9374588845713e8736e2.dxbc"
+  },
+  "567021a1b1f9e0a947f006913bb388705f30d36d04565c9da5ebf9d1fbebeb84.dxbc": {
+    "sha256": "567021a1b1f9e0a947f006913bb388705f30d36d04565c9da5ebf9d1fbebeb84",
+    "bytes": 6208,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/567021a1b1f9e0a947f006913bb388705f30d36d04565c9da5ebf9d1fbebeb84.dxbc"
+  },
+  "1a2cc83e4160d4f692e5017ff20a5d1d7ee636b2e759f44c32b6c1e03be4d0e3.dxbc": {
+    "sha256": "1a2cc83e4160d4f692e5017ff20a5d1d7ee636b2e759f44c32b6c1e03be4d0e3",
+    "bytes": 5820,
+    "original": "1a2cc83e4160d4f692e5017ff20a5d1d7ee636b2e759f44c32b6c1e03be4d0e3.dxbc"
+  },
+  "8faf6657a502a5dec4674487936baebce5bd55811b34d47b398edcbad9fade7c.dxbc": {
+    "sha256": "8faf6657a502a5dec4674487936baebce5bd55811b34d47b398edcbad9fade7c",
+    "bytes": 5820,
+    "original": "8faf6657a502a5dec4674487936baebce5bd55811b34d47b398edcbad9fade7c.dxbc"
+  },
+  "6db8c27c0378f9d6dbb324f79a2f845fc2660283e008f21225ced5b67a2eb8b9.dxbc": {
+    "sha256": "6db8c27c0378f9d6dbb324f79a2f845fc2660283e008f21225ced5b67a2eb8b9",
+    "bytes": 3784,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/6db8c27c0378f9d6dbb324f79a2f845fc2660283e008f21225ced5b67a2eb8b9.dxbc"
+  },
+  "35a7aed289454876a3a52c408507468b0b30240068190f2ee2d072b7408098f1.dxbc": {
+    "sha256": "35a7aed289454876a3a52c408507468b0b30240068190f2ee2d072b7408098f1",
+    "bytes": 3352,
+    "original": "35a7aed289454876a3a52c408507468b0b30240068190f2ee2d072b7408098f1.dxbc"
+  },
+  "4413e17e6718f13e2077568313b6877e86357e804ff743aa6cf2425561e0459c.dxbc": {
+    "sha256": "4413e17e6718f13e2077568313b6877e86357e804ff743aa6cf2425561e0459c",
+    "bytes": 3352,
+    "original": "4413e17e6718f13e2077568313b6877e86357e804ff743aa6cf2425561e0459c.dxbc"
+  },
+  "7643c84b7fcc64f20f966a02475cb2d569873813b2db6396458431ba827960cb.dxbc": {
+    "sha256": "7643c84b7fcc64f20f966a02475cb2d569873813b2db6396458431ba827960cb",
+    "bytes": 4556,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/7643c84b7fcc64f20f966a02475cb2d569873813b2db6396458431ba827960cb.dxbc"
+  },
+  "58b092c0deef3436fe6d4e4927f8db28ac7066f89331f9292263849bb6c812d4.dxbc": {
+    "sha256": "58b092c0deef3436fe6d4e4927f8db28ac7066f89331f9292263849bb6c812d4",
+    "bytes": 4132,
+    "original": "58b092c0deef3436fe6d4e4927f8db28ac7066f89331f9292263849bb6c812d4.dxbc"
+  },
+  "aff10e55bea7077cccef478e95456a6ca5bba987d0a9245ab892d669bd669b38.dxbc": {
+    "sha256": "aff10e55bea7077cccef478e95456a6ca5bba987d0a9245ab892d669bd669b38",
+    "bytes": 4132,
+    "original": "aff10e55bea7077cccef478e95456a6ca5bba987d0a9245ab892d669bd669b38.dxbc"
+  },
+  "6559a30b57912a88e6e7c64f5b05b6c130b0b0e03b5ba4d15641e43020aab360.dxbc": {
+    "sha256": "6559a30b57912a88e6e7c64f5b05b6c130b0b0e03b5ba4d15641e43020aab360",
+    "bytes": 7480,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/6559a30b57912a88e6e7c64f5b05b6c130b0b0e03b5ba4d15641e43020aab360.dxbc"
+  },
+  "0579899e8f9c50cbdc7dcf0a9bdef8010bc4ce53a51cc8951cac0d847da2a89c.dxbc": {
+    "sha256": "0579899e8f9c50cbdc7dcf0a9bdef8010bc4ce53a51cc8951cac0d847da2a89c",
+    "bytes": 6764,
+    "original": "0579899e8f9c50cbdc7dcf0a9bdef8010bc4ce53a51cc8951cac0d847da2a89c.dxbc"
+  },
+  "c95a44f36f14d8f2c8c9693e3c6b89f8590879e4196b62ba1f36d401654a7cb9.dxbc": {
+    "sha256": "c95a44f36f14d8f2c8c9693e3c6b89f8590879e4196b62ba1f36d401654a7cb9",
+    "bytes": 6764,
+    "original": "c95a44f36f14d8f2c8c9693e3c6b89f8590879e4196b62ba1f36d401654a7cb9.dxbc"
+  },
+  "7047ac6162645e5af280bf518d07b6b3f3e5010a26c45ed4f41f1ea97dd59950.dxbc": {
+    "sha256": "7047ac6162645e5af280bf518d07b6b3f3e5010a26c45ed4f41f1ea97dd59950",
+    "bytes": 7676,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/7047ac6162645e5af280bf518d07b6b3f3e5010a26c45ed4f41f1ea97dd59950.dxbc"
+  },
+  "875b4d3d68a2feeb05f1e189d1e22616e30b8fb5c836f804a7b98992d92b3571.dxbc": {
+    "sha256": "875b4d3d68a2feeb05f1e189d1e22616e30b8fb5c836f804a7b98992d92b3571",
+    "bytes": 7048,
+    "original": "875b4d3d68a2feeb05f1e189d1e22616e30b8fb5c836f804a7b98992d92b3571.dxbc"
+  },
+  "9fe401b7ad46e8b8490a4d2cd3487e9decfe501a93a37dda9570b40da6091528.dxbc": {
+    "sha256": "9fe401b7ad46e8b8490a4d2cd3487e9decfe501a93a37dda9570b40da6091528",
+    "bytes": 7048,
+    "original": "9fe401b7ad46e8b8490a4d2cd3487e9decfe501a93a37dda9570b40da6091528.dxbc"
+  },
+  "91ebd62fe69463bff0fda1eb5ed8135b3b3a8c5984eb91b3996c805dca4e5607.dxbc": {
+    "sha256": "91ebd62fe69463bff0fda1eb5ed8135b3b3a8c5984eb91b3996c805dca4e5607",
+    "bytes": 4532,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/91ebd62fe69463bff0fda1eb5ed8135b3b3a8c5984eb91b3996c805dca4e5607.dxbc"
+  },
+  "e1719a12a2e2bdfe45b2a86bc0579d57df05cc7871bf640bd93adcadadcbda3a.dxbc": {
+    "sha256": "e1719a12a2e2bdfe45b2a86bc0579d57df05cc7871bf640bd93adcadadcbda3a",
+    "bytes": 4164,
+    "original": "e1719a12a2e2bdfe45b2a86bc0579d57df05cc7871bf640bd93adcadadcbda3a.dxbc"
+  },
+  "db1b099a6b1b5d5ac8b04a3061ac413c715018e14c91049987273df3190dbb0b.dxbc": {
+    "sha256": "db1b099a6b1b5d5ac8b04a3061ac413c715018e14c91049987273df3190dbb0b",
+    "bytes": 4164,
+    "original": "db1b099a6b1b5d5ac8b04a3061ac413c715018e14c91049987273df3190dbb0b.dxbc"
+  },
+  "4a6a5b445216706484b8e89bdd483a4855e6098993fe5c340160385e03c6e4a5.dxbc": {
+    "sha256": "4a6a5b445216706484b8e89bdd483a4855e6098993fe5c340160385e03c6e4a5",
+    "bytes": 14332,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/4a6a5b445216706484b8e89bdd483a4855e6098993fe5c340160385e03c6e4a5.dxbc"
+  },
+  "b8a1957ceb0e5a6d42338da8ceef8abdb7247bf962a4ab191e70be16d4be5ea3.dxbc": {
+    "sha256": "b8a1957ceb0e5a6d42338da8ceef8abdb7247bf962a4ab191e70be16d4be5ea3",
+    "bytes": 13928,
+    "original": "b8a1957ceb0e5a6d42338da8ceef8abdb7247bf962a4ab191e70be16d4be5ea3.dxbc"
+  },
+  "d024cf78bb897aaa83730f7eb6b54d19d444fc71592f460711fdde64a9ebad91.dxbc": {
+    "sha256": "d024cf78bb897aaa83730f7eb6b54d19d444fc71592f460711fdde64a9ebad91",
+    "bytes": 14004,
+    "original": "d024cf78bb897aaa83730f7eb6b54d19d444fc71592f460711fdde64a9ebad91.dxbc"
+  },
+  "8e6a4cad31412b33956ee3a452ca38dbae81c6bf58d2dc7c01991e3c69475846.dxbc": {
+    "sha256": "8e6a4cad31412b33956ee3a452ca38dbae81c6bf58d2dc7c01991e3c69475846",
+    "bytes": 5620,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/8e6a4cad31412b33956ee3a452ca38dbae81c6bf58d2dc7c01991e3c69475846.dxbc"
+  },
+  "c81538174432fc82b9889e346a088fcf4e42216a8d4e11049290dc67cb022ff1.dxbc": {
+    "sha256": "c81538174432fc82b9889e346a088fcf4e42216a8d4e11049290dc67cb022ff1",
+    "bytes": 5024,
+    "original": "c81538174432fc82b9889e346a088fcf4e42216a8d4e11049290dc67cb022ff1.dxbc"
+  },
+  "00d9cf9d26c4e17f1f62b09e85826e8a0572edf192aa1a1ab1fa729c94dc2f69.dxbc": {
+    "sha256": "00d9cf9d26c4e17f1f62b09e85826e8a0572edf192aa1a1ab1fa729c94dc2f69",
+    "bytes": 5024,
+    "original": "00d9cf9d26c4e17f1f62b09e85826e8a0572edf192aa1a1ab1fa729c94dc2f69.dxbc"
+  },
+  "940d4fb12c7dd44f0d25559e2ed9dae6b955006ae2ec67ce77b7bb7ee07161b2.dxbc": {
+    "sha256": "940d4fb12c7dd44f0d25559e2ed9dae6b955006ae2ec67ce77b7bb7ee07161b2",
+    "bytes": 3872,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/940d4fb12c7dd44f0d25559e2ed9dae6b955006ae2ec67ce77b7bb7ee07161b2.dxbc"
+  },
+  "1e0d70a8241d03b6aeccd0e158a8079d6fc43c5e1b2ee7716ab96be5879b43fd.dxbc": {
+    "sha256": "1e0d70a8241d03b6aeccd0e158a8079d6fc43c5e1b2ee7716ab96be5879b43fd",
+    "bytes": 3468,
+    "original": "1e0d70a8241d03b6aeccd0e158a8079d6fc43c5e1b2ee7716ab96be5879b43fd.dxbc"
+  },
+  "1f03a21ded1e17d057f4a1bfe4fc68d627a0fb4baec5bd5ff477a4d1719b43f0.dxbc": {
+    "sha256": "1f03a21ded1e17d057f4a1bfe4fc68d627a0fb4baec5bd5ff477a4d1719b43f0",
+    "bytes": 3468,
+    "original": "1f03a21ded1e17d057f4a1bfe4fc68d627a0fb4baec5bd5ff477a4d1719b43f0.dxbc"
+  },
+  "afde7c0c9013012612685f963991debad0c90b7c6186e1241a6b080dd5cf1be1.dxbc": {
+    "sha256": "afde7c0c9013012612685f963991debad0c90b7c6186e1241a6b080dd5cf1be1",
+    "bytes": 3484,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/afde7c0c9013012612685f963991debad0c90b7c6186e1241a6b080dd5cf1be1.dxbc"
+  },
+  "39e739ae3665285c3606cc6036760f542f2d7bc7e644eaa19cf1536c14e7045d.dxbc": {
+    "sha256": "39e739ae3665285c3606cc6036760f542f2d7bc7e644eaa19cf1536c14e7045d",
+    "bytes": 3116,
+    "original": "39e739ae3665285c3606cc6036760f542f2d7bc7e644eaa19cf1536c14e7045d.dxbc"
+  },
+  "25ddd6e9349c147f9f80fbd027b461910ad4e0bde33308da4719f096980f3dd2.dxbc": {
+    "sha256": "25ddd6e9349c147f9f80fbd027b461910ad4e0bde33308da4719f096980f3dd2",
+    "bytes": 3116,
+    "original": "25ddd6e9349c147f9f80fbd027b461910ad4e0bde33308da4719f096980f3dd2.dxbc"
+  },
+  "b44eef435fcfcc428b906409379583b995b01f7fcdd243d7f6ae3bc2ce7620b3.dxbc": {
+    "sha256": "b44eef435fcfcc428b906409379583b995b01f7fcdd243d7f6ae3bc2ce7620b3",
+    "bytes": 3424,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/b44eef435fcfcc428b906409379583b995b01f7fcdd243d7f6ae3bc2ce7620b3.dxbc"
+  },
+  "d2bf8cc62b9e884a1577385b6ae4841e659531a98713adc0dee6115fdb2d08c3.dxbc": {
+    "sha256": "d2bf8cc62b9e884a1577385b6ae4841e659531a98713adc0dee6115fdb2d08c3",
+    "bytes": 3000,
+    "original": "d2bf8cc62b9e884a1577385b6ae4841e659531a98713adc0dee6115fdb2d08c3.dxbc"
+  },
+  "5e544c0ddef634d205b1c26a1429e36a609e2ce6709dce85a50fa744b78343f6.dxbc": {
+    "sha256": "5e544c0ddef634d205b1c26a1429e36a609e2ce6709dce85a50fa744b78343f6",
+    "bytes": 3000,
+    "original": "5e544c0ddef634d205b1c26a1429e36a609e2ce6709dce85a50fa744b78343f6.dxbc"
+  },
+  "b29b82bb9d9de371268d6aa9edb3b5f7260ab64eaf52a92e15c8886b266ba7ce.dxbc": {
+    "sha256": "b29b82bb9d9de371268d6aa9edb3b5f7260ab64eaf52a92e15c8886b266ba7ce",
+    "bytes": 6436,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/b29b82bb9d9de371268d6aa9edb3b5f7260ab64eaf52a92e15c8886b266ba7ce.dxbc"
+  },
+  "85ca2a6c75a89a5b357f070ad96c05283df26c4fc597dac6593b4fabc0fa758c.dxbc": {
+    "sha256": "85ca2a6c75a89a5b357f070ad96c05283df26c4fc597dac6593b4fabc0fa758c",
+    "bytes": 5764,
+    "original": "85ca2a6c75a89a5b357f070ad96c05283df26c4fc597dac6593b4fabc0fa758c.dxbc"
+  },
+  "8cbfe0cb617d9230475f8ed30a69f048c609fcb1bbd9839b41d662cc96fd07b8.dxbc": {
+    "sha256": "8cbfe0cb617d9230475f8ed30a69f048c609fcb1bbd9839b41d662cc96fd07b8",
+    "bytes": 5764,
+    "original": "8cbfe0cb617d9230475f8ed30a69f048c609fcb1bbd9839b41d662cc96fd07b8.dxbc"
+  },
+  "aa384cd9b86690ab88900f5c3c17fe7a17ad435afc75f3f0fffb344791a8b773.dxbc": {
+    "sha256": "aa384cd9b86690ab88900f5c3c17fe7a17ad435afc75f3f0fffb344791a8b773",
+    "bytes": 6408,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/aa384cd9b86690ab88900f5c3c17fe7a17ad435afc75f3f0fffb344791a8b773.dxbc"
+  },
+  "34a6f4e872b557f062ba66c2fffb3a6865057a0d286ff718c273a2040d24379e.dxbc": {
+    "sha256": "34a6f4e872b557f062ba66c2fffb3a6865057a0d286ff718c273a2040d24379e",
+    "bytes": 5816,
+    "original": "34a6f4e872b557f062ba66c2fffb3a6865057a0d286ff718c273a2040d24379e.dxbc"
+  },
+  "6c2a2da88de24bf4fd4d12c29146cd1748d7640e1142a545ec234bac721386f7.dxbc": {
+    "sha256": "6c2a2da88de24bf4fd4d12c29146cd1748d7640e1142a545ec234bac721386f7",
+    "bytes": 5816,
+    "original": "6c2a2da88de24bf4fd4d12c29146cd1748d7640e1142a545ec234bac721386f7.dxbc"
+  },
+  "9b50f49b544f69f851238134c39e141cc3ad3aff92a7aa8ef5f1d19a472f9d26.dxbc": {
+    "sha256": "9b50f49b544f69f851238134c39e141cc3ad3aff92a7aa8ef5f1d19a472f9d26",
+    "bytes": 6600,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/9b50f49b544f69f851238134c39e141cc3ad3aff92a7aa8ef5f1d19a472f9d26.dxbc"
+  },
+  "cd917b4114f9a8b3c5a3510b765a019d1fb447a25ff3b1ced8a068d9eaa18e3f.dxbc": {
+    "sha256": "cd917b4114f9a8b3c5a3510b765a019d1fb447a25ff3b1ced8a068d9eaa18e3f",
+    "bytes": 5812,
+    "original": "cd917b4114f9a8b3c5a3510b765a019d1fb447a25ff3b1ced8a068d9eaa18e3f.dxbc"
+  },
+  "90f955276270a81becb578a2a752d107d63d30f59a8cadbb1f7c0c527d52a828.dxbc": {
+    "sha256": "90f955276270a81becb578a2a752d107d63d30f59a8cadbb1f7c0c527d52a828",
+    "bytes": 5812,
+    "original": "90f955276270a81becb578a2a752d107d63d30f59a8cadbb1f7c0c527d52a828.dxbc"
+  },
+  "b5a4bbe985c1fc2274464f8a942f4da81f98d1047671bc5ed254bbe68672ba02.dxbc": {
+    "sha256": "b5a4bbe985c1fc2274464f8a942f4da81f98d1047671bc5ed254bbe68672ba02",
+    "bytes": 6020,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/b5a4bbe985c1fc2274464f8a942f4da81f98d1047671bc5ed254bbe68672ba02.dxbc"
+  },
+  "da0996426c9e2b59c9af906cbdc6bbb9a5f0decff044087d88fd93a08e0177df.dxbc": {
+    "sha256": "da0996426c9e2b59c9af906cbdc6bbb9a5f0decff044087d88fd93a08e0177df",
+    "bytes": 5448,
+    "original": "da0996426c9e2b59c9af906cbdc6bbb9a5f0decff044087d88fd93a08e0177df.dxbc"
+  },
+  "44f2ce9c3c8af775b215b9cbc638a6f14cb36c2c481f9ce55edc68aa9bb88741.dxbc": {
+    "sha256": "44f2ce9c3c8af775b215b9cbc638a6f14cb36c2c481f9ce55edc68aa9bb88741",
+    "bytes": 5448,
+    "original": "44f2ce9c3c8af775b215b9cbc638a6f14cb36c2c481f9ce55edc68aa9bb88741.dxbc"
+  },
+  "c9abf90102b00e187ad997a549438b5568d74c0b10ab710e04bfc52d7d959374.dxbc": {
+    "sha256": "c9abf90102b00e187ad997a549438b5568d74c0b10ab710e04bfc52d7d959374",
+    "bytes": 6076,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/c9abf90102b00e187ad997a549438b5568d74c0b10ab710e04bfc52d7d959374.dxbc"
+  },
+  "6d3e51591ecc3768b67d8df42977054efda652709f6c8b7c4699c2c02c39ba36.dxbc": {
+    "sha256": "6d3e51591ecc3768b67d8df42977054efda652709f6c8b7c4699c2c02c39ba36",
+    "bytes": 5480,
+    "original": "6d3e51591ecc3768b67d8df42977054efda652709f6c8b7c4699c2c02c39ba36.dxbc"
+  },
+  "b0df49681922185e46d607800f6c376f8c6760f9b2bdf2858f880a2c44fc0ea3.dxbc": {
+    "sha256": "b0df49681922185e46d607800f6c376f8c6760f9b2bdf2858f880a2c44fc0ea3",
+    "bytes": 5480,
+    "original": "b0df49681922185e46d607800f6c376f8c6760f9b2bdf2858f880a2c44fc0ea3.dxbc"
+  },
+  "c6bafb85f583d6af527f37113a2f6e5a65959749db22d1f45693b865a4b48c47.dxbc": {
+    "sha256": "c6bafb85f583d6af527f37113a2f6e5a65959749db22d1f45693b865a4b48c47",
+    "bytes": 5764,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/c6bafb85f583d6af527f37113a2f6e5a65959749db22d1f45693b865a4b48c47.dxbc"
+  },
+  "49b4c3354477f0ea8cef8fa6a56e923cea31dc71af9066af2f6d93191fe456b7.dxbc": {
+    "sha256": "49b4c3354477f0ea8cef8fa6a56e923cea31dc71af9066af2f6d93191fe456b7",
+    "bytes": 5192,
+    "original": "49b4c3354477f0ea8cef8fa6a56e923cea31dc71af9066af2f6d93191fe456b7.dxbc"
+  },
+  "4cc2abdae20f624ca84673986736f40d888e3400cd57ebd850a0db67c3bef66a.dxbc": {
+    "sha256": "4cc2abdae20f624ca84673986736f40d888e3400cd57ebd850a0db67c3bef66a",
+    "bytes": 5192,
+    "original": "4cc2abdae20f624ca84673986736f40d888e3400cd57ebd850a0db67c3bef66a.dxbc"
+  },
+  "d73502ad118c3187fc70c603be4047566c30113dff71ee3d711a5d43a2db657d.dxbc": {
+    "sha256": "d73502ad118c3187fc70c603be4047566c30113dff71ee3d711a5d43a2db657d",
+    "bytes": 5644,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/d73502ad118c3187fc70c603be4047566c30113dff71ee3d711a5d43a2db657d.dxbc"
+  },
+  "a022fd7feaad157e5a2aca69fb5fbc03ef3a5ba614517c518951dec706464830.dxbc": {
+    "sha256": "a022fd7feaad157e5a2aca69fb5fbc03ef3a5ba614517c518951dec706464830",
+    "bytes": 5072,
+    "original": "a022fd7feaad157e5a2aca69fb5fbc03ef3a5ba614517c518951dec706464830.dxbc"
+  },
+  "09bd950e6aacb9ded01c621907f46a083f4a9f0c87e11132c2d3afe302a5cdb3.dxbc": {
+    "sha256": "09bd950e6aacb9ded01c621907f46a083f4a9f0c87e11132c2d3afe302a5cdb3",
+    "bytes": 5072,
+    "original": "09bd950e6aacb9ded01c621907f46a083f4a9f0c87e11132c2d3afe302a5cdb3.dxbc"
+  },
+  "fb023ee61532acf65df07ff78d1fa8678573d85291aa8cbead3f20d1fb45ff74.dxbc": {
+    "sha256": "fb023ee61532acf65df07ff78d1fa8678573d85291aa8cbead3f20d1fb45ff74",
+    "bytes": 5744,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/fb023ee61532acf65df07ff78d1fa8678573d85291aa8cbead3f20d1fb45ff74.dxbc"
+  },
+  "e4178e3876a934ba97965adff81e53756c89b2fe645e83d7cf61910233e24234.dxbc": {
+    "sha256": "e4178e3876a934ba97965adff81e53756c89b2fe645e83d7cf61910233e24234",
+    "bytes": 5172,
+    "original": "e4178e3876a934ba97965adff81e53756c89b2fe645e83d7cf61910233e24234.dxbc"
+  },
+  "e4165cdf0579382816706c75a46c2ec6c39129747fbc34cbee6426f82f6649df.dxbc": {
+    "sha256": "e4165cdf0579382816706c75a46c2ec6c39129747fbc34cbee6426f82f6649df",
+    "bytes": 5172,
+    "original": "e4165cdf0579382816706c75a46c2ec6c39129747fbc34cbee6426f82f6649df.dxbc"
+  },
+  "f89dd2f56a040be9f9157a5bb7831a05bddd69a5e022636561706de5ba55403e.dxbc": {
+    "sha256": "f89dd2f56a040be9f9157a5bb7831a05bddd69a5e022636561706de5ba55403e",
+    "bytes": 5752,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/f89dd2f56a040be9f9157a5bb7831a05bddd69a5e022636561706de5ba55403e.dxbc"
+  },
+  "e4e80004c750a495877b386fd7fae71eafba1b4341ba4ff5a64ec2fb8bb8ea41.dxbc": {
+    "sha256": "e4e80004c750a495877b386fd7fae71eafba1b4341ba4ff5a64ec2fb8bb8ea41",
+    "bytes": 5364,
+    "original": "e4e80004c750a495877b386fd7fae71eafba1b4341ba4ff5a64ec2fb8bb8ea41.dxbc"
+  },
+  "1f86370a3d5dcb6309562197076267670a77a382b5bf201a2e87111afd76251d.dxbc": {
+    "sha256": "1f86370a3d5dcb6309562197076267670a77a382b5bf201a2e87111afd76251d",
+    "bytes": 5364,
+    "original": "1f86370a3d5dcb6309562197076267670a77a382b5bf201a2e87111afd76251d.dxbc"
+  },
+  "fb6de167ffafd7c00b62c46f820c144e80658a3fe14effd9febb63131ec98e16.dxbc": {
+    "sha256": "fb6de167ffafd7c00b62c46f820c144e80658a3fe14effd9febb63131ec98e16",
+    "bytes": 3776,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/fb6de167ffafd7c00b62c46f820c144e80658a3fe14effd9febb63131ec98e16.dxbc"
+  },
+  "1060f330a17f9381db981916e73ab188906202b42915a0b96361b51190abce86.dxbc": {
+    "sha256": "1060f330a17f9381db981916e73ab188906202b42915a0b96361b51190abce86",
+    "bytes": 3352,
+    "original": "1060f330a17f9381db981916e73ab188906202b42915a0b96361b51190abce86.dxbc"
+  },
+  "5d8a364116f639385916ac0eaa3a5eb817d9f11643260407c6744154a0fc481b.dxbc": {
+    "sha256": "5d8a364116f639385916ac0eaa3a5eb817d9f11643260407c6744154a0fc481b",
+    "bytes": 3352,
+    "original": "5d8a364116f639385916ac0eaa3a5eb817d9f11643260407c6744154a0fc481b.dxbc"
+  },
+  "c617930eaa1445e8dea6f0e59f7456cee4a0a6379af8b8d51b54a0b9f69b5eb9.dxbc": {
+    "sha256": "c617930eaa1445e8dea6f0e59f7456cee4a0a6379af8b8d51b54a0b9f69b5eb9",
+    "bytes": 8744,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/c617930eaa1445e8dea6f0e59f7456cee4a0a6379af8b8d51b54a0b9f69b5eb9.dxbc"
+  },
+  "f8d27119d56f22b878e9daf4ecd734731d6fa59c230651383f57ea3b16edddad.dxbc": {
+    "sha256": "f8d27119d56f22b878e9daf4ecd734731d6fa59c230651383f57ea3b16edddad",
+    "bytes": 8368,
+    "original": "f8d27119d56f22b878e9daf4ecd734731d6fa59c230651383f57ea3b16edddad.dxbc"
+  },
+  "df77a780251076ec90461c52dadbe4de8562158018aedb3aa5d986f60050ffa6.dxbc": {
+    "sha256": "df77a780251076ec90461c52dadbe4de8562158018aedb3aa5d986f60050ffa6",
+    "bytes": 8368,
+    "original": "df77a780251076ec90461c52dadbe4de8562158018aedb3aa5d986f60050ffa6.dxbc"
+  },
+  "e72e7106d8e8aeb5901b1b9854ac658fb25c6ce17308bfb7beb08a5032350167.dxbc": {
+    "sha256": "e72e7106d8e8aeb5901b1b9854ac658fb25c6ce17308bfb7beb08a5032350167",
+    "bytes": 10136,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/e72e7106d8e8aeb5901b1b9854ac658fb25c6ce17308bfb7beb08a5032350167.dxbc"
+  },
+  "60b09a971780f0984e9205133ab02341d44450ab56c8b885cd2a98f4aaa9085e.dxbc": {
+    "sha256": "60b09a971780f0984e9205133ab02341d44450ab56c8b885cd2a98f4aaa9085e",
+    "bytes": 9760,
+    "original": "60b09a971780f0984e9205133ab02341d44450ab56c8b885cd2a98f4aaa9085e.dxbc"
+  },
+  "56019d94f0ce3300f3aa617fe0f140046975e92321176227eb5ca6e61bce88d2.dxbc": {
+    "sha256": "56019d94f0ce3300f3aa617fe0f140046975e92321176227eb5ca6e61bce88d2",
+    "bytes": 9760,
+    "original": "56019d94f0ce3300f3aa617fe0f140046975e92321176227eb5ca6e61bce88d2.dxbc"
+  },
+  "e2b60e58b8b88ee4a0e4659fc8d4769b771e23f318da305972805a04812261d5.dxbc": {
+    "sha256": "e2b60e58b8b88ee4a0e4659fc8d4769b771e23f318da305972805a04812261d5",
+    "bytes": 47280,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/e2b60e58b8b88ee4a0e4659fc8d4769b771e23f318da305972805a04812261d5.dxbc"
+  },
+  "f16c6ff386d9e0d4615e9c5cef8e8d4f52f98a2fa1e5d5fbf30695480d526efc.dxbc": {
+    "sha256": "f16c6ff386d9e0d4615e9c5cef8e8d4f52f98a2fa1e5d5fbf30695480d526efc",
+    "bytes": 47468,
+    "original": "f16c6ff386d9e0d4615e9c5cef8e8d4f52f98a2fa1e5d5fbf30695480d526efc.dxbc"
+  },
+  "25e2b30d1275d75fcc34ba83511833493d523ef95f7a3139b999807b57154a36.dxbc": {
+    "sha256": "25e2b30d1275d75fcc34ba83511833493d523ef95f7a3139b999807b57154a36",
+    "bytes": 47444,
+    "original": "25e2b30d1275d75fcc34ba83511833493d523ef95f7a3139b999807b57154a36.dxbc"
+  },
+  "d7653261e18ac7163c17fae0f4d9e0b2ea3fe252d19ab9e4756ce945a5c8fb26.dxbc": {
+    "sha256": "d7653261e18ac7163c17fae0f4d9e0b2ea3fe252d19ab9e4756ce945a5c8fb26",
+    "bytes": 64160,
+    "original": "OpenCompositeSkyrimVR/tests/artifacts/v132-native-catalog/20261002-175833-526307/runtime/catalog-110604-1790982775685-dxbc/d7653261e18ac7163c17fae0f4d9e0b2ea3fe252d19ab9e4756ce945a5c8fb26.dxbc"
+  },
+  "4096b89f3c9e61a44b8a255fcfec52b6a6d355cf3d269f8fdf4ff671df43de20.dxbc": {
+    "sha256": "4096b89f3c9e61a44b8a255fcfec52b6a6d355cf3d269f8fdf4ff671df43de20",
+    "bytes": 64356,
+    "original": "4096b89f3c9e61a44b8a255fcfec52b6a6d355cf3d269f8fdf4ff671df43de20.dxbc"
+  },
+  "1cb2b76f766223ce0ae041568e7685481dfbdb4eca25281cfae85290eff4fc8c.dxbc": {
+    "sha256": "1cb2b76f766223ce0ae041568e7685481dfbdb4eca25281cfae85290eff4fc8c",
+    "bytes": 64376,
+    "original": "1cb2b76f766223ce0ae041568e7685481dfbdb4eca25281cfae85290eff4fc8c.dxbc"
+  },
+  "cb563ad2508fb9f27b86610baf07b3512a1c03500caee18325c02c2a5edd3f47.dll": {
+    "sha256": "cb563ad2508fb9f27b86610baf07b3512a1c03500caee18325c02c2a5edd3f47",
+    "bytes": 4991488,
+    "original": "OpenCompositeInput- Skyrim SKSE/OpenCompositeInput/build/vs/Release/OpenCompositeInput.dll"
+  },
+  "8b8e5742147af9087d366df330faca13441e0670de22c7f3be672688c3ead428.dll": {
+    "sha256": "8b8e5742147af9087d366df330faca13441e0670de22c7f3be672688c3ead428",
+    "bytes": 7930880,
+    "original": "openvr_api.dll"
+  }
+}

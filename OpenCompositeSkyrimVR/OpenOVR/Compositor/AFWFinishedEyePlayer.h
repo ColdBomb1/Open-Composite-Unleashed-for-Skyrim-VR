@@ -7,12 +7,16 @@ using afw_finished_world::Bytecode;
 using afw_finished_world::Images;
 using afw_finished_world::Plane;
 template<class T> using Ptr=afw_finished_world::Ptr<T>;
-struct Programs {Bytecode vertex,color,compose,background,edgeCompose,edgeBackground;};
+struct Programs {Bytecode vertex,color,compose,background,edgeCompose,edgeBackground,packedCompose;};
 struct Projection {std::array<float,24> values{};};
 struct ColorParameters {std::array<float,40> values{};uint32_t width=0,height=0,history=0,padding=0;std::array<float,4> depthRange{};};
 struct Crop {uint32_t x=0,y=0,width=0,height=0,sourceWidth=0,eye=0,ui=0,player=1;};
+// Sealed single-eye UI and a caller-owned stereo output. Only x..x+width is
+// written. This final-output path intentionally has no intermediate depth.
+struct PackedTarget {ID3D11UnorderedAccessView* color=nullptr;ID3D11ShaderResourceView* ui=nullptr;uint32_t x=0;};
+struct PackedCrop {Crop crop;uint32_t uiSourceX=0,outputX=0,padding[2]{};};
 struct Draw {ID3D11Buffer* vertices=nullptr;ID3D11RasterizerState* raster=nullptr;uint32_t offset=0,count=0;float minDepth=0,maxDepth=1;};
-static_assert(sizeof(Projection)==96&&sizeof(ColorParameters)==192&&sizeof(Crop)==32);
+static_assert(sizeof(Projection)==96&&sizeof(ColorParameters)==192&&sizeof(Crop)==32&&sizeof(PackedCrop)==48);
 
 // Reproject retained animated positions and sample finished source colors.
 // No original mesh/material/bone data, native partner image, disk access,
@@ -32,7 +36,7 @@ class Player {
     Ptr<ID3D11RenderTargetView> rtv_;
     Ptr<ID3D11DepthStencilView> dsv_;
     uint32_t w_=0,h_=0,ow_=0,oh_=0;
-    bool prepared_=false,valid_=false,edgeEnabled_=false;
+    bool prepared_=false,valid_=false,edgeEnabled_=false,packedEnabled_=false;
     const char* failure_="not_prepared";
     bool Fail(const char* why){valid_=false;failure_=why;return false;}
     bool Buffer(Ptr<ID3D11Buffer>& b,UINT size){b.Reset();D3D11_BUFFER_DESC d{};d.ByteWidth=size;d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
@@ -51,6 +55,15 @@ class Player {
         return td.Width==w&&td.Height==h&&td.ArraySize==1&&td.MipLevels==1&&td.SampleDesc.Count==1;
     }
     bool Source(const Images& v)const{return View(v.color,w_,h_,DXGI_FORMAT_R8G8B8A8_UNORM)&&View(v.depth,w_,h_,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R24_UNORM_X8_TYPELESS)&&View(v.mask,w_,h_,DXGI_FORMAT_R8_UINT);}
+    bool Target(const PackedTarget& output)const{
+        if(!output.color||(output.x!=0&&output.x!=ow_)||!View(output.ui,w_,h_,DXGI_FORMAT_R8G8B8A8_UNORM))return false;
+        Ptr<ID3D11Device> d;output.color->GetDevice(&d);if(d!=device_)return false;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};output.color->GetDesc(&uv);
+        if(uv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||uv.ViewDimension!=D3D11_UAV_DIMENSION_TEXTURE2D||uv.Texture2D.MipSlice)return false;
+        Ptr<ID3D11Resource> r;output.color->GetResource(&r);Ptr<ID3D11Texture2D> t;if(FAILED(r.As(&t)))return false;
+        D3D11_TEXTURE2D_DESC td{};t->GetDesc(&td);
+        return td.Width==ow_*2&&td.Height==oh_&&td.MipLevels==1&&td.ArraySize==1&&td.SampleDesc.Count==1;
+    }
 public:
     bool Prepare(ID3D11Device* device,const Programs& code,UINT w,UINT h,UINT ow,UINT oh){
         prepared_=valid_=false;
@@ -59,7 +72,10 @@ public:
         edgeEnabled_=code.edgeCompose.data&&code.edgeCompose.size&&code.edgeBackground.data&&code.edgeBackground.size;
         if((code.edgeCompose.data||code.edgeCompose.size||code.edgeBackground.data||code.edgeBackground.size)&&!edgeEnabled_)return Fail("edge_shader_pair");
         if(edgeEnabled_&&(!code.background.data||!code.background.size||w!=ow||h!=oh))return Fail("edge_background_setup");
-        const auto composition=edgeEnabled_?code.edgeCompose:code.compose;
+        packedEnabled_=code.packedCompose.data&&code.packedCompose.size;
+        if((code.packedCompose.data||code.packedCompose.size)&&!packedEnabled_)return Fail("packed_shader");
+        if(packedEnabled_&&(!edgeEnabled_||w!=ow||h!=oh))return Fail("packed_setup");
+        const auto composition=packedEnabled_?code.packedCompose:edgeEnabled_?code.edgeCompose:code.compose;
         context_.Reset();state_.Reset();vertex_.Reset();color_.Reset();compose_.Reset();layout_.Reset();rtv_.Reset();dsv_.Reset();depthState_.Reset();
         Ptr<ID3D11Device1> d;Ptr<ID3D11DeviceContext> c;device->GetImmediateContext(&c);const auto level=device->GetFeatureLevel();
         if(FAILED(device->QueryInterface(IID_PPV_ARGS(&d)))||FAILED(c.As(&context_))||
@@ -67,9 +83,10 @@ public:
         const D3D11_INPUT_ELEMENT_DESC elements[]{{"POSITION",1,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},{"POSITION",2,DXGI_FORMAT_R32G32B32A32_FLOAT,0,16,D3D11_INPUT_PER_VERTEX_DATA,0}};
         if(FAILED(device->CreateVertexShader(code.vertex.data,code.vertex.size,nullptr,&vertex_))||FAILED(device->CreatePixelShader(code.color.data,code.color.size,nullptr,&color_))||
             FAILED(device->CreateComputeShader(composition.data,composition.size,nullptr,&compose_))||FAILED(device->CreateInputLayout(elements,2,code.vertex.data,code.vertex.size,&layout_)))return Fail("shaders");
-        if(!Buffer(projection_,sizeof(Projection))||!Buffer(parameters_,sizeof(ColorParameters))||!Buffer(crop_,sizeof(Crop))||
+        resultColor_={};resultDepth_={};
+        if(!Buffer(projection_,sizeof(Projection))||!Buffer(parameters_,sizeof(ColorParameters))||!Buffer(crop_,sizeof(PackedCrop))||
             !Make(playerColor_,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_RENDER_TARGET)||!Make(playerDepth_,w,h,DXGI_FORMAT_R32_TYPELESS,D3D11_BIND_DEPTH_STENCIL)||
-            !Make(resultColor_,ow,oh,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_UNORDERED_ACCESS)||!Make(resultDepth_,ow,oh,DXGI_FORMAT_R32_FLOAT,D3D11_BIND_UNORDERED_ACCESS))return Fail("allocation");
+            (!packedEnabled_&&(!Make(resultColor_,ow,oh,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_UNORDERED_ACCESS)||!Make(resultDepth_,ow,oh,DXGI_FORMAT_R32_FLOAT,D3D11_BIND_UNORDERED_ACCESS))))return Fail("allocation");
         D3D11_DEPTH_STENCIL_VIEW_DESC zv{};zv.Format=DXGI_FORMAT_D32_FLOAT;zv.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
         D3D11_DEPTH_STENCIL_DESC zs{};zs.DepthEnable=TRUE;zs.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;zs.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
         if(FAILED(device->CreateRenderTargetView(playerColor_.texture.Get(),nullptr,&rtv_))||FAILED(device->CreateDepthStencilView(playerDepth_.texture.Get(),&zv,&dsv_))||FAILED(device->CreateDepthStencilState(&zs,&depthState_)))return Fail("raster_targets");
@@ -77,9 +94,10 @@ public:
         prepared_=true;failure_="not_executed";return true;
     }
     bool Execute(const Projection& projection,const ColorParameters& params,const Crop& crop,const Draw* draws,UINT count,const Images& current,const Images* history,
-        ID3D11ShaderResourceView* worldColor,ID3D11ShaderResourceView* worldDepth,ID3D11ShaderResourceView* ui=nullptr,const afw_finished_world::EdgeEvidence* edge=nullptr){
+        ID3D11ShaderResourceView* worldColor,ID3D11ShaderResourceView* worldDepth,ID3D11ShaderResourceView* ui=nullptr,const afw_finished_world::EdgeEvidence* edge=nullptr,const PackedTarget* packed=nullptr){
         valid_=false;
         if(!prepared_)return Fail("not_prepared");
+        if(packedEnabled_!=bool(packed)||(packed&&(!Target(*packed)||crop.ui||crop.x||crop.y)))return Fail("packed_target");
         if(crop.width!=ow_||crop.height!=oh_||crop.sourceWidth!=w_||uint64_t(crop.x)+ow_>w_||uint64_t(crop.y)+oh_>h_||crop.eye>1||crop.ui>1||crop.player>1||count>48||(count&&!draws)||(!crop.player&&count))return Fail("crop_or_draws");
         if(params.width!=w_||params.height!=h_||params.history>1||params.padding||params.values[38]<0||params.values[38]>.01f||params.values[39]<0||params.values[39]*2+2>=(std::min)(w_,h_))return Fail("parameters");
         if(edgeEnabled_!=bool(edge)||(edge&&!View(edge->confidence,ow_,oh_,DXGI_FORMAT_R8_UNORM)))return Fail("edge_views");
@@ -95,7 +113,8 @@ public:
         Ptr<ID3DDeviceContextState> original;context_->SwapDeviceContextState(state_.Get(),&original);context_->ClearState();
         const float empty[4]{};context_->ClearRenderTargetView(rtv_.Get(),empty);context_->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH,1,0);
         context_->UpdateSubresource(projection_.Get(),0,nullptr,&projection,0,0);context_->UpdateSubresource(parameters_.Get(),0,nullptr,&params,0,0);
-        context_->UpdateSubresource(crop_.Get(),0,nullptr,&crop,0,0);context_->OMSetRenderTargets(1,rtv_.GetAddressOf(),dsv_.Get());context_->OMSetDepthStencilState(depthState_.Get(),0);
+        const PackedCrop composition{crop,0,packed?packed->x:0,{0,0}};
+        context_->UpdateSubresource(crop_.Get(),0,nullptr,&composition,0,0);context_->OMSetRenderTargets(1,rtv_.GetAddressOf(),dsv_.Get());context_->OMSetDepthStencilState(depthState_.Get(),0);
         context_->IASetInputLayout(layout_.Get());context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);context_->VSSetShader(vertex_.Get(),nullptr,0);context_->PSSetShader(color_.Get(),nullptr,0);
         context_->VSSetConstantBuffers(0,1,projection_.GetAddressOf());context_->PSSetConstantBuffers(0,1,parameters_.GetAddressOf());
         ID3D11ShaderResourceView* source[]{current.color,current.depth,current.mask,params.history?history->color:nullptr,params.history?history->depth:nullptr,params.history?history->mask:nullptr};context_->PSSetShaderResources(0,6,source);
@@ -103,8 +122,8 @@ public:
             context_->IASetVertexBuffers(0,1,&vertices,&stride,&item.offset);context_->RSSetState(item.raster);
             const D3D11_VIEWPORT vp{0,0,float(w_),float(h_),item.minDepth,item.maxDepth};context_->RSSetViewports(1,&vp);context_->Draw(item.count,0);}
         context_->ClearState();background_.Execute(context_.Get(),worldColor,worldDepth,edge);context_->ClearState();
-        ID3D11ShaderResourceView* planes[]{worldColor,worldDepth,playerColor_.srv.Get(),playerDepth_.srv.Get(),crop.ui?ui:nullptr};
-        context_->CSSetShaderResources(0,5,planes);ID3D11UnorderedAccessView* outputs[]{resultColor_.uav.Get(),resultDepth_.uav.Get()};context_->CSSetUnorderedAccessViews(0,2,outputs,nullptr);
+        ID3D11ShaderResourceView* planes[]{worldColor,worldDepth,playerColor_.srv.Get(),playerDepth_.srv.Get(),packed?packed->ui:crop.ui?ui:nullptr};
+        context_->CSSetShaderResources(0,5,planes);ID3D11UnorderedAccessView* outputs[]{packed?packed->color:resultColor_.uav.Get(),packed?nullptr:resultDepth_.uav.Get()};context_->CSSetUnorderedAccessViews(0,2,outputs,nullptr);
         background_.Bind(context_.Get());
         if(edge){auto* evidence=edge->confidence;context_->CSSetShaderResources(12,1,&evidence);}
         context_->CSSetConstantBuffers(0,1,crop_.GetAddressOf());context_->CSSetShader(compose_.Get(),nullptr,0);context_->Dispatch((ow_+7)/8,(oh_+7)/8,1);
@@ -113,10 +132,10 @@ public:
     void Invalidate(){valid_=false;}
     bool Matches(ID3D11Device* device,UINT w,UINT h,UINT ow,UINT oh)const{return prepared_&&device_.Get()==device&&w_==w&&h_==h&&ow_==ow&&oh_==oh;}
     const char* Failure()const{return failure_;}
-    const Plane* Color()const{return valid_?&resultColor_:nullptr;}
-    const Plane* Depth()const{return valid_?&resultDepth_:nullptr;}
+    const Plane* Color()const{return valid_&&!packedEnabled_?&resultColor_:nullptr;}
+    const Plane* Depth()const{return valid_&&!packedEnabled_?&resultDepth_:nullptr;}
     const Plane* PlayerColor()const{return valid_?&playerColor_:nullptr;}
     const Plane* PlayerDepth()const{return valid_?&playerDepth_:nullptr;}
-    uint64_t TextureBytes()const{return uint64_t(w_)*h_*8+uint64_t(ow_)*oh_*8;}
+    uint64_t TextureBytes()const{return uint64_t(w_)*h_*8+(packedEnabled_?0:uint64_t(ow_)*oh_*8);}
 };
 }

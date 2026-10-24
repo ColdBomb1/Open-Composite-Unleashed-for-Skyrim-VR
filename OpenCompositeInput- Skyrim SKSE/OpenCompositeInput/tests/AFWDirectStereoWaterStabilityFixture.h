@@ -25,6 +25,7 @@ static JSON WaterStabilityCases(ID3D11Device* d, ID3D11DeviceContext* c, const J
     auto rs=Load(manifest.at("historyPrimaryResolve"));
     fw::Programs programs{{cs.data(),cs.size()},{cg.data(),cg.size()},{rs.data(),rs.size()},
         {hs.data(),hs.size()},{hg.data(),hg.size()},{rs.data(),rs.size()}};
+    programs.cacheUsability=manifest.value("cacheUsability",false);
     fw::World world;Check(world.Prepare(d,programs,W,H),"water stability prepare");
     std::array<float,16> identity{};for(UINT i=0;i<4;++i)identity[i*4+i]=1;
     fw::Parameters p;p.width=p.sourceWidth=W;p.height=p.sourceHeight=H;p.border=8;p.transform=identity;
@@ -36,7 +37,7 @@ static JSON WaterStabilityCases(ID3D11Device* d, ID3D11DeviceContext* c, const J
     // Separately exercise fine, nearly parallel ripples: these constrain motion
     // across wave fronts much better than motion along them (aperture problem).
     afw_finished_material::Motion material;auto materialCode=Load(manifest.at("materialMotion"));
-    Check(material.Prepare(d,{materialCode.data(),materialCode.size()},W,H),"fine water motion prepare");
+    Check(material.Prepare(d,{materialCode.data(),materialCode.size()},W,H,manifest.value("cooperativeMaterial",false)),"fine water motion prepare");
     std::vector<float> constant(N,.8f);c->UpdateSubresource(oz.texture.Get(),0,nullptr,constant.data(),W*4,0);
     c->UpdateSubresource(nz.texture.Get(),0,nullptr,constant.data(),W*4,0);
     afw_finished_material::Inputs mi{oz.view.Get(),oc.view.Get(),pm.view.Get(),wm.view.Get(),nz.view.Get(),nc.view.Get(),pm.view.Get(),wm.view.Get()};

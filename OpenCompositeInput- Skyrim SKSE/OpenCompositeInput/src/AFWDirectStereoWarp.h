@@ -34,7 +34,7 @@ class LiveWarp {
     uint64_t generation_=1,completed_=0,history_=0,playerDraws_=0;
     bool enabled_=false,prepared_=false,active_=false,world_=false,observedWorld_=false,observedUI_=false,previousCameraReady_=false;
     uint64_t uiFrames_=0;
-    bool specializedWorld_=false,historyPrimary_=false;
+    bool specializedWorld_=false,historyPrimary_=false,cooperativeMaterial_=false,fusedFinal_=false;
     PairedEvidence evidence_;
     std::string failure_;
     static Bytes Load(const JSON& p){
@@ -56,8 +56,24 @@ public:
         for(unsigned i=0;i<4;++i){world[i]=Load(manifest.at("world").at(i));player[i]=Load(manifest.at("player").at(i));}
         if(manifest.contains("historySecondaryWorld")){if(manifest.at("historySecondaryWorld").size()!=2)throw std::runtime_error("live_secondary_program_count");
             for(UINT i=0;i<2;++i)world[i]=Load(manifest.at("historySecondaryWorld").at(i));}
+        if(manifest.value("cacheUsability",false))warp_.EnableUsabilityCache();
+        if(manifest.contains("waterFusedResolve")){
+            if(!manifest.contains("historyPrimaryResolve")||!manifest.contains("waterHistoryPrimary"))throw std::runtime_error("live_fused_resolve_contract");
+            warp_.EnableWaterResolve(Load(manifest.at("waterFusedResolve")));
+        }
         warp_.Enable(std::move(world));player_.Enable(std::move(player),Load(manifest.at("background")));
         player_.EnableEdge(Load(manifest.at("edgeCompose")),Load(manifest.at("edgeBackground")));
+        if(manifest.contains("finalComposePacked")){
+            auto code=Load(manifest.at("finalComposePacked"));Ptr<ID3D11ShaderReflection> reflection;
+            D3D11_SHADER_BUFFER_DESC crop{};D3D11_SHADER_INPUT_BIND_DESC ui{},output{};UINT x=0,y=0,z=0;
+            if(FAILED(D3DReflect(code.data(),code.size(),IID_PPV_ARGS(&reflection))))throw std::runtime_error("live_final_compose_contract");
+            reflection->GetThreadGroupSize(&x,&y,&z);
+            if(x!=8||y!=8||z!=1||FAILED(reflection->GetConstantBufferByName("Crop")->GetDesc(&crop))||crop.Size!=sizeof(afw_finished_player::PackedCrop)||
+                FAILED(reflection->GetResourceBindingDescByName("currentUI",&ui))||ui.Type!=D3D_SIT_TEXTURE||ui.BindPoint!=4||
+                FAILED(reflection->GetResourceBindingDescByName("resultColor",&output))||output.Type!=D3D_SIT_UAV_RWTYPED||output.BindPoint!=0)
+                throw std::runtime_error("live_final_compose_contract");
+            player_.EnablePacked(std::move(code));fusedFinal_=true;
+        }
         warp_.EnableEdge(Load(manifest.at(manifest.contains("historyPrimaryResolve")?"historyPrimaryResolve":"edgeResolve")));
         historyPrimary_=manifest.contains("historyPrimaryResolve");
         if(historyPrimary_!=manifest.contains("historyPrimaryWorld")||historyPrimary_!=manifest.contains("waterHistoryPrimary")||historyPrimary_!=manifest.contains("historySecondaryWorld"))throw std::runtime_error("live_history_primary_bundle");
@@ -77,9 +93,16 @@ public:
             for(const auto& program:manifest.at("waterMaterials"))water_.MaterialProgram(Load(program));
             waterEnabled_=true;
         }
+        cooperativeMaterial_=manifest.value("cooperativeMaterial",false);
+        if(cooperativeMaterial_&&!manifest.contains("materialMotion"))throw std::runtime_error("live_material_group_contract");
         if(manifest.contains("materialMotion")){
             if(!historyPrimary_||!waterEnabled_||!staticAppearance_)throw std::runtime_error("live_material_history_bundle");
-            warp_.EnableMaterialMotion(Load(manifest.at("materialMotion")));
+            auto code=Load(manifest.at("materialMotion"));Ptr<ID3D11ShaderReflection> reflection;
+            UINT x=0,y=0,z=0;
+            if(FAILED(D3DReflect(code.data(),code.size(),IID_PPV_ARGS(&reflection))))throw std::runtime_error("live_material_group_contract");
+            reflection->GetThreadGroupSize(&x,&y,&z);
+            if(x!=(cooperativeMaterial_?32u:8u)||y!=(cooperativeMaterial_?1u:8u)||z!=1)throw std::runtime_error("live_material_group_contract");
+            warp_.EnableMaterialMotion(std::move(code),cooperativeMaterial_);
             materialEnabled_=true;
         }
         // A distinct manifest entry prevents loading the old single-eye-output
@@ -223,10 +246,13 @@ public:
         materialFrames_+=report.at("materialMotion").value("applied",false);
         if(timer)timer->WarpStage(3);
         const auto edge=warp_.Edge();
-        player_.Complete(c_.Get(),warp_.Color(),warp_.Depth(),false,100000000ll,1.001f,&edge);
-        evidence_.Add(c_.Get(),"warped_player_composite",player_.Color()->texture.Get());
+        const afw_finished_player::PackedTarget packedTarget{packedUAV_.Get(),source_.View(4,frame_,generation_),(1-eye_)*width_};
+        player_.Complete(c_.Get(),warp_.Color(),warp_.Depth(),false,100000000ll,1.001f,&edge,fusedFinal_?&packedTarget:nullptr);
+        if(!fusedFinal_)evidence_.Add(c_.Get(),"warped_player_composite",player_.Color()->texture.Get());
+        evidence_.Metadata("finalPackedComposition",fusedFinal_);
         geometry_.Finish(false);
         if(timer)timer->WarpStage(4);
+        if(!fusedFinal_){
         Ptr<ID3DDeviceContextState> old;c_->SwapDeviceContextState(state_.Get(),&old);
         struct Restore{ID3D11DeviceContext1* c;Ptr<ID3DDeviceContextState> old;~Restore(){c->ClearState();c->SwapDeviceContextState(old.Get(),nullptr);}} restore{c_.Get(),old};
         c_->ClearState();const UINT origin[]{0,(1-eye_)*width_,width_,height_};
@@ -234,6 +260,7 @@ public:
         ID3D11ShaderResourceView* inputs[]{player_.Color()->srv.Get(),source_.View(4,frame_,generation_)};
         c_->CSSetShaderResources(0,2,inputs);c_->CSSetUnorderedAccessViews(0,1,packedUAV_.GetAddressOf(),nullptr);
         c_->CSSetShader(compose_.Get(),nullptr,0);c_->Dispatch((width_+7)/8,(height_+7)/8,1);c_->ClearState();
+        }
         const D3D11_BOX targetBox{(1-eye_)*width_,0,0,(2-eye_)*width_,height_,1};
         evidence_.Add(c_.Get(),"generated_final",packed_.Get(),&targetBox);evidence_.Finish(c_.Get());
         if(timer)timer->WarpStage(5);
@@ -249,9 +276,10 @@ public:
         {"waterDetailAdapter",waterEnabled_},{"waterFrames",waterFrames_},{"water",water_.Report()},
         {"phaseSpecializedWorld",specializedWorld_},{"worldHistoryPrimary",historyPrimary_},
         {"directPackedComposition",true},{"compositeSnapshotOmitted",true},
+        {"finalPackedComposition",fusedFinal_},{"finalIntermediateBytesAvoided",fusedFinal_?uint64_t(width_)*height_*8:0},
         {"edgeConfidenceComposition",true},{"waterBeforeHistoryResolve",waterEnabled_},{"waterSameEyeHistoryAvailableFrames",waterHistoryFrames_},
         {"staticAppearanceEnabled",staticAppearance_},{"staticAppearanceAvailableFrames",appearanceFrames_},
-        {"materialMotionEnabled",materialEnabled_},{"materialMotionFrames",materialFrames_},
+        {"materialMotionEnabled",materialEnabled_},{"materialMotionFrames",materialFrames_},{"cooperativeMaterial",cooperativeMaterial_},
         {"staticAppearancePixelAcceptanceMeasured",false},
         {"copyBytesAvoidedPerGeneratedFrame",uint64_t(width_)*height_*8},
         {"storageOwnedBytes",storage_->OwnedBytes()},

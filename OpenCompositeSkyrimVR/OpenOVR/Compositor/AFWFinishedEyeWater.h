@@ -41,9 +41,13 @@ struct Appearance {
     AppearanceParameters parameters;
     ID3D11ShaderResourceView *motion=nullptr,*player=nullptr;
 };
+struct Resolved {
+    ID3D11ShaderResourceView *historyColor=nullptr,*historyDepth=nullptr;
+    ID3D11UnorderedAccessView *color=nullptr,*depth=nullptr,*confidence=nullptr;
+};
 class Detail {
     Ptr<ID3D11Device> device_;Ptr<ID3D11DeviceContext1> context_;Ptr<ID3DDeviceContextState> state_;
-    Ptr<ID3D11ComputeShader> shader_;Ptr<ID3D11Buffer> constants_,historyConstants_,appearanceConstants_;Ptr<ID3D11SamplerState> sampler_;
+    Ptr<ID3D11ComputeShader> shader_,resolveShader_;Ptr<ID3D11Buffer> constants_,historyConstants_,appearanceConstants_;Ptr<ID3D11SamplerState> sampler_;
     Ptr<ID3D11Texture2D> output_;Ptr<ID3D11ShaderResourceView> view_;Ptr<ID3D11UnorderedAccessView> write_;
     UINT width_=0,height_=0;bool valid_=false;
     bool View(ID3D11ShaderResourceView* view,DXGI_FORMAT a,DXGI_FORMAT b=DXGI_FORMAT_UNKNOWN)const{
@@ -55,7 +59,7 @@ class Detail {
             d.MipLevels==1&&d.ArraySize==1&&d.SampleDesc.Count==1&&!d.SampleDesc.Quality;
     }
 public:
-    bool Prepare(ID3D11Device* d,const void* code,size_t bytes,UINT width,UINT height){
+    bool Prepare(ID3D11Device* d,const void* code,size_t bytes,UINT width,UINT height,bool allocateOutput=true){
         valid_=false;
         if(!d||!code||!bytes||!width||!height||uint64_t(width)*height>64ull*1024*1024)return false;
         *this=Detail{};device_=d;width_=width;height_=height;Ptr<ID3D11DeviceContext> c;d->GetImmediateContext(&c);
@@ -68,13 +72,17 @@ public:
         cb.ByteWidth=sizeof(AppearanceParameters);if(FAILED(d->CreateBuffer(&cb,nullptr,&appearanceConstants_)))return false;
         D3D11_SAMPLER_DESC s{};s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;s.MaxLOD=D3D11_FLOAT32_MAX;
         if(FAILED(d->CreateSamplerState(&s,&sampler_)))return false;
+        if(!allocateOutput)return true;
         D3D11_TEXTURE2D_DESC t{};t.Width=width;t.Height=height;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
         t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
         return SUCCEEDED(d->CreateTexture2D(&t,nullptr,&output_))&&SUCCEEDED(d->CreateShaderResourceView(output_.Get(),nullptr,&view_))&&
             SUCCEEDED(d->CreateUnorderedAccessView(output_.Get(),nullptr,&write_));
     }
-    bool Execute(const Parameters& p,const Images& images,const History* history=nullptr,const Appearance* appearance=nullptr){
-        valid_=false;if(!shader_||p.width!=width_||p.height!=height_||p.enabled>1||p.model>3||p.padding!=0||
+    bool PrepareResolve(const void* code,size_t bytes){
+        return device_&&code&&bytes&&SUCCEEDED(device_->CreateComputeShader(code,bytes,nullptr,&resolveShader_));
+    }
+    bool Execute(const Parameters& p,const Images& images,const History* history=nullptr,const Appearance* appearance=nullptr,const Resolved* resolved=nullptr){
+        valid_=false;if((!resolved&&!write_)||!shader_||p.width!=width_||p.height!=height_||p.enabled>1||p.model>3||p.padding!=0||
             !std::isfinite(p.nearZ)||!std::isfinite(p.farZ)||p.nearZ<=0||p.farZ<=p.nearZ||
             !std::isfinite(p.fogEnd)||!std::isfinite(p.fogRange)||!std::isfinite(p.fogPower)||
             p.fogEnd<=0||p.fogRange<=0||p.fogPower<=0||!std::isfinite(p.refractionScale)||p.refractionScale<0||p.refractionScale>1||
@@ -102,6 +110,28 @@ public:
                 for(const auto& m:{ap.previousSourceToHistory,ap.historyToPreviousSource})for(float v:m)if(!std::isfinite(v))return false;
                 if(!std::isfinite(ap.sourceInfinity)||!std::isfinite(ap.historyInfinity)||ap.sourceInfinity<1||ap.historyInfinity<1||ap.reserved[0]||ap.reserved[1])return false;
             }}
+        if(resolved){
+            if(!resolveShader_||!View(resolved->historyColor,DXGI_FORMAT_R8G8B8A8_UNORM)||
+                !View(resolved->historyDepth,DXGI_FORMAT_R32_FLOAT))return false;
+            ID3D11UnorderedAccessView* targets[]{resolved->color,resolved->depth,resolved->confidence};
+            const DXGI_FORMAT formats[]{DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R8_UNORM};
+            std::array<Ptr<ID3D11Resource>,3> resources;
+            for(UINT i=0;i<3;++i){
+                if(!targets[i])return false;D3D11_UNORDERED_ACCESS_VIEW_DESC v{};targets[i]->GetDesc(&v);
+                Ptr<ID3D11Device> owner;targets[i]->GetDevice(&owner);targets[i]->GetResource(&resources[i]);
+                Ptr<ID3D11Texture2D> t;if(owner!=device_||FAILED(resources[i].As(&t)))return false;
+                D3D11_TEXTURE2D_DESC desc{};t->GetDesc(&desc);
+                if(v.Format!=formats[i]||v.ViewDimension!=D3D11_UAV_DIMENSION_TEXTURE2D||v.Texture2D.MipSlice||
+                    desc.Width!=width_||desc.Height!=height_||desc.MipLevels!=1||desc.ArraySize!=1||desc.SampleDesc.Count!=1)return false;
+                for(UINT j=0;j<i;++j)if(resources[i]==resources[j])return false;
+                for(auto* input:{images.depth,images.color,images.mask,images.opaque,images.warped,images.warpedDepth,
+                    resolved->historyColor,resolved->historyDepth,history?history->color:nullptr,history?history->depth:nullptr,
+                    history?history->water:nullptr,history?history->motion:nullptr,history?history->cameraMotion:nullptr,
+                    history?history->player:nullptr,appearance?appearance->motion:nullptr,appearance?appearance->player:nullptr}){
+                    if(input){Ptr<ID3D11Resource> r;input->GetResource(&r);if(r==resources[i])return false;}
+                }
+            }
+        }
         Ptr<ID3DDeviceContextState> original;context_->SwapDeviceContextState(state_.Get(),&original);
         context_->UpdateSubresource(constants_.Get(),0,nullptr,&p,0,0);auto cb=constants_.Get();context_->CSSetConstantBuffers(0,1,&cb);
         context_->UpdateSubresource(historyConstants_.Get(),0,nullptr,&hp,0,0);cb=historyConstants_.Get();context_->CSSetConstantBuffers(1,1,&cb);
@@ -112,9 +142,13 @@ public:
         context_->CSSetShaderResources(6,6,old);
         ID3D11ShaderResourceView* current[2]{appearance?appearance->motion:nullptr,appearance?appearance->player:nullptr};
         context_->CSSetShaderResources(12,2,current);
-        auto u=write_.Get();context_->CSSetUnorderedAccessViews(0,1,&u,nullptr);context_->CSSetShader(shader_.Get(),nullptr,0);
+        if(resolved){
+            ID3D11ShaderResourceView* oldResolved[]{resolved->historyColor,resolved->historyDepth};context_->CSSetShaderResources(14,2,oldResolved);
+            ID3D11UnorderedAccessView* targets[]{resolved->color,resolved->depth,resolved->confidence};context_->CSSetUnorderedAccessViews(0,3,targets,nullptr);
+            context_->CSSetShader(resolveShader_.Get(),nullptr,0);
+        }else{auto u=write_.Get();context_->CSSetUnorderedAccessViews(0,1,&u,nullptr);context_->CSSetShader(shader_.Get(),nullptr,0);}
         context_->Dispatch((width_+7)/8,(height_+7)/8,1);context_->ClearState();context_->SwapDeviceContextState(original.Get(),nullptr);
-        valid_=true;return true;
+        valid_=!resolved;return true;
     }
     ID3D11ShaderResourceView* Color()const{return valid_?view_.Get():nullptr;}
     ID3D11Texture2D* Texture()const{return valid_?output_.Get():nullptr;}

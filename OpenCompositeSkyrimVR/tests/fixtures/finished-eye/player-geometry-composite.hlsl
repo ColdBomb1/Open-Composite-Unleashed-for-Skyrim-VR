@@ -3,6 +3,9 @@ cbuffer Crop : register(b0) { uint2 offset; uint2 dimensions;
 #ifdef AFW_COMPOSE_UI
     uint sourceWidth; uint eye; uint uiEnabled; uint playerEnabled;
 #endif
+#ifdef AFW_COMPOSE_PACKED
+    uint uiSourceX; uint outputX; uint2 packedPadding;
+#endif
 };
 Texture2D<float4> worldColor : register(t0);
 Texture2D<float> worldDepth : register(t1);
@@ -12,7 +15,9 @@ Texture2D<float> playerDepth : register(t3);
 Texture2D<float4> currentUI : register(t4);
 #endif
 RWTexture2D<float4> resultColor : register(u0);
+#ifndef AFW_COMPOSE_PACKED
 RWTexture2D<float> resultDepth : register(u1);
+#endif
 #ifdef AFW_WORLD_BACKGROUND
 #include "world-background-sample.hlsl"
 #endif
@@ -55,7 +60,7 @@ void Main(uint3 tid : SV_DispatchThreadID) {
         if(player)RepairPlayer(int2(q),pd,color);
     }
 #endif
-#ifdef AFW_COMPOSE_UI
+#if defined(AFW_COMPOSE_UI) && !defined(AFW_COMPOSE_PACKED)
     if (uiEnabled) {
         // This is the game's proven ONE / SRC_ALPHA UI composition rule.
         // The UI uses the current target physical eye, with the same integer
@@ -64,6 +69,14 @@ void Main(uint3 tid : SV_DispatchThreadID) {
         color = ui + color * ui.a;
     }
 #endif
+#ifdef AFW_COMPOSE_PACKED
+    // Preserve the old RGBA8 intermediate's clamp/round before adding UI.
+    // UI remains a sealed target-eye layer, outside world history.
+    float4 quantized = round(saturate(color) * 255.0) / 255.0;
+    float4 overlay = currentUI.Load(int3(p + uint2(uiSourceX, 0), 0));
+    resultColor[p + uint2(outputX, 0)] = overlay + quantized * overlay.a;
+#else
     resultColor[p] = color;
     resultDepth[p] = depth;
+#endif
 }

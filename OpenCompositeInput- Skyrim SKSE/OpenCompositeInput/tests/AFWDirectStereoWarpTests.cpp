@@ -30,6 +30,21 @@ int main(int argc,char** argv)try{
     Ptr<ID3D11Device> d;Ptr<ID3D11DeviceContext> c;HR(D3D11CreateDevice(nullptr,software?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE,
         nullptr,D3D11_CREATE_DEVICE_DEBUG,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c),"device");Ptr<ID3D11InfoQueue> info;HR(d.As(&info),"info");
     JSON nativeWaterTest;
+    UINT materialLayoutCases=0,finalLayoutCases=0;
+    const auto materialManifest=JSON::parse(Read(argv[2]));
+    if(materialManifest.contains("finalComposePacked"))for(const char* key:{"edgeCompose","uiComposePacked"}){
+        auto wrong=materialManifest;wrong["finalComposePacked"]=wrong.at(key);bool rejected=false;
+        try{afw_direct::LiveWarp probe;probe.Enable(wrong);}catch(const std::runtime_error& e){rejected=std::string(e.what())=="live_final_compose_contract";}
+        Check(rejected,"old final shader layout refused");++finalLayoutCases;
+    }
+    if(materialManifest.contains("materialMotion"))for(UINT mode=0;mode<2;++mode){
+        auto wrong=materialManifest;
+        if(mode==0)wrong["cooperativeMaterial"]=!wrong.value("cooperativeMaterial",false);
+        else{wrong["cooperativeMaterial"]=true;wrong.erase("materialMotion");}
+        bool rejected=false;
+        try{afw_direct::LiveWarp probe;probe.Enable(wrong);}catch(const std::runtime_error& e){rejected=std::string(e.what())=="live_material_group_contract";}
+        Check(rejected,"material dispatch layout mismatch refused before execution");++materialLayoutCases;
+    }
     if(JSON::parse(Read(argv[2])).contains("waterMaterialEvidence")){
         afw_direct::WaterMaterialEvidence material;
         for(const auto& entry:JSON::parse(Read(argv[2])).at("waterMaterialEvidence"))
@@ -128,6 +143,8 @@ int main(int argc,char** argv)try{
     auto report=live.Report();Check(report.at("completed")==12,"all frames completed");Check(report.at("storageAllocations")==12,"four-plane preallocated banks reused");
     Check(report.at("storageOwnedBytes")==uint64_t(W)*H*48,"unused composite images not allocated");
     Check(report.at("copyBytesAvoidedPerGeneratedFrame")==uint64_t(W)*H*8,"two full-eye copies removed");
+    Check(report.at("finalPackedComposition")==materialManifest.contains("finalComposePacked"),"final fused path selected");
+    Check(report.at("finalIntermediateBytesAvoided")==uint64_t(W)*H*(materialManifest.contains("finalComposePacked")?8:0),"final intermediates omitted");
     Check(report.at("retainedPlayerDraws")==12,"original player positions retained");
     Check(report.at("waterFrames")==12,"water correction executed through live reconstruction");
     Check(report.at("historyUsed").get<unsigned>()>=10,"consecutive live history retained");
@@ -392,5 +409,8 @@ int main(int argc,char** argv)try{
         {"sourceEvidenceTest",source},{"sourceEvidence",source?integrated.at("sourceEvidence"):JSON()},
         {"waterDrawIssues",waterDrawIssues},
         {"phaseSpecializedWorld",integrated.at("warp").at("phaseSpecializedWorld")}});
+    report["materialLayoutCases"]=materialLayoutCases;
+    report["finalLayoutCases"]=finalLayoutCases;
+    Check(report.value("cooperativeMaterial",false)==materialManifest.value("cooperativeMaterial",false),"live material dispatch mode reported");
     std::ofstream(argv[3])<<report.dump(2);std::cout<<"live warp adapter passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
