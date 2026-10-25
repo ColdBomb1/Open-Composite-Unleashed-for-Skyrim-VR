@@ -22,9 +22,15 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
     auto depth=Texture(dev,pitch,h,DXGI_FORMAT_R32_FLOAT,z.data(),pitch*4);
     auto mv=Texture(dev,pitch,h,DXGI_FORMAT_R16G16_FLOAT,motion.data(),pitch*4);
     ComPtr<ID3D11ShaderResourceView> oldView;Check(dev->CreateShaderResourceView(mv.Get(),nullptr,&oldView));
-    auto* before=oldView.Get();ctx->CSSetShaderResources(0,1,&before);
-    for(int pass=0;pass<7;++pass) {
+    auto* before=oldView.Get();ctx->CSSetShaderResources(0,1,&before);ctx->CSSetShaderResources(2,1,&before);
+    D3D11_TEXTURE2D_DESC ud{};ud.Width=ud.Height=ud.ArraySize=ud.MipLevels=ud.SampleDesc.Count=1;
+    ud.Format=DXGI_FORMAT_R32_UINT;ud.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+    ComPtr<ID3D11Texture2D> callerTexture;ComPtr<ID3D11UnorderedAccessView> callerUav;
+    Check(dev->CreateTexture2D(&ud,nullptr,&callerTexture));Check(dev->CreateUnorderedAccessView(callerTexture.Get(),nullptr,&callerUav));
+    auto* callerTarget=callerUav.Get();ctx->CSSetUnorderedAccessViews(1,1,&callerTarget,nullptr);
+    for(int pass=0;pass<22;++pass) {
         const unsigned ow=pass%2?38:33,oh=pass%2?22:19;
+        const unsigned radius=pass<7?4:std::array<unsigned,3>{5,8,12}[(pass-7)/5];
         if(pass==2){std::fill(z.begin(),z.end(),1.f);ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),pitch*4,0);}
         if(pass==4) {
             std::fill(z.begin(),z.end(),1.f);
@@ -37,9 +43,24 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
             ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),pitch*4,0);
         }
         if(pass==6){std::fill(z.begin(),z.end(),1.f);ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),pitch*4,0);}
-        Require(resolve.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,pass>=4),"Production output-motion resolve");
+        if(pass>=7) {
+            std::fill(z.begin(),z.end(),1.f);
+            const unsigned fixture=(pass-7)%5;
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<pitch;++x) {
+                if(x==w)z[y*pitch+x]=0; // Excluded neighbouring-eye poison.
+                else if(fixture==1 && (x+y*7)%19==0)z[y*pitch+x]=.99f;
+                else if(fixture==2 && (x*11+y*3)%13==0)z[y*pitch+x]=float((x+y)%3+1)/4;
+                else if(fixture==3)z[y*pitch+x]=float((x+y)%3+1)/4;
+                else if(fixture==4 && ((x==0&&y==0)||(x==w-1&&y==h-1)))z[y*pitch+x]=.5f;
+            }
+            ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),pitch*4,0);
+        }
+        Require(resolve.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,pass>=4,radius),"Production output-motion resolve");
         ComPtr<ID3D11ShaderResourceView> restored;ctx->CSGetShaderResources(0,1,&restored);
         Require(restored.Get()==before,"Output motion changed caller SRV state");
+        restored.Reset();ctx->CSGetShaderResources(2,1,&restored);Require(restored.Get()==before,"Output motion changed caller SRV slot2");
+        ComPtr<ID3D11UnorderedAccessView> restoredUav;ctx->CSGetUnorderedAccessViews(1,1,&restoredUav);
+        Require(restoredUav.Get()==callerTarget,"Output motion changed caller UAV slot1");
         auto got=ReadMotionBits(dev,ctx,resolve.Get());
         auto src=[&](unsigned x,unsigned y){return ((2*y+1)*h/(2*oh))*pitch+(2*x+1)*w/(2*ow);};
         for(unsigned y=0;y<oh;++y)for(unsigned x=0;x<ow;++x) {
@@ -49,7 +70,7 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
                 if(z[n]<best){chosen=n;best=z[n];}
             }
             if(pass>=4 && best>=1) {
-                for(int dy=-4;dy<=4;++dy)for(int dx=-4;dx<=4;++dx) {
+                for(int dy=-int(radius);dy<=int(radius);++dy)for(int dx=-int(radius);dx<=int(radius);++dx) {
                     auto n=src(std::clamp(int(x)+dx,0,int(ow)-1),std::clamp(int(y)+dy,0,int(oh)-1));
                     if(z[n]<best){chosen=n;best=z[n];}
                 }
@@ -58,6 +79,8 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
         }
     }
     Require(!resolve.Resolve(dev,ctx,mv.Get(),depth.Get(),0,h,33,19),"Empty motion input accepted");
+    Require(!resolve.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,33,19,true,3),"Undersized sky radius accepted");
+    Require(!resolve.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,33,19,true,13),"Oversized sky radius accepted");
     ctx->ClearState();resolve.Reset();resolve.Reset();
 
     // Real SDK: eye-private history, mode transitions, packed-eye staging, and
@@ -87,6 +110,14 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
     p.outputMotionSkyExtension=true;dispatch(0,true);dispatch(0,false);
     Require(!nv.LastDispatchReset(1),"Sky mode changed the other eye's history");
     dispatch(1,true);dispatch(1,false);
+    p.outputMotionSkyRadius=12;dispatch(0,true);dispatch(0,false);
+    Require(!nv.LastDispatchReset(1),"Sky radius changed the other eye's history");
+    dispatch(1,true);dispatch(1,false);
+    p.outputMotionSkyRadius=4;dispatch(0,true);dispatch(0,false);
+    dispatch(1,true);dispatch(1,false);
+    p.outputMotionSkyRadius=13;Require(!nv.Dispatch(0,ctx,p),"Invalid sky radius accepted by wrapper");
+    Require(nv.LastResolvedMotionDX11()==nullptr,"Invalid radius exposed stale motion");
+    p.outputMotionSkyRadius=4;dispatch(0,true);dispatch(0,false);
     p.outputMotionSkyExtension=false;dispatch(0,true);dispatch(0,false);
     p.motionVectorsJittered=true;Require(!nv.Dispatch(0,ctx,p),"Jittered output motion accepted");
     Require(nv.LastResolvedMotionDX11()==nullptr,"Failed dispatch exposed stale resolved motion");
@@ -101,22 +132,23 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
     std::cout<<"Output motion: integer mapping, odd extents, half-pixel ties, sky, resize, eye cropping, CS state, history transitions and failure guards passed\n";
 }
 
-static void OutputMotionCost(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sky=false) {
+static void OutputMotionCost(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sky=false,unsigned radius=4,bool mixed=false,bool foreground=false) {
     constexpr unsigned w=2114,h=2114,ow=3644,oh=3644,n=32;
-    std::vector<uint32_t> zero(w*h);std::vector<float> z(w*h,sky?1.f:.8f);
+    std::vector<uint32_t> zero(w*h);std::vector<float> z(w*h,sky&&!foreground?1.f:.8f);
+    if(mixed)for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)if(y>h/2||(x+y*3)%53==0)z[y*w+x]=.99f;
     auto mv=Texture(dev,w,h,DXGI_FORMAT_R16G16_FLOAT,zero.data(),w*4);
     auto depth=Texture(dev,w,h,DXGI_FORMAT_R32_FLOAT,z.data(),w*4);
-    TemporalOutputMotion pass;Require(pass.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,sky),"Cost warmup");
+    TemporalOutputMotion pass;Require(pass.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,sky,radius),"Cost warmup");
     ComPtr<ID3D11Query> disjoint,start,end;D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
     Check(dev->CreateQuery(&desc,&disjoint));desc.Query=D3D11_QUERY_TIMESTAMP;
     Check(dev->CreateQuery(&desc,&start));Check(dev->CreateQuery(&desc,&end));
     ctx->Begin(disjoint.Get());ctx->End(start.Get());
-    for(unsigned i=0;i<n;++i)Require(pass.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,sky),"Cost dispatch");
+    for(unsigned i=0;i<n;++i)Require(pass.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,sky,radius),"Cost dispatch");
     ctx->End(end.Get());ctx->End(disjoint.Get());
     ReadMotionBits(dev,ctx,pass.Get()); // wait after the measured GPU interval
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT timing{};UINT64 a=0,b=0;
     Require(ctx->GetData(disjoint.Get(),&timing,sizeof(timing),0)==S_OK&&!timing.Disjoint,"Cost timing disjoint");
     Require(ctx->GetData(start.Get(),&a,sizeof(a),0)==S_OK&&ctx->GetData(end.Get(),&b,sizeof(b),0)==S_OK,"Cost timestamps");
-    std::cout<<"Output-motion resolve (sky extension="<<sky<<") at 2114x2114 -> 3644x3644: "<<double(b-a)*1000/timing.Frequency/n
+    std::cout<<"Output-motion resolve (sky extension="<<sky<<", radius="<<radius<<", mixed="<<mixed<<", foreground="<<foreground<<") at 2114x2114 -> 3644x3644: "<<double(b-a)*1000/timing.Frequency/n
         <<" ms/eye averaged over "<<n<<" warm dispatches; excludes DLSS and gameplay contention\n";
 }

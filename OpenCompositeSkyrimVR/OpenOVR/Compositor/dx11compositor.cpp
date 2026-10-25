@@ -5099,6 +5099,7 @@ static void CaptureNativeTemporal(ID3D11DeviceContext* context,int eye,const cha
             <<",\"dlssPreset\":"<<oovr_global_configuration.DlssPreset()
             <<",\"dlssModel\":"<<dlssModel
             <<",\"motionAtOutputResolution\":"<<(outputMotion?"true":"false")
+            <<",\"outputMotionSkyRadius\":"<<((outputMotion && oovr_global_configuration.DlssOutputMotionSkyExtension())?oovr_global_configuration.DlssOutputMotionSkyRadius():0)
             <<",\"motionSize\":["<<(outputMotion?p.outputWidth:p.renderWidth)<<','<<(outputMotion?p.outputHeight:p.renderHeight)<<']'
             <<",\"legacyDlssInputs\":"<<((strcmp(provider,"dlss")==0 && oovr_global_configuration.DlssLegacyInputDiagnostic()
                 && !oovr_global_configuration.AFWEnabled())?"true":"false")
@@ -8000,6 +8001,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			dlssParams.motionVectorsJittered = !legacyDlssInputs && dlssCameraMVTex == nullptr;
 			dlssParams.resolveMotionAtOutputResolution = outputResolutionMotion;
 			dlssParams.outputMotionSkyExtension = outputResolutionMotion && oovr_global_configuration.DlssOutputMotionSkyExtension();
+			dlssParams.outputMotionSkyRadius = oovr_global_configuration.DlssOutputMotionSkyRadius();
 			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
 			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
 			dlssParams.renderWidth = dlssRenderW;
@@ -8031,12 +8033,14 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			bool dlssOk = s_dlssUpscaler->Dispatch(s_currentEyeIdx, context, dlssParams);
 			{
 				static int previousMotionMode[2]={-1,-1};
+				static uint32_t previousSkyRadius[2]={};
 				const int mode=outputResolutionMotion?(dlssParams.outputMotionSkyExtension?2:1):0;
-				if(previousMotionMode[s_currentEyeIdx]!=mode) {
-					OOVR_LOGF("DLSS output-motion diagnostic: eye=%d requested=%d active=%d resolveAndDispatchOK=%d kernel=%s",
+				if(previousMotionMode[s_currentEyeIdx]!=mode || previousSkyRadius[s_currentEyeIdx]!=dlssParams.outputMotionSkyRadius) {
+					OOVR_LOGF("DLSS output-motion diagnostic: eye=%d requested=%d active=%d resolveAndDispatchOK=%d kernel=%s skyRadius=%u",
 					    s_currentEyeIdx,int(oovr_global_configuration.DlssOutputResolutionMotion()),mode,int(dlssOk),
-					    mode==2?"3x3-output+sky-radius4":mode==1?"3x3-output":"existing-render-motion");
+					    mode==2?"3x3-output+sky":mode==1?"3x3-output":"existing-render-motion",dlssParams.outputMotionSkyRadius);
 					previousMotionMode[s_currentEyeIdx]=mode;
+					previousSkyRadius[s_currentEyeIdx]=dlssParams.outputMotionSkyRadius;
 				}
 			}
 			if (dlssOk)

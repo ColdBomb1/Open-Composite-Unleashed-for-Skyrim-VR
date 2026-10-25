@@ -56,6 +56,7 @@ $requestText=if($BranchRegion){"$FrameCount $WarmupSeconds roi 500 250 650 950 1
     model=$values['dlssModel']; preset=$values['dlssPreset']; settingsPreserved=$true; regionCapture=[bool]$regionCapture;
     outputResolutionMotion=($values['dlssOutputResolutionMotion'] -eq 'true');
     outputMotionSkyExtension=($values['dlssOutputMotionSkyExtension'] -eq 'true');
+    outputMotionSkyRadius=$(if($values.ContainsKey('dlssOutputMotionSkyRadius')){[int]$values['dlssOutputMotionSkyRadius']}else{4});
     requestedFrames=$FrameCount;
     warmupSeconds=$WarmupSeconds;
     regionKind=$(if($TreeMotionRegion){'tree-motion'}elseif($NpcRegion){'npc'}elseif($NpcFullFrame){'npc-full'}elseif($BranchRegion){'branch'}else{'full'}); request=$requestText } |

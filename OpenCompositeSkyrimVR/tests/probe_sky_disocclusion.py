@@ -39,10 +39,11 @@ def apply(transform, u, v, z, infinite=False):
 
 
 class SkyRecovery:
-    def __init__(self, region, lifetime=12, margin=4, protect=True, protection_frames=1):
+    def __init__(self, region, lifetime=12, margin=4, protect=True, protection_frames=1, protection_padding=0):
         self.region = region
         self.lifetime, self.margin, self.protect = lifetime, margin, protect
         self.protection_frames = protection_frames
+        self.protection_padding = protection_padding
         self.coverage_history = []
         self.previous = None
 
@@ -109,7 +110,7 @@ class SkyRecovery:
                 # Prior samples are forward projected independently of current
                 # coverage; keep them even when the new raster misses a twig.
                 # Padded splat prevents dropping protection just outside ROI.
-                radius = int(np.ceil(max(ow/rw, oh/rh)))
+                radius = int(np.ceil(max(ow/rw, oh/rh)))+self.protection_padding
                 padded = np.zeros((height+2*radius, width+2*radius), dtype=bool)
                 for hm, hu, hv, hz in self.coverage_history:
                     hshift = np.eye(4)
@@ -155,11 +156,11 @@ def synthetic_meta(frame, axis, static=False, camera_fraction=1):
         reset=frame == 0)
 
 
-def synthetic(root, dest, protection_frames=1, camera_fraction=1):
+def synthetic(root, dest, protection_frames=1, camera_fraction=1, protection_padding=0):
     from probe_fast_branch_motion import W, H, OW, OH, N
     axis = json.loads((root/'provenance.json').read_text())['axis']
     dest.mkdir(parents=True, exist_ok=True)
-    probe = SkyRecovery([0, 0, OW, OH], protection_frames=protection_frames)
+    probe = SkyRecovery([0, 0, OW, OH], protection_frames=protection_frames, protection_padding=protection_padding)
     static = SkyRecovery([0, 0, OW, OH], protection_frames=protection_frames)
     ever = np.zeros((OH, OW), dtype=bool)
     totals, rows = {}, []
@@ -197,7 +198,7 @@ def synthetic(root, dest, protection_frames=1, camera_fraction=1):
                 totals[key] = total+float(v.sum()), count+v.size
         row['worsenedForeground'] = int((changed&fg&(np.abs(rgba[..., 0].astype('f4')-truth)>np.abs(out[..., 0].astype('f4')-truth))).sum())
         rows.append(row)
-    summary = dict(axis=axis, protection_frames=protection_frames, camera_fraction=camera_fraction,
+    summary = dict(axis=axis, protection_frames=protection_frames, protection_padding=protection_padding, camera_fraction=camera_fraction,
         metrics={k:s/n if n else None for k,(s,n) in totals.items()},
         counts={k:sum(r[k] for r in rows) for k in rows[0] if k != 'frame'}, rows=rows)
     (dest/'results.json').write_text(json.dumps(summary, indent=2))
@@ -253,11 +254,12 @@ if __name__ == '__main__':
     p.add_argument('destination', type=Path)
     p.add_argument('--protection-frames', type=int, default=1)
     p.add_argument('--camera-fraction', type=float, default=1)
+    p.add_argument('--protection-padding', type=int, default=0)
     a = p.parse_args()
     if a.protection_frames < 1:
         p.error('--protection-frames must be positive')
     if a.mode == 'synthetic':
-        synthetic(a.source, a.destination, a.protection_frames, a.camera_fraction)
+        synthetic(a.source, a.destination, a.protection_frames, a.camera_fraction, a.protection_padding)
     else:
         if a.camera_fraction != 1:
             p.error('--camera-fraction is synthetic only')

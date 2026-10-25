@@ -7,9 +7,10 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
     const std::string optionalInput=variant=="direct-highmv-animated"?"animated":
         variant=="direct-highmv-disocclusion"?"disocclusion":variant=="direct-highmv-material"?"material":"";
     const bool unitProbe=variant=="direct-highmv-units";
+    const unsigned skyRadius=variant=="runtime-highmv-sky12"?12:variant=="runtime-highmv-sky8"?8:4;
     Require(unitProbe||variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw"||variant=="linearhdr"
-        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv"||variant=="direct-highmv-quality"||variant=="runtime-highmv"||variant=="runtime-highmv-sky"||!optionalInput.empty(),"Unknown replay variant");
-    const bool resolveMotion=variant=="runtime-highmv"||variant=="runtime-highmv-sky";
+        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv"||variant=="direct-highmv-quality"||variant=="runtime-highmv"||variant=="runtime-highmv-sky"||skyRadius>4||!optionalInput.empty(),"Unknown replay variant");
+    const bool resolveMotion=variant=="runtime-highmv"||variant=="runtime-highmv-sky"||skyRadius>4;
     Require(!resolveMotion||(!fsr&&model==11),"Output-motion runtime probe requires DLSS K");
     const bool highMotion=variant=="direct-highmv"||variant=="direct-highmv-quality"||!optionalInput.empty()||unitProbe;
     const bool directSDK=variant=="direct"||highMotion;
@@ -88,7 +89,8 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
             p.deltaTimeMs=dt;p.jitterX=jx;p.jitterY=jy;p.mvScaleX=mx;p.mvScaleY=my;
             p.motionVectorsJittered=variant=="raw"||jittered;p.reset=reset||variant=="reset";
             p.resolveMotionAtOutputResolution=resolveMotion;
-            p.outputMotionSkyExtension=variant=="runtime-highmv-sky";
+            p.outputMotionSkyExtension=variant=="runtime-highmv-sky"||skyRadius>4;
+            p.outputMotionSkyRadius=skyRadius;
             Require(nv.Dispatch(eye,ctx,p),"Native replay DLSS dispatch");result=nv.GetOutputDX11(eye);
             actualReset=nv.LastDispatchReset(eye);flags=nv.LastFeatureFlags(eye);
         }

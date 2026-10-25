@@ -483,6 +483,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	// successful temporal input. Depth and motion are mandatory NGX SR inputs.
 	using namespace temporal_input;
 	if ((params.outputMotionSkyExtension && !params.resolveMotionAtOutputResolution)
+	    || (params.outputMotionSkyExtension && (params.outputMotionSkyRadius<4 || params.outputMotionSkyRadius>12))
 	    || (params.resolveMotionAtOutputResolution && (eyeIdx>=2 || params.captureTemporalAFW
 	        || params.depthInverted || params.motionVectorsJittered))
 	    || !Dimensions(params.renderWidth,params.renderHeight,params.outputWidth,params.outputHeight)
@@ -593,7 +594,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	float sdkScaleX=params.mvScaleX,sdkScaleY=params.mvScaleY;
 	if(params.resolveMotionAtOutputResolution) {
 	    if(!m_outputMotion.Resolve(m_device,ctx,mvIn,depthIn,params.renderWidth,params.renderHeight,
-	        params.outputWidth,params.outputHeight,params.outputMotionSkyExtension)) {
+	        params.outputWidth,params.outputHeight,params.outputMotionSkyExtension,params.outputMotionSkyRadius)) {
 	        static unsigned failures=0;
 	        if(failures++<10)OOVR_LOGF("DLSS: output-resolution motion resolve failed eye=%d",eyeIdx);
 	        return false;
@@ -612,7 +613,8 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	evalParams.InJitterOffsetX          = params.jitterX;
 	evalParams.InJitterOffsetY          = params.jitterY;
 	evalParams.InReset                  = m_history[eyeIdx].NeedsReset(params.reset ||
-	    params.outputMotionSkyExtension!=m_lastOutputSkyExtension[eyeIdx]) ? 1 : 0;
+	    params.outputMotionSkyExtension!=m_lastOutputSkyExtension[eyeIdx] ||
+	    (params.outputMotionSkyExtension && params.outputMotionSkyRadius!=m_lastOutputSkyRadius[eyeIdx])) ? 1 : 0;
 	evalParams.InFrameTimeDeltaInMsec   = std::max(1.0f, params.deltaTimeMs);
 	evalParams.InMVScaleX               = sdkScaleX;
 	evalParams.InMVScaleY               = sdkScaleY;
@@ -681,6 +683,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 
 	attempt.Accept();
 	m_lastOutputSkyExtension[eyeIdx]=params.outputMotionSkyExtension;
+	m_lastOutputSkyRadius[eyeIdx]=params.outputMotionSkyRadius;
 	m_resolvedMotionValid=params.resolveMotionAtOutputResolution;
 	{ static bool s = false; if (!s) { s = true;
 		OOVR_LOGF("DLSS: First dispatch — render=%ux%u output=%ux%u jitter=%.3f,%.3f",

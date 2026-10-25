@@ -52,7 +52,8 @@ public:
 		float preExposure = 1.0f;
 		bool motionVectorsJittered = false;  ///< Camera motion excludes projection jitter
 		bool resolveMotionAtOutputResolution = false; ///< Experimental ordinary DLSS: input remains undilated render-grid UV motion
-		bool outputMotionSkyExtension = false; ///< Optional radius-four coverage only when the tight kernel contains no foreground
+		bool outputMotionSkyExtension = false; ///< Optional sky coverage only when the tight kernel contains no foreground
+		uint32_t outputMotionSkyRadius = 4; ///< Output-pixel radius [4,12], used only when sky extension is enabled
 	};
 
 	/// Override the DLSS quality preset for this upscaler instance.
@@ -114,6 +115,7 @@ private:
 	uint32_t m_captureFeatureFlags[kHandleCount] = {};
 	bool m_lastReset[kHandleCount] = {};
 	bool m_lastOutputSkyExtension[kHandleCount] = {};
+	uint32_t m_lastOutputSkyRadius[kHandleCount] = {};
 	int m_capturePreset[kHandleCount] = {}, m_captureModel[kHandleCount] = {};
 
 	// Per-eye output texture (display resolution, UA-bindable for DLSS write)

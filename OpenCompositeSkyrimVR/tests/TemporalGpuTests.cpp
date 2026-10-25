@@ -409,6 +409,14 @@ try {
     if(argc==2 && std::string(argv[1])=="--output-motion-sky-cost") {
         OutputMotionCost(device.Get(),ctx.Get(),true);CheckDebugErrors(device.Get());return 0;
     }
+    if(argc==2 && std::string(argv[1])=="--output-motion-wide-cost") {
+        for(unsigned scene:{0u,1u,2u})for(unsigned radius:{4u,8u,12u})
+            OutputMotionCost(device.Get(),ctx.Get(),true,radius,scene==1,scene==2);
+        CheckDebugErrors(device.Get());return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--output-motion-test") {
+        OutputMotionTests(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
+    }
     if((argc==3||argc==4) && std::string(argv[1])=="--disocclusion") {
         const std::string mode=argc==4?argv[3]:"ldr";
         const std::vector<std::string> modes{"ldr","linearhdr","ldr-bright","linearhdr-bright","highmv",

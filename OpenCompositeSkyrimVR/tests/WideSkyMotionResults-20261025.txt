@@ -1,0 +1,180 @@
+Wide sky motion: production candidate and validation, 2026-10-25
+==============================================================
+
+Decision
+--------
+Prepare an in-game A/B test of radius12 versus the existing radius4 on K/Balanced.
+This changes motion coverage only where the tight output-resolution depth kernel
+contains no foreground. It keeps the tight NPC motion selection over ground and
+walls, current wind fix, input jitter, mip bias, model and quality settings.
+No depth-based output replacement is included in the candidate.
+
+This is a promising candidate, not a claim of perfect reconstruction. Controlled
+tests improve branch detail and trails, including wind motion. Wider coverage
+also moves more sky texture; this is an explicit remaining quality tradeoff for
+the headset test. The separate NPC trailing wake remains unresolved.
+
+Why the depth-history experiment was not selected
+------------------------------------------------
+The previous eight-frame coverage experiment still erased a few real wind-driven
+branches. Adding one output pixel to its protection radius reduces the errors to
+one foreground sample per axis, but also reduces its wind-test sky-residue benefit
+to roughly2-4%. This remains an output clamp with uncertain moving-geometry
+coverage and a multi-frame GPU implementation still to validate. It is retained
+as an offline experiment, not deployed. Files:
+  build-temporal/tree-jump-20261025/guard3-{vertical,horizontal}-wind/results.json
+No claim of exhaustive rejection of all possible depth-history algorithms follows.
+
+Runtime implementation
+----------------------
+New INI key dlssOutputMotionSkyRadius accepts4..12 output pixels, clamped by the
+configuration getter, default4. It is active only with the existing ordinary
+stereo output-motion and sky-extension modes. AFW and ASW are excluded by the
+existing compositor gate and wrapper validation. FSR does not use this resolver.
+
+Radius4 keeps the direct search. Larger radii use two exact separable passes:
+  1. For each output column and render row, find the nearest depth over the
+     corresponding horizontal source interval, retaining the first strict-depth
+     winner on ties. Store float depth bits and the source column in R32G32_UINT.
+  2. Retain the original3x3 OUTPUT-pixel foreground winner. Only if that kernel
+     is entirely sky, search the cached rows over the wider vertical interval.
+
+This matches the full square search, including tie order, without a quadratic
+number of repeated depth loads. No color or depth pixels are modified. Empty
+sky keeps the native center motion. Integer source mapping and eye cropping
+prevent cross-eye sampling. Scratch is reused only after ordered NGX/capture
+commands; at2114->3644 it adds about58.8MiB, shared across the sequential eyes.
+
+Radius changes reset only the affected DLSS eye's history. Invalid radii fail
+before evaluation and invalidate that eye, avoiding stale motion reuse. Newly
+touched CS SRV/UAV slots and the constant buffer/shader are restored. Capture
+metadata and logs include the effective radius; the passive capture helper
+records the requested value (default4 when the INI key is absent).
+
+GPU and lifecycle verification
+------------------------------
+Production resolver checked against an independent brute-force CPU search at
+odd/even sizes and radii4/5/8/12: sky, fully covered surfaces, sparse branches,
+multiple depths, ties, edge clamping, poisoned adjacent-eye columns and resize.
+Also checks caller CS state, independent eye mode/radius resets, invalid-input
+recovery and generated/AFW rejection. Real NGX wrapper is used, not a mocked SDK.
+Full temporal GPU suite and final focused output-motion checks pass with zero
+D3D11 debug errors. FSR accumulation tests in the full suite also pass.
+
+Six production K sequences (horizontal/vertical x radii4/8/12) reproduce all576
+saved outputs of the independent direct-SDK reference runs BYTE-FOR-BYTE. Thus
+the optimized runtime implements the measured reference field exactly on those
+controlled inputs. The NPC/ground reference is byte-identical at radius4 and12
+for all96 stereo outputs, preserving its previous motion-coverage fix there.
+
+Synthetic quality (RGB code-value errors; not perceptual percentages)
+-------------------------------------------------------------------
+Fast motion:372x209 ->640x360,48 frames,22-output-pixel sinusoidal translation,
+five branch widths, exact total motion, stationary faintly patterned sky.
+Independent4x4 analytic coverage; score frames24..47 in the established branch
+region. Identical synthetic eyes exercise plumbing, not stereo perception.
+
+Axis / radius     Foreground MAE    Lost branch coverage    Vacated-sky residue
+Vertical / 4          24.186              21.508                  .838
+Vertical / 8          19.153              16.116                  .524
+Vertical /12          15.523              12.216                  .475
+Horizontal/4          15.305              12.397                 1.727
+Horizontal/8          11.698               8.721                 1.313
+Horizontal/12         10.271               7.274                 1.120
+
+Never-covered patterned sky absolute error increases from .333 to .535 vertically
+and .139 to .337 horizontally (radius4->12). This tradeoff is not hidden by the
+foreground gains. At radius8 the respective sky errors are .469 and .236.
+
+Additional wind+camera sequence, complete native surface motion:
+Radius4: foreground MAE11.686, lost coverage8.389, sky residue.2683.
+Radius12: foreground MAE9.759, lost coverage6.873, sky residue.2119.
+These are real K evaluations with the production resolver and the same input
+color/depth, not postprocessed images or extrapolated measurements.
+
+Recorded game replay checks
+---------------------------
+Replay complete22-frame input sequences, both eyes, from:
+  Native-20261024-130739-370918671 (tree)
+  Native-20261024-033833-336773250 (bush)
+Use existing validated undilated, jitter-cancelled native motion jobs. The tree
+jobs reconstruct native motion from raw fields; frame0 retains captured motion
+because earlier jitter is unavailable. Both replay histories start fresh and
+are NOT a reproduction of the original opaque NGX state. ROI-only jump data is
+not padded into full frames. Saved crops are for viewing/scoring after full
+SDK evaluation.
+
+Tree radius4/8/12 and bush radius4/12 each complete44 evaluations without D3D
+errors. Reviewed tree montages show retained branch detail, and the reviewed
+ground-bush crop looks similar between4/12. These have no high-resolution truth;
+appearance differences cannot establish a universal quality improvement.
+
+The real game's ground output is NOT asserted byte-identical. In the lower
+400 rows of the2100-wide bush replay crop, mean absolute difference across44
+images is.0211 code values;42622 of110880000 channels differ by more than2,
+with a maximum55 at a far-left foliage edge. The reviewed frame21 bush patch
+has mean/max difference.0422/15. The exact invariant is the resolver's foreground
+motion choice; downstream DLSS output can also change. This distinction matters
+when assessing possible bush regressions in the headset.
+
+Total new sequence evaluations:1180 (576 fast,192 NPC,192 wind,132 tree,88 bush),
+plus lifecycle/accumulation tests. All sequence logs report zero D3D11 errors.
+
+GPU cost on this machine
+------------------------
+Standalone32 warm dispatches per case,2114x2114 ->3644x3644, GPU timestamps,
+including both search passes but excluding DLSS, upload/readback and game load:
+                          Radius4       Radius8       Radius12   (ms/eye)
+All sky                     .375          .296           .332
+Half ground + thin detail   .253          .238           .267
+All foreground              .123          .197           .197
+The wider pass has an additional cost on all-foreground views and can be faster
+in all-sky views because it removes repeated square searches. These limited
+offline samples are not a guaranteed VR frame-time result. First-use shader
+compilation/allocation is outside the warm timing interval.
+
+Artifacts and reproduction
+--------------------------
+Evidence: build-temporal/sky-radius-20261025/
+  validation.json, gpu-tests.log, final-output-tests.log
+  gpu-cost-all-cases.log, tree-comparison-eye*.png
+  bush-comparison.json, bush-ground-comparison.png
+  profile-tests.log, existing-profile-tests.log
+  runtime-build-final.log, per-sequence logs and cropped AFWTEX files
+
+Build OCUTemporalGpuTest and OCOVR in build-temporal, Release.
+OCUTemporalGpuTest --output-motion-test / --output-motion-wide-cost
+Native replay variants: runtime-highmv-sky, runtime-highmv-sky8,
+runtime-highmv-sky12. All take validated undilated render-resolution UV motion.
+analyze_wide_sky_motion.py verifies reference equivalence and synthetic metrics.
+The two PowerShell profile fixtures check exact control restoration, single-key
+candidate changes, hardlink preservation, mismatch/pending-capture guards and
+capture provenance; existing capture modes retain their previous behavior.
+
+Deployment and test
+-------------------
+Built candidate DLL SHA256:
+AB31F683AD9ECF315403F6693DC9197A62AC4A44D67B2CE33BBD9C761FD49818
+The deployment script requires the committed source and this tested artifact,
+backs up the previous DLL/INI/receipt/helpers to before-wide-sky-20261025, writes
+linked files in place and verifies175 untouched protected assets plus the wind
+shader and original AFW checkout. Original AFW backups remain separate and intact.
+Completed deployment is recorded in post-deploy-wide-sky.json; this source report
+alone is not proof that deployment ran.
+
+Tree-Sky-Candidate.cmd selects radius12. Tree-Sky-Control.cmd restores the exact
+previous INI (default radius4) using the new, verified runtime. The previous DLL
+is also preserved in the backup folder. These helpers require the game and
+configurator closed and reject unrelated edits or a pending capture. The
+original Restore-Previous-Build.cmd still restores the original AFW tree shaders
+and original pre-temporal deployment.
+
+First headset test should use ordinary gameplay without a capture hitch:
+  - strafe past thin branches against sky, then jump and inspect the descent;
+  - compare branch disappearance, repeated outlines, and sky/cloud shimmer;
+  - check bushes, distant walking NPCs and frame rate for regressions.
+For the isolated control, exit the game and run Tree-Sky-Control.cmd, then repeat
+the same movement/viewpoint. A later fresh jump burst can use the existing
+Capture-Tree-Jump-DLSS.cmd:64 stereo frames after20 seconds, jumping10..30 seconds,
+with branch tips near the center of view. It now records the selected radius.
+No capture is automatically armed by the deployment or profile switch.
