@@ -195,12 +195,13 @@ class CausalRecovery:
             bounded = repair
         offset = (bounded-patch)*weight[..., None]
         if self.rate_limit is not None:
-            offset = np.where((age > 0)[..., None],
+            # Never carry a smoothed correction through current foreground.
+            offset = np.where(((age > 0)&application_guard)[..., None],
                 np.clip(offset, previous_offset-self.rate_limit, previous_offset+self.rate_limit), 0)
         result = np.clip(patch+offset, 0, 255)
         self.previous = dict(meta=m, depth=depth, raw=raw, age=age, center=center, offset=offset, repair=repair, count=count)
         return result, dict(age=age, event=event, eligible=eligible,
-            changed=np.max(np.abs(result-patch), -1) >= .5)
+            strength=weight, changed=np.max(np.abs(result-patch), -1) >= .5)
 
 
 def run(source, destination, region, margin, max_frames=None, rate_limit=None, mode='bounds', guard_radius=0, persistent_mask=False, soft_depth=False, lifetime=16, protect_foreground=False):

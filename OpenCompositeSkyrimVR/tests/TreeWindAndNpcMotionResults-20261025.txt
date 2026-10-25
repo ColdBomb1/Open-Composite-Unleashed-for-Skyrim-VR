@@ -1,0 +1,185 @@
+Tree wind correction and remaining NPC wake, 2026-10-25
+=====================================================
+
+Decision and installed change
+-----------------------------
+Deploy the two-expression previous-wind correction in the installed Community
+Shaders Lighting.hlsl. This fixes a demonstrated surface-motion error. It is
+not a demonstrated complete cure for the user's foliage symptoms. Keep the
+current OpenComposite runtime, K/Balanced settings and tight high-resolution
+NPC motion footprint. No experimental NPC output-color replacement is shipped.
+The remaining NPC wake is unresolved; do not label this a combined wake fix.
+
+Lighting.hlsl already computes previousInputPosition by applying the previous
+wind displacement, but both previous-world transformations used inputPosition
+instead. That is the CURRENT wind-displaced vertex. Replace inputPosition with
+previousInputPosition in the previous skinned-bone transformation and in the
+previous rigid-world transformation. Current world and raster positions are
+unchanged. Without TREE_ANIM the two inputs are identical. The pixel shader
+uses these current/previous positions in MotionBlur::GetSSMotionVector.
+
+The source error exists in the installed CS package and the inspected CS source
+checkouts. Those separate development checkouts were not edited. Grass already
+uses separate previous displacement; it is not changed. This fix can affect any
+temporal consumer of the game motion buffer, although only K was replay-tested.
+Actual in-game previous wind-timer values and visual benefit still need a run.
+
+Installed shader:
+  C:/SteamLibrary2/steamapps/common/SkyrimVR/Data/Shaders/Lighting.hlsl
+Hardlinked Vortex source:
+  C:/Users/JLWel/AppData/Roaming/Vortex/skyrimvr/mods/
+  cs-1.7.3-PL3.165-AIO-VR_RC59/Shaders/Lighting.hlsl
+Original SHA256:
+  4E7D297C1D940CF1605E68F395A2618F44BEEB077B8F303BE8AB8FCE040BC2EE
+Candidate SHA256:
+  0A86FD4CE2F945D19271126B5D8D52AAE20452BBDD9C1F9623AC0549D7B1F9C7
+
+Verification of the actual shader and of temporal output
+-------------------------------------------------------
+Test-TreeWindMotion.ps1 prepares the exact two-expression edit and compiles
+original/candidate full Lighting vertex shaders, with VR and vertex color,
+rigid/skinned, and with/without TREE_ANIM. OCUTreeWindTest executes the actual
+compiled shaders through D3D11 stream output. Two current wind times, one fixed
+previous time, different current/previous transforms, and both stereo instances
+give 16 cases. Independent CPU wind math checks previous and current positions.
+The old bug is reproduced in every wind case; candidate previous positions are
+correct. Current raster/world positions match byte-for-byte in all cases;
+non-tree outputs match entirely. Zero D3D debug errors. These are deliberately
+controlled constants, not a replay of live Skyrim wind constant buffers.
+
+probe_tree_wind_history.py additionally isolates the omitted-motion term with
+synthetic oscillating thin branches and camera strafe. Both inputs use identical
+color/depth/jitter, K/Balanced, and the existing sky-only radius-four extension.
+Each variant executes 48 frames x 2 eyes. The eyes are identical synthetic data,
+not an independent stereoscopic visual assessment. No D3D errors. Measured on
+frames 24..47 against 4x4 analytic coverage:
+                            Missing wind     Complete motion
+  Foreground RGB MAE           24.210             11.686
+  Lost-coverage difference     19.286              8.389
+  Sky dark residue               .518               .268
+These are synthetic code-value errors, not predicted Skyrim percentages. The
+toy wind is a rigid sinusoidal displacement, not Skyrim's vertex deformation.
+Evidence: build-temporal/tree-wind-fix-20261025 and tree-wind-history-20261025.
+
+Reversible deployment and AFW preservation
+-----------------------------------------
+Test kit: C:/SteamLibrary2/steamapps/common/SkyrimVR/OCU-Temporal-Test-20261024
+The before-tree-wind-20261025 folder holds the exact original shader, three
+original TreeAnim Lighting vertex-cache files, the previous restore shortcut,
+and the complete Lighting cache hash inventory. tree-wind-deployment.json is
+separate from the existing runtime deployment receipt.
+
+The switch writes shader bytes in place, preserving the Vortex hardlink. It
+preserves the original source timestamp and explicitly invalidates only the
+three TreeAnim vertex variants: C000001, C000003 and C008001. This avoids
+unnecessarily rebuilding other shader bytecode used by the AFW baseline.
+Control restores the exact original shader AND original cached tree bytecode.
+Unknown shader edits are rejected rather than overwritten. Deployment time is
+recorded in the receipt, not inferred from the preserved source timestamp.
+
+Tree-Wind-Candidate.cmd / Tree-Wind-Control.cmd switch only this change with
+the game closed. Restore-Previous-Build.cmd restores the tree control before
+calling the existing full runtime/settings restoration. Use the tree control
+before an AFW baseline run: the existing AFW program pack identifies native
+shaders by bytecode, and has not been regenerated for this new tree shader.
+The candidate selector rejects an enabled AFW INI or armed AFWDirectStereo run.
+
+The selector was exercised through Windows PowerShell: candidate/control,
+exact cache restoration, timestamp retention, unrelated-cache retention, and
+preservation of unknown source edits. A PowerShell-version difference in the
+default script-directory parameter was fixed and retested before completion.
+The actual installed source was switched back to control and then candidate.
+Final verification: 179 protected files and 778 unrelated Lighting cache files
+unchanged. AFW checkout remains tracked-clean at dd80f738e04d90c07e14062495483a1e1cb42c2f.
+No capture was armed. Original pre-deployment AFW/DLL/INI backups remain intact.
+
+Runtime remains 7b57cd6, binary SHA256:
+  EE660EED64D2C2FA35929B1FCDA89CF36E557F918B4CFAF179B0202E741D4173
+INI remains:
+  DACAEB5E2C463AA3F6EFF4F7EA39D9EFA378D94DFC04C8989420B97A8DC32289
+CommunityShaders.dll remains:
+  6BE2086755AE69390FD956DA1CC69719BE481560294C8CE99885547A691A40C9
+No vendor DLL, SKSE companion, mip bias or jitter setting was changed.
+
+NPC investigations completed in this turn
+----------------------------------------
+1. Motion gain: probe_actor_motion_gain.py tracks independently depth-selected
+   upper-body pixels in the ground capture over 1, 4 and 8 frames. It scales
+   only the native-minus-camera residual, comparing gains 0,.5,.75,1,1.25,1.5,2.
+   All gains use the same selected samples; failed depth correspondences incur
+   a penalty rather than dropping unfavorable points. Gain 1 wins in both eyes
+   at all three spans. Four-frame costs: 9.254/9.727 at gain 1 versus
+   16.528/17.376 with camera motion alone. Eight-frame: 10.541/10.516 versus
+   24.571/24.606. This supports the current body-motion magnitude, not perfect
+   motion for every limb, material or pixel. No gain hack was deployed.
+   Evidence: build-temporal/npc-gain-20261025/gain-results.json.
+
+2. Motion-grid registration: shifted sampling lattices and an analytic
+   unjittered-geometry oracle retain color/depth/vector units/K. Synthetic
+   newly exposed background error, ages [1-2,3-6,7-12,13-24]:
+   Current nearest1    26.157 15.404 8.558 5.256
+   Unjittered sampling 25.043 15.313 8.837 5.605
+   Analytic oracle     22.238 15.824 9.373 5.946
+   Half shift          25.975 15.550 8.999 5.734
+   Some edge metrics improve, but older wake worsens. This does not establish
+   a contractual grid error or a safe wake fix. Not deployed.
+   Evidence: build-temporal/npc-lattice-20261025.
+
+3. Optional NGX inputs: all-white R8 animated-texture/disocclusion masks and
+   alternating whole-frame R8 material/shading-model IDs each produced outputs
+   byte-identical to the K control, all 96 images. This is a result for these
+   inputs and runtime, not proof that all models/formats ignore these features.
+   Evidence: build-temporal/npc-optional-masks-20261025.
+
+4. Runtime upgrade: repeated the isolated official NVIDIA 310.9.16 experiment,
+   now logging the ACTUAL loaded nvngx_dlss.dll path after evaluation. It points
+   to the isolated 310.9.16 folder; 96 outputs match the 310.5.3 control exactly.
+   This resolves the path ambiguity in NpcFreshBackgroundResults-20261025.txt
+   for this one sequence; it does not establish equivalence in every scene.
+   The installed game vendor runtime remains 310.5.3.
+
+5. Motion precision: equivalent pixel-unit and UV/16 encodings (with matching
+   NGX scales) differ from baseline by only .00850/.00831 mean RGBA code values.
+   The UV/16 case deliberately exercises much smaller half-float values. No
+   evidence of the proposed wholesale small-vector flush. Quantization still
+   causes small differences. probe_motion_units.py reproduces all 48 encoded
+   fields byte-for-byte. No production motion-unit change.
+
+6. Cached background and rate limiting: a past-only cache searches eight
+   consecutive stable, same-depth, camera-static observations preceding the
+   active disocclusion; it excludes the latest eight frames and current wake.
+   Ground early error improves only 11.818->10.704 /10.689->9.706, while temporal
+   variation rises 1.2745->1.4016 /1.2242->1.3539. The walkway remains worse in
+   several bins. Rate-limited fresh reconstruction also trades early recovery
+   for greater temporal variation. These do not solve the stability problem.
+   Evidence: build-temporal/npc-cache-20261025/{ground-strict,walkway-strict}
+   and build-temporal/npc-rate-20261025. Late reference is a comparison, not
+   ground truth. Prior cached runs lacking the strict pre-occlusion age gate
+   are superseded by the *-strict runs.
+
+Remaining NPC engineering boundary
+----------------------------------
+Depth-only disocclusion can identify exposed surfaces, but the earlier strong
+replacement changes fine foliage and increases non-monotonic color variation.
+The apparent spare component of Masks2 cannot hold NPC coverage without a
+resource change: the actual render target is single-channel R16_UNORM. Other
+MRT components also have active consumers. The legacy actor-root fields are
+declared but not populated in the inspected bridge; they are not a usable
+semantic mask. Current AFW body coverage identifies the local player only.
+
+A separate geometry-derived actor-coverage signal, excluding TREE_ANIM and
+validated against final scene depth, remains a useful development direction.
+It would constrain where recovery is allowed, but does not by itself prove
+that the replacement reconstruction will be temporally stable. It is not
+implemented here. Neither mixed-output residue transport nor broader actor
+motion dilation is established as a safe solution. No NPC retest is requested
+on the basis of these rejected alternatives.
+
+Next useful in-game test
+------------------------
+Use current K/Balanced settings. First watch fine tree tips while stationary
+in wind; then strafe past the same tree and bush. Compare with Tree-Wind-Control
+after exiting the game if needed. Look for both residual trails and branches
+disappearing into sky. This run tests the wind correction only. No capture is
+needed initially. Existing capture helpers, including the 50-second ground-NPC
+helper, are unchanged. Moving-NPC wake is expected to remain.

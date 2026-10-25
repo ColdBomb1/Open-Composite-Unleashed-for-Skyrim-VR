@@ -5,13 +5,16 @@
 class DirectDlssProbe {
     NVSDK_NGX_Handle* handle=nullptr;
     NVSDK_NGX_Parameter* parameters=nullptr;
-    ComPtr<ID3D11Texture2D> output;
+    ComPtr<ID3D11Texture2D> output, optionalMask;
+    std::string optionalInput;
+    unsigned evaluation=0;
 public:
     DirectDlssProbe()=default;
     DirectDlssProbe(const DirectDlssProbe&)=delete;
     DirectDlssProbe& operator=(const DirectDlssProbe&)=delete;
     ~DirectDlssProbe(){if(handle)NVSDK_NGX_D3D11_ReleaseFeature(handle);if(parameters)NVSDK_NGX_D3D11_DestroyParameters(parameters);}
-    void Create(ID3D11Device* device,ID3D11DeviceContext* ctx,unsigned w,unsigned h,unsigned ow,unsigned oh,bool highMotion=false,bool dynamicQuality=false){
+    void Create(ID3D11Device* device,ID3D11DeviceContext* ctx,unsigned w,unsigned h,unsigned ow,unsigned oh,bool highMotion=false,bool dynamicQuality=false,const std::string& inputProbe={}){
+        optionalInput=inputProbe;
         Require(NVSDK_NGX_SUCCEED(NVSDK_NGX_D3D11_AllocateParameters(&parameters)),"Direct NGX parameters");
         parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,NVSDK_NGX_DLSS_Hint_Render_Preset_K);
         parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,NVSDK_NGX_DLSS_Hint_Render_Preset_K);
@@ -37,6 +40,13 @@ public:
         desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.Usage=D3D11_USAGE_DEFAULT;
         desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
         Check(device->CreateTexture2D(&desc,nullptr,&output));
+        if(!optionalInput.empty()) {
+            desc.Width=w;desc.Height=h;desc.Format=DXGI_FORMAT_R8_UNORM;
+            desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            std::vector<uint8_t> values(size_t(w)*h,255);
+            D3D11_SUBRESOURCE_DATA data{values.data(),w,0};
+            Check(device->CreateTexture2D(&desc,&data,&optionalMask));
+        }
     }
     ID3D11Texture2D* Evaluate(ID3D11DeviceContext* ctx,ID3D11Texture2D* color,ID3D11Texture2D* depth,
         ID3D11Texture2D* motion,unsigned w,unsigned h,float jx,float jy,bool reset,float deltaTimeMs=13.889f,float mvScaleX=0,float mvScaleY=0){
@@ -45,7 +55,27 @@ public:
         eval.InJitterOffsetX=jx;eval.InJitterOffsetY=jy;eval.InReset=reset;
         eval.InMVScaleX=mvScaleX?mvScaleX:float(w);eval.InMVScaleY=mvScaleY?mvScaleY:float(h);eval.InPreExposure=eval.InExposureScale=1.f;
         eval.InFrameTimeDeltaInMsec=deltaTimeMs;eval.InRenderSubrectDimensions={w,h};
+        // Test-only optional inputs listed in the SDK. Their presence in the
+        // API does not establish support by K; compare real output to control.
+        if(optionalInput=="animated")eval.pInAnimatedTextureMask=optionalMask.Get();
+        if(optionalInput=="disocclusion") {
+            eval.GBufferSurface.pInAttrib[NVSDK_NGX_GBUFFER_DISOCCL_MASK]=optionalMask.Get();
+            parameters->Set(NVSDK_NGX_Parameter_GBuffer_DisocclusionMask,optionalMask.Get());
+            parameters->Set(NVSDK_NGX_Parameter_DLSS_DisocclusionMask,optionalMask.Get());
+        }
+        if(optionalInput=="material") {
+            std::vector<uint8_t> values(size_t(w)*h,(evaluation&1)?255:1);
+            ctx->UpdateSubresource(optionalMask.Get(),0,nullptr,values.data(),w,0);
+            eval.GBufferSurface.pInAttrib[NVSDK_NGX_GBUFFER_MATERIALID]=optionalMask.Get();
+            eval.GBufferSurface.pInAttrib[NVSDK_NGX_GBUFFER_SHADINGMODELID]=optionalMask.Get();
+        }
         Require(NVSDK_NGX_SUCCEED(NGX_D3D11_EVALUATE_DLSS_EXT(ctx,handle,parameters,&eval)),"Direct NGX evaluate");
+        if(evaluation++==0) {
+            char path[32768]{};
+            HMODULE module=GetModuleHandleA("nvngx_dlss.dll");
+            if(module&&GetModuleFileNameA(module,path,sizeof(path)))std::cout<<"Loaded DLSS module: "<<path<<"\n";
+            else std::cout<<"Loaded DLSS module path unavailable\n";
+        }
         return output.Get();
     }
 };

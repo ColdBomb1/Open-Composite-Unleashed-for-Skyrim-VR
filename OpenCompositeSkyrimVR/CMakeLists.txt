@@ -647,6 +647,9 @@ add_custom_command(TARGET OCOVR
 # Focused test targets, excluded from normal builds.
 if (WIN32)
     add_executable(OCUTemporalCaptureTest EXCLUDE_FROM_ALL tests/TemporalCaptureTests.cpp)
+    add_executable(OCUTreeWindTest EXCLUDE_FROM_ALL tests/TreeWindMotionTests.cpp)
+    target_link_libraries(OCUTreeWindTest PRIVATE d3d11 d3dcompiler dxgi)
+    set_target_properties(OCUTreeWindTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     target_link_libraries(OCUTemporalCaptureTest PRIVATE d3d11 dxgi)
     set_target_properties(OCUTemporalCaptureTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_executable(OCUTemporalGpuTest EXCLUDE_FROM_ALL
