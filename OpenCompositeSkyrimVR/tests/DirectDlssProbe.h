@@ -11,12 +11,26 @@ public:
     DirectDlssProbe(const DirectDlssProbe&)=delete;
     DirectDlssProbe& operator=(const DirectDlssProbe&)=delete;
     ~DirectDlssProbe(){if(handle)NVSDK_NGX_D3D11_ReleaseFeature(handle);if(parameters)NVSDK_NGX_D3D11_DestroyParameters(parameters);}
-    void Create(ID3D11Device* device,ID3D11DeviceContext* ctx,unsigned w,unsigned h,unsigned ow,unsigned oh,bool highMotion=false){
+    void Create(ID3D11Device* device,ID3D11DeviceContext* ctx,unsigned w,unsigned h,unsigned ow,unsigned oh,bool highMotion=false,bool dynamicQuality=false){
         Require(NVSDK_NGX_SUCCEED(NVSDK_NGX_D3D11_AllocateParameters(&parameters)),"Direct NGX parameters");
         parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,NVSDK_NGX_DLSS_Hint_Render_Preset_K);
+        parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,NVSDK_NGX_DLSS_Hint_Render_Preset_K);
         NVSDK_NGX_DLSS_Create_Params create{};
         create.Feature.InWidth=w;create.Feature.InHeight=h;create.Feature.InTargetWidth=ow;create.Feature.InTargetHeight=oh;
         create.Feature.InPerfQualityValue=NVSDK_NGX_PerfQuality_Value_Balanced;
+        if(dynamicQuality){
+            NVSDK_NGX_Parameter* caps=nullptr;
+            Require(NVSDK_NGX_SUCCEED(NVSDK_NGX_D3D11_GetCapabilityParameters(&caps)),"Direct capabilities");
+            unsigned optimalW=0,optimalH=0,maxW=0,maxH=0,minW=0,minH=0;float sharp=0;
+            auto status=NGX_DLSS_GET_OPTIMAL_SETTINGS(caps,ow,oh,NVSDK_NGX_PerfQuality_Value_MaxQuality,
+                &optimalW,&optimalH,&maxW,&maxH,&minW,&minH,&sharp);
+            NVSDK_NGX_D3D11_DestroyParameters(caps);
+            Require(NVSDK_NGX_SUCCEED(status),"Quality optimal settings");
+            std::cout<<"Dynamic Quality hint: create="<<optimalW<<'x'<<optimalH<<" range="<<minW<<'x'<<minH<<".."<<maxW<<'x'<<maxH<<" actual="<<w<<'x'<<h<<"\n";
+            Require(w>=minW&&h>=minH&&w<=maxW&&h<=maxH,"Actual render size outside Quality dynamic range");
+            create.Feature.InWidth=optimalW;create.Feature.InHeight=optimalH;
+            create.Feature.InPerfQualityValue=NVSDK_NGX_PerfQuality_Value_MaxQuality;
+        }
         create.InFeatureCreateFlags=(highMotion?0:NVSDK_NGX_DLSS_Feature_Flags_MVLowRes)|NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
         Require(NVSDK_NGX_SUCCEED(NGX_D3D11_CREATE_DLSS_EXT(ctx,&handle,parameters,&create)),"Direct NGX feature");
         D3D11_TEXTURE2D_DESC desc{};desc.Width=ow;desc.Height=oh;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;

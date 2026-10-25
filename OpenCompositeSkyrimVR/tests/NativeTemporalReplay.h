@@ -5,10 +5,10 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
     const char* output,bool fsr,int model,const std::string& variant,std::array<unsigned,4> crop={})
 {
     Require(variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw"||variant=="linearhdr"
-        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv"||variant=="runtime-highmv"||variant=="runtime-highmv-sky","Unknown replay variant");
+        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv"||variant=="direct-highmv-quality"||variant=="runtime-highmv"||variant=="runtime-highmv-sky","Unknown replay variant");
     const bool resolveMotion=variant=="runtime-highmv"||variant=="runtime-highmv-sky";
     Require(!resolveMotion||(!fsr&&model==11),"Output-motion runtime probe requires DLSS K");
-    const bool highMotion=variant=="direct-highmv";
+    const bool highMotion=variant=="direct-highmv"||variant=="direct-highmv-quality";
     const bool directSDK=variant=="direct"||highMotion;
     Require(!directSDK||(!fsr&&model==11),"Direct replay requires DLSS K");
     const bool oldJitter=variant=="legacy-jitter"||variant=="legacy-native";
@@ -73,7 +73,7 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
             Require(dimensions==directDimensions,"Direct replay dimensions changed");
             D3D11_TEXTURE2D_DESC md{};motion->GetDesc(&md);
             Require(md.Width==(highMotion?ow:w)&&md.Height==(highMotion?oh:h),"Direct motion dimensions mismatch");
-            if(frame==0)direct[eye].Create(dev,ctx,w,h,ow,oh,highMotion);
+            if(frame==0)direct[eye].Create(dev,ctx,w,h,ow,oh,highMotion,variant=="direct-highmv-quality");
             actualReset=reset||frame==0;
             result=direct[eye].Evaluate(ctx,color.Get(),depth.Get(),motion.Get(),w,h,jx,jy,actualReset,dt,mx,my);
             flags=(highMotion?0:NVSDK_NGX_DLSS_Feature_Flags_MVLowRes)|NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;

@@ -54,7 +54,7 @@ def analyze(root):
         canvas.paste(im,(420*j,30));draw.text((420*j+6,8),label,fill='white')
     canvas.save(root/'highmv/candidate-comparison.png')
 
-def sequence(root):
+def sequence(root, candidates=None, destination=None):
     """Score settled history across a complete jitter cycle, not a selected frame.
 
     Background temporal error measures frame-to-frame error change at fixed pixels
@@ -65,6 +65,10 @@ def sequence(root):
     covered=np.zeros(X.shape,dtype=bool)
     variants={k:root/f'k-{k}' for k in ['native','dilate5']}
     variants.update({k:root/f'highmv/k-{k}' for k in ['oracle1','nearest1','nearest2','lowradius1','disk2']})
+    if candidates:
+        variants.update(candidates)
+    destination = destination or root/'highmv'
+    destination.mkdir(parents=True, exist_ok=True)
     variants={k:p for k,p in variants.items() if Path(str(p)+'-crop-frame47-eye0.afwtex').exists()}
     accum={};previous={};previous_truth=None
     def record(key,values):
@@ -93,7 +97,7 @@ def sequence(root):
                         record((k,i,f'background-temporal-{lo}-{hi}'),temporal[py,px][mask])
         previous=outputs;previous_truth=truth
     rows=[dict(variant=k,figure=i,metric=m,samples=n,mean=total/n) for (k,i,m),(total,n) in accum.items()]
-    (root/'highmv/sequence-results.json').write_text(json.dumps(rows,indent=2))
+    (destination/'sequence-results.json').write_text(json.dumps(rows,indent=2))
     for i in range(3):
         print('Figure',i)
         for k in variants:
@@ -101,7 +105,7 @@ def sequence(root):
             print(k,values)
     low=load(root/'k-static-crop-frame47-eye0.afwtex')
     high=load(root/'highmv/k-static-crop-frame47-eye0.afwtex')
-    (root/'highmv/stationary-control.json').write_text(json.dumps(dict(
+    (destination/'stationary-control.json').write_text(json.dumps(dict(
         lowHighMotionOutputsByteIdentical=bool(np.array_equal(low,high)),
         maxDifference=int(np.abs(low.astype('i2')-high.astype('i2')).max())),indent=2))
 

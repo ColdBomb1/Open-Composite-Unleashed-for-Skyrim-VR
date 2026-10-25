@@ -1,0 +1,189 @@
+NPC wake: motion transport and fresh-background reconstruction, 2026-10-25
+=======================================================================
+
+Decision
+--------
+Keep the installed K/Balanced high-resolution motion + sky-extension build.
+The fresh-background prototype improves early disocclusion substantially, but
+also increases non-monotonic recovery and modifies thin foliage. It is NOT a
+production fix or a recommended in-game candidate yet. No runtime source,
+game deployment, INI, SKSE companion, AFW checkout or capture request changed.
+
+The user's proposals
+--------------------
+1. Current depth can help identify background exposed by a departing actor.
+   It must be compared with reprojected PREVIOUS depth and independent motion;
+   current depth alone says neither what occupied that pixel nor whether a
+   missed subpixel branch is truly absent. The prototype implements that test.
+
+2. NPC motion is useful for transporting NPC-owned history to its current
+   surface. Native motion already supplies current-to-previous correspondence
+   to DLSS. At a vacated pixel, CURRENT motion belongs to the newly visible
+   background. The actor's current surface has to be found elsewhere; simply
+   negating a vector at the old pixel is not a general inverse flow operation.
+
+3. A displayed wake is mixed foreground/background color. Its components and
+   blending weights are not separately recoverable from that RGB value and a
+   motion vector. Shifting the mixture also shifts background texture. A
+   correct foreground transfer needs foreground ownership/coverage and a
+   separate background reconstruction, with depth validation at both ends.
+
+4. The local K SR interface offers no documented per-pixel private-history
+   clear/relocate operation. BiasCurrentColor support documented for preset F
+   is not K support. Streamline's invalid-MV sentinel requests camera motion
+   reconstruction when cameraMotionIncluded is false; it is not a history
+   reset mask. Do not invent huge/NaN motion to force rejection.
+
+This postprocess changes displayed RGB only. It cannot repair NGX's private
+history, and must not be described as moving or clearing that private history.
+
+Fresh-background algorithm (offline Python, not a GPU implementation)
+-------------------------------------------------------------------
+Current output pixel -> jittered render-input location. Depth and camera-VP
+motion distinguish independently moving foreground from static background.
+Previous-frame depth is transformed to the expected previous view depth.
+Require a previous closer independent surface (2% separation, >.1 output-pixel
+motion residual, weighted coverage >=.25). Current static surface residual
+must be <.05 output pixels. Per-eye state and reset are independent.
+
+Only same-depth/current-static input taps contribute fresh RGB. Current depth
+coverage fades application from .5 to .9, rather than an all-four-taps switch.
+An independent short background history uses at most four fresh samples;
+depth-valid prior color is clamped to current color bounds +/-8 code values.
+NGX output is never fed into this new background history. Mask age lasts eight
+frames, full strength through age 5 and fades through age 8. The age can persist
+when neighbor depth coverage changes, provided the center surface is valid.
+
+The final protected8 candidate additionally excludes pixels whose current
+tight 3x3 OUTPUT-grid nearest-depth footprint belongs to a closer surface.
+This protects the current actor silhouette. It is not a semantic NPC mask.
+No actor bounding sphere or broad actor-motion replacement was reintroduced.
+
+Measured real-capture results
+----------------------------
+Evidence: build-temporal/npc-current-color-20261025/
+Ground: NativeROI-20261025-082530-440388937, 64 frames x 2 eyes, correction
+output-local region [650,800,350,300]. Ground reference selection/traces are
+from build-temporal/npc-ground-20261025/recovery/ (444 tracked samples/eye).
+Walkway: NativeROI-20261025-075905-438803062, same frame count, correction
+region [550,750,450,350]; reference traces in walkway-regression/ (116/109).
+
+These are differences from the same world's late clear DLSS output, NOT true
+high-resolution ground truth or a universal percentage of visible blur.
+The correction uses no future frames; the independent scorer uses the late
+reference to evaluate recovery. Both captures predate this offline correction.
+
+Ground mean difference by age bins [1-2,3-4,5-8,9-16,17-32] frames:
+  Left baseline     11.818  7.075  4.410  2.002  1.064
+  Left protected8    6.692  3.938  3.515  2.052  1.028
+  Right baseline    10.689  5.809  3.367  1.707   .927
+  Right protected8   6.637  3.774  2.883  1.712   .926
+Earliest recovery improves 43% left /38% right. Mean temporal color change
+increases 1.2745 ->1.5287 and 1.2242 ->1.4248. Never-covered control modification
+averages .00030/.00039 code values; nearly zero is not exactly zero.
+
+Walkway:
+  Left baseline     11.328  8.672  6.907  4.451  2.406
+  Left protected8    7.457  6.747  5.149  4.358  2.433
+  Right baseline    14.266 10.649  8.179  5.208  3.003
+  Right protected8  10.582  7.837  6.886  5.134  3.027
+Mean temporal change increases 1.8601 ->2.9775 and 1.7455 ->2.7773.
+
+Total color variation includes desired rapid correction, so it cannot all be
+called flicker. A second diagnostic measures INCREASES in distance from the
+late clear reference, separately from convergence:
+  Ground left  .2259 -> .4660; right .2381 -> .4082 code values/transition.
+  Walkway left .5931 ->1.0230; right .5151 -> .9524.
+Thus the extra variation is not solely faster convergence. Reference texture
+resampling remains a confounder; these are not calibrated perceptual scores.
+See each candidate's recovery-variation.json and audit_fresh_background_recovery.py.
+
+Synthetic controls and foliage
+-----------------------------
+48-frame analytic moving figures, archived real K nearest1 outputs, exact
+4x4 supersampled synthetic references. Protected8 pooled newly exposed
+background MAE by age [1-2,3-6,7-12,13-24]:
+  Baseline   26.157 15.404 8.558 5.256
+  Protected8 16.487  5.724 7.191 5.236
+Whole center-sampled foreground MAE (small/medium/large):
+  Baseline   4.643 3.018 1.737
+  Protected8 4.643 3.033 1.737
+Never-covered background temporal error 2-4 pixels from silhouette:
+  Baseline    .326  .390  .506
+  Protected8  .458  .540  .611
+This independently shows an edge-stability cost even where the NPC did not
+actually cover the background. Do not interpret mean recovery as a free gain.
+
+Protected8 modifies 615 true-current-foreground pixel-frames in the full
+48-frame test, versus 13,182 without the foreground protection. In measured
+frames 24-47, 304 modified foreground samples average reference error
+22.750 ->21.286; 138 worsen. The unprotected version worsened changed-sample
+foreground error 15.224 ->22.875 and is rejected.
+Static same-geometry control: zero events, zero output changes. Reset clears
+mask/age and leaves that frame's output unchanged. First 16 ground frames,
+both eyes, match the full-run prefix exactly for output AND all stored masks.
+
+Foliage capture Native-20261024-130739-370918671, 22 frames x 2 eyes, correction
+region [850,1350,800,800]. The upper 500 rows contain foliage/sky, excluding
+the lower walkway NPC region. Protected8 changes 6,114 pixel-frames there;
+maximum 78 code values at frame 5, eye 0, local [699,189]. The reviewed
+foliage-largest-change.png shows modification along a fine branch/snow/sky
+boundary. This old capture predates the current sky-extension output, and has
+no true supersampled reference. It demonstrates non-NPC scope and a real thin
+geometry risk, not a quantified current-build foliage regression.
+
+Other experiments completed in this session
+------------------------------------------
+Directional motion: radius-two output-grid donors only on the trailing side
+of independently moving, depth-separated foreground. Leading-side control
+and previous-depth-gated alternative also tested, 96 real K evaluations each.
+Pooled synthetic wake errors [1-2,3-6,7-12,13-24]:
+  Tight nearest1      26.157 15.404  8.558 5.256
+  Trailing extension  21.857 16.130 10.109 6.428
+  Leading control     25.869 15.586  8.530 5.296
+  Previous-depth gate 25.930 15.509  8.620 5.292
+Trailing extension improves earliest error but prolongs older residue.
+Leading control damages surrounding-background stability. Neither is shipped.
+The previous-depth gate is explicitly synthetic STATIC-CAMERA-only.
+
+Quality hint at the SAME Balanced input size: query NGX Quality range and
+create at its optimal dimensions, then evaluate the unchanged valid dynamic
+input size. For 640x360 output: optimal427x240, valid320x180..640x360;
+actual372x209. 96 K output images byte-identical to Balanced nearest1.
+This does NOT claim that actually rendering more input pixels has no benefit.
+
+Official NVIDIA v310.9.16 signed DLL downloaded into an isolated test folder;
+file version310.9.16.0, Valid NVIDIA signature. Test outputs byte-identical to
+old nearest1. Actual loaded DLL path was not independently recorded; NGX
+override/OTA selection is not excluded. Treat this as an inconclusive runtime
+upgrade experiment, not proof the two vendor implementations are identical.
+Game still has310.5.3.0. No vendor binary committed or deployed.
+
+Reproducibility and next implementation boundary
+------------------------------------------------
+probe_causal_npc_recovery.py SOURCE DEST --region X Y W H --mode fresh-history
+  --persistent-mask --soft-depth --lifetime 8 --protect-foreground
+score_causal_npc_recovery.py CAPTURE REFERENCE_TRACE_DIRECTORY DEST
+audit_fresh_background_recovery.py DEST --traces REFERENCE_TRACE_DIRECTORY
+test_causal_npc_recovery.py SYNTHETIC DEST --mode fresh-history
+  --persistent-mask --soft-depth --lifetime 8 --protect-foreground
+audit_fresh_background_recovery.py TREE_DEST
+
+Do not port this unchanged into the compositor. A trustworthy foreground
+coverage/ownership signal is needed before stronger background replacement
+can safely avoid thin branches and alternating silhouette classifications.
+The legacy bridge exposes nearby actor root/bound pointers, not per-pixel NPC
+ownership. Its stencil facilities identify first-person geometry, not a
+verified NPC mask. A bounding sphere is suitable only as a coarse search
+restriction, never proof that all enclosed pixels belong to an actor.
+
+Current/previous actor-owned coverage and depth could validate foreground
+history transport; newly exposed background then uses independently validated
+background samples. This remains an engineering direction, not a demonstrated
+fix. Do not promise an NPC motion shift can recover mixed NGX history, or ask
+for another identical capture on the basis of these rejected candidates.
+
+Primary API references inspected:
+  https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf
+  https://raw.githubusercontent.com/NVIDIA-RTX/Streamline/main/include/sl_consts.h
+  https://github.com/NVIDIA/DLSS/releases

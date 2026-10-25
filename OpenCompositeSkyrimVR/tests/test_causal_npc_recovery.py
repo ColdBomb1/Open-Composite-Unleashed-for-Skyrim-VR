@@ -52,13 +52,14 @@ def score_changed_foreground(root, destination):
     print(json.dumps({k: v for k, v in result.items() if k != 'rows'}, indent=2))
 
 
-def run(root, destination, margin):
+def run(root, destination, margin, mode='bounds', persistent_mask=False, soft_depth=False, lifetime=16, protect_foreground=False):
     destination.mkdir(parents=True, exist_ok=True)
     region = [0, 0, scene.OW, scene.OH]
     summaries = []
     Y, X = np.mgrid[:scene.OH, :scene.OW]
     for static in [False, True]:
-        probe = CausalRecovery(region, margin)
+        options = dict(mode=mode, persistent_mask=persistent_mask, soft_depth=soft_depth, lifetime=lifetime, protect_foreground=protect_foreground)
+        probe = CausalRecovery(region, margin, **options)
         ever = np.zeros(X.shape, dtype=bool)
         changes_foreground, changes_never_covered, changed_total, events = 0, 0, 0, 0
         for f in range(scene.N):
@@ -82,9 +83,17 @@ def run(root, destination, margin):
                 scene.save(destination/f'k-causal-crop-frame{f}-eye0.afwtex', rgba, 28)
             changed = np.any(rgba[..., :3] != output[..., :3], -1)
             foreground = np.zeros(X.shape, dtype=bool)
+            geometry_frame = scene.N-1 if static else f
+            possible = np.zeros(X.shape, dtype=bool)
+            for i, scale in enumerate([1, 2, 3]):
+                center = 130+190*i+geometry_frame*.35*scale
+                possible |= (np.abs(X-center) < 8*scale+1)&(np.abs(Y-190) < 19*scale+1)
+            yy, xx = np.nonzero(possible)
+            coverage = np.zeros(xx.shape, dtype=bool)
             for sy in range(4):
                 for sx in range(4):
-                    foreground |= scene.scene(X+(sx+.5)/4, Y+(sy+.5)/4, scene.N-1 if static else f)[3] != 0
+                    coverage |= scene.scene(xx+(sx+.5)/4, yy+(sy+.5)/4, geometry_frame)[3] != 0
+            foreground[yy, xx] = coverage
             ever |= foreground
             changes_foreground += int((changed&foreground).sum())
             changes_never_covered += int((changed&~ever).sum())
@@ -93,12 +102,12 @@ def run(root, destination, margin):
             if f == 25 and not static:
                 # Reset kills prior history and suppresses correction, even if
                 # that frame otherwise contains a valid disocclusion event.
-                reset_probe = CausalRecovery(region, margin)
+                reset_probe = CausalRecovery(region, margin, **options)
                 reset_probe.previous = probe.previous
                 reset_result, reset_masks = reset_probe.step(dict(m, reset=True), color, depth, raw, output)
                 assert not reset_masks['age'].any() and not reset_masks['event'].any()
                 assert np.array_equal(reset_result, output[..., :3])
-        summaries.append(dict(static=static, margin=margin, events=events,
+        summaries.append(dict(static=static, margin=margin, options=options, events=events,
             changedPixelFrames=changed_total, changedCurrentForeground=changes_foreground,
             changedNeverCoveredBackground=changes_never_covered))
         if static:
@@ -113,5 +122,10 @@ if __name__ == '__main__':
     p.add_argument('source', type=Path)
     p.add_argument('destination', type=Path)
     p.add_argument('--margin', type=float, default=8)
+    p.add_argument('--mode', choices=['bounds', 'current', 'fresh-history'], default='bounds')
+    p.add_argument('--persistent-mask', action='store_true')
+    p.add_argument('--soft-depth', action='store_true')
+    p.add_argument('--lifetime', type=int, choices=[4, 8, 16], default=16)
+    p.add_argument('--protect-foreground', action='store_true')
     a = p.parse_args()
-    run(a.source, a.destination, a.margin)
+    run(a.source, a.destination, a.margin, a.mode, a.persistent_mask, a.soft_depth, a.lifetime, a.protect_foreground)
