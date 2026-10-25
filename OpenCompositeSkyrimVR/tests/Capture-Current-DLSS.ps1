@@ -1,11 +1,11 @@
-param([string]$KitDirectory = '',[switch]$BranchRegion,[switch]$NpcRegion,[switch]$NpcFullFrame,
+param([string]$KitDirectory = '',[switch]$BranchRegion,[switch]$NpcRegion,[switch]$NpcFullFrame,[switch]$TreeMotionRegion,
     [ValidateRange(8,64)][int]$FrameCount=32,[ValidateRange(0,60)][int]$WarmupSeconds=15)
 $ErrorActionPreference = 'Stop'
 if([string]::IsNullOrWhiteSpace($KitDirectory)) { $KitDirectory=$PSScriptRoot }
 $receipt = Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
 $game = $receipt.gameDirectory
-if(([int][bool]$BranchRegion+[int][bool]$NpcRegion+[int][bool]$NpcFullFrame) -gt 1) { throw 'Choose one capture mode.' }
-$regionCapture=$BranchRegion -or $NpcRegion
+if(([int][bool]$BranchRegion+[int][bool]$NpcRegion+[int][bool]$NpcFullFrame+[int][bool]$TreeMotionRegion) -gt 1) { throw 'Choose one capture mode.' }
+$regionCapture=$BranchRegion -or $NpcRegion -or $TreeMotionRegion
 if($regionCapture -and -not $receipt.roiCaptureDiagnostic) { throw 'This runtime has no verified ROI capture support.' }
 if ((Get-Process SkyrimVR -ErrorAction SilentlyContinue) -or
     (Get-Process 'OC Unleashed Configurator for Skyrim VR' -ErrorAction SilentlyContinue)) {
@@ -50,7 +50,7 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 # NPC regions center on the recent headset's measured straight-ahead projection:
 # approximately (1296,881) left and (838,884) right in the 2114-square render grid.
 # Include surrounding background; do not center on the square texture midpoint.
-$requestText=if($BranchRegion){"$FrameCount $WarmupSeconds roi 500 250 650 950 100 250 650 950"}elseif($NpcRegion){"$FrameCount $WarmupSeconds roi 900 400 800 1000 440 400 800 1000"}else{"$FrameCount $WarmupSeconds"}
+$requestText=if($BranchRegion){"$FrameCount $WarmupSeconds roi 500 250 650 950 100 250 650 950"}elseif($NpcRegion -or $TreeMotionRegion){"$FrameCount $WarmupSeconds roi 900 400 800 1000 440 400 800 1000"}else{"$FrameCount $WarmupSeconds"}
 [IO.File]::WriteAllText((Join-Path $game 'TemporalCapture.request'),$requestText,$utf8)
 [ordered]@{ armedAtUtc=[datetime]::UtcNow.ToString('o'); iniSha256=$before;
     model=$values['dlssModel']; preset=$values['dlssPreset']; settingsPreserved=$true; regionCapture=[bool]$regionCapture;
@@ -58,11 +58,18 @@ $requestText=if($BranchRegion){"$FrameCount $WarmupSeconds roi 500 250 650 950 1
     outputMotionSkyExtension=($values['dlssOutputMotionSkyExtension'] -eq 'true');
     requestedFrames=$FrameCount;
     warmupSeconds=$WarmupSeconds;
-    regionKind=$(if($NpcRegion){'npc'}elseif($NpcFullFrame){'npc-full'}elseif($BranchRegion){'branch'}else{'full'}); request=$requestText } |
+    regionKind=$(if($TreeMotionRegion){'tree-motion'}elseif($NpcRegion){'npc'}elseif($NpcFullFrame){'npc-full'}elseif($BranchRegion){'branch'}else{'full'}); request=$requestText } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $KitDirectory 'current-settings-capture.json') -Encoding UTF8
 Write-Host "Capture armed: DLSS K, preset $($values['dlssPreset']). Existing INI preserved exactly; AFW/ASW off."
 $watchUntil=$WarmupSeconds+10
-if($NpcFullFrame) {
+if($TreeMotionRegion) {
+    Write-Host "Jump capture: $FrameCount stereo frames, centered on your headset's forward view."
+    Write-Host 'Aim at thin branch tips against sky near the CENTER of your view, not the whole tree.'
+    Write-Host "After loading, jump repeatedly from about $([Math]::Max(0,$WarmupSeconds-10)) to $watchUntil seconds into gameplay. Keep your head direction steady while jumping."
+    Write-Host 'This run is vertical motion only; do not strafe or open the console/menu during the burst.'
+    Write-Host 'Saves cropped color, depth, native/resolved motion and DLSS output together. Saving can hitch; do not stop jumping at the first hitch.'
+    Write-Host 'No Toolkit screenshots are needed during this burst. Exit after the saving pause completes.'
+} elseif($NpcFullFrame) {
     Write-Host 'Full-frame NPC capture: stand still facing a moving medium/distant NPC with visible halo, against detailed ground or a wall.'
     Write-Host "Keep the NPC visible and menus/console closed for about $watchUntil seconds after gameplay begins."
     Write-Host 'Saves complete Native-* frames for SDK replay; frame count is limited by the capture memory budget.'

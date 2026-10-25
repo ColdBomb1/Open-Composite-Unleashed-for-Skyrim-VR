@@ -80,6 +80,18 @@ if([IO.File]::ReadAllText((Join-Path $lateGame 'TemporalCapture.request')) -ne '
 if([IO.File]::ReadAllText((Join-Path $lateGame 'opencomposite.ini')) -ne $wakeIni){throw 'Delayed wake changed configuration'}
 $lateRecord=Get-Content -LiteralPath (Join-Path $root 'current-settings-capture.json') -Raw | ConvertFrom-Json
 if($lateRecord.warmupSeconds -ne 30 -or $lateRecord.requestedFrames -ne 64){throw 'Delayed wake provenance incorrect'}
+# Reuse the centered projection ROI for the independent vertical-tree test.
+$treeGame=New-Item -ItemType Directory -Path (Join-Path $root 'tree-game')
+[IO.File]::WriteAllBytes((Join-Path $treeGame 'openvr_api.dll'),[byte[]]@(1,2,3))
+[IO.File]::WriteAllText((Join-Path $treeGame 'opencomposite.ini'),$wakeIni,$enc)
+$wakeReceipt.gameDirectory=$treeGame.FullName
+$wakeReceipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment.json') -Encoding utf8
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'Capture-Current-DLSS.ps1') -TreeMotionRegion -FrameCount 64 -WarmupSeconds 20
+if($LASTEXITCODE -ne 0){throw 'Jump capture helper failed'}
+if([IO.File]::ReadAllText((Join-Path $treeGame 'TemporalCapture.request')) -ne '64 20 roi 900 400 800 1000 440 400 800 1000'){throw 'Jump capture request wrong'}
+if([IO.File]::ReadAllText((Join-Path $treeGame 'opencomposite.ini')) -ne $wakeIni){throw 'Jump capture changed configuration'}
+$treeRecord=Get-Content -LiteralPath (Join-Path $root 'current-settings-capture.json') -Raw | ConvertFrom-Json
+if($treeRecord.regionKind -ne 'tree-motion' -or $treeRecord.warmupSeconds -ne 20 -or $treeRecord.requestedFrames -ne 64){throw 'Jump capture provenance incorrect'}
 # No deletion needed: change gameDirectory to a fresh fixture to exercise the
 # independent modified-settings guard without touching the pending request.
 $game2=New-Item -ItemType Directory -Path (Join-Path $root 'changed-game')

@@ -1,0 +1,125 @@
+Fast branch motion, Toolkit screenshots and next capture, 2026-10-25
+==================================================================
+
+Live report
+-----------
+The user still sees horizontal trails while strafing and long vertical trails
+while descending from a jump, after the wind fix. The two supplied images are
+crops from OpenXR Toolkit's function that saves both eyes. The user clarified
+this after initially selecting a generic headset-mirror option. Do not keep
+treating these as screenshots of SteamVR's reprojected display output.
+
+The local official Toolkit checkout (HEAD 6b9ecb69a4b2dc714b14a86407868af315d02531)
+shows layer.cpp selecting runtimeTexture after its own image processing around
+line 2920, saving separate L/R files at lines 3191-3200, and only subsequently
+forwarding xrEndFrame at line 3263. Its comment notes possible N-3 capture lag;
+therefore the saved image must not be assigned to the exact keypress frame.
+The screenshot contains image content before later runtime reprojection. It
+may include Toolkit's own spatial processing; it is not a raw DLSS diagnostic.
+Source: C:/Users/JLWel/Documents/GitHub/OpenXR-Toolkit/
+        XR_APILAYER_MBUCCHIA_toolkit/layer.cpp
+Upstream: https://github.com/mbucchia/OpenXR-Toolkit
+
+Run archive: OCU-Temporal-Test-20261024/runs/20261025-101346-562-b8e922.
+Latest launch used SteamVR/OpenXR : lighthouse, K/Balanced at 2114->3644.
+Late dispatch samples are approximately 13 ms, with no resets in those samples.
+No inference of guaranteed headset frame delivery follows from dispatch time.
+No new game capture was supplied with this report.
+
+The wind correction was actually rebuilt by the game
+--------------------------------------------------
+Installed Lighting.hlsl retains candidate SHA256
+0A86FD4CE2F945D19271126B5D8D52AAE20452BBDD9C1F9623AC0549D7B1F9C7.
+All three TreeAnim Lighting vertex-cache files were regenerated at 10:04:16:
+C000001 940F5B1369F878B1C119EE674342D32620C8B02F952AD512DDE08D1067E215FF
+C000003 464FE090A8BB3F4F7127CCD39170D3FC5F689450E893947CD6A0BD033C382EEA
+C008001 EC4B3F841800C911BC6A38E17ED4DEED1625421044CFF00412054B80CE8DE6FE
+Each is 88 bytes larger than its original. Disassembly of C000001 shows the
+wind calculation consuming cb2[16].xxyy; the original only consumed .x. This
+is direct evidence that the new cached program includes previous wind time.
+It is not a per-draw trace proving which tree mesh used which program, nor
+validation of the live timer values. The user's remaining symptom is not
+explained by the old source simply being left on disk.
+
+Expanded synthetic coverage tests
+---------------------------------
+probe_fast_branch_motion.py generates 48 full frames, 372x209 ->640x360,
+K/Balanced, the same 24-phase jitter sequence, five thin branch widths, and
+an infinite background with a faint stationary texture. The entire branch
+plane moves sinusoidally by 22 output pixels with a 20-frame period. Peak
+inter-frame displacement is about 6.8 output pixels. Test horizontal and
+vertical motion separately, including reversals, with exact native vectors.
+There is NO wind and NO actor movement in these controlled sequences.
+
+Current production runtime-highmv-sky output matches the independently
+generated sky4 baseline in all 96 images per axis, byte-for-byte. Thus the
+visible synthetic repeated silhouettes reproduce with the actual production
+motion resolver, not merely a guessed implementation. They demonstrate that
+correct sampled camera vectors alone do not eliminate the artifact. This is
+not proof of the precise cause or magnitude of the latest live screenshot.
+
+Additional variants are offline only:
+  sky8/sky12: larger symmetric sky-only support, preserving foreground vectors;
+  swept4: radius4 support swept toward the previous projected location;
+  symmetric4: radius4 support swept in both directions along frame motion;
+  oracle4: exact high-resolution geometry, still radius4 support.
+All color/depth/jitter/runtime settings stay fixed across these alternatives.
+The geometry has constant depth and uniform motion, allowing exact binary
+support expansion; this is not a general replacement for depth-ranked donors.
+Identical synthetic eyes exercise plumbing, not stereo perceptual quality.
+
+Metrics, frames 24..47 (RGB code-value errors, not perceptual percentages):
+Vertical            Foreground MAE   Lost coverage   Vacated-sky dark error
+  production/sky4       24.186           21.508              .838
+  sky8                  19.153           16.116              .524
+  sky12                 15.523           12.216              .475
+  swept4                22.935           20.154              .519
+  symmetric4            22.619           19.838              .550
+  oracle4               20.517           17.491             1.079
+
+Horizontal
+  production/sky4       15.305           12.397             1.727
+  sky8                  11.698            8.721             1.313
+  sky12                 10.271            7.274             1.120
+  swept4                12.569            9.547             1.378
+  symmetric4            11.391            8.539             1.157
+  oracle4               11.169            8.602             1.127
+
+Wider support also damages never-covered sky texture: error increases
+.333->.535 vertically and .139->.337 horizontally for sky4->sky12. The
+direction-following variant limits this to .407/.164, but leaves substantial
+vertical branch loss. The vertical comparison montage visibly reproduces
+repeated thin lines with the current policy. A wider radius helps but does
+not cleanly solve every metric or retain all branches.
+
+No larger radius or directional field is deployed. GPU cost for a general
+large-radius resolver has not been established, and multi-depth donor conflicts
+are absent from this synthetic scene. The evidence supports investigating the
+extent/ownership of branch motion support. It does not justify indiscriminately
+spreading nearby foreground motion or shifting every sky pixel like a tree.
+
+14 replay sequences (7 per axis), 96 SDK evaluations each, completed with zero
+D3D11 debug errors. The 7 include production, sky4/8/12, swept4, symmetric4 and
+oracle4. Evidence: build-temporal/fast-branch-20261025/{horizontal,vertical},
+production-equivalence.json, saved user images, and capture-helper-tests.log.
+
+Next live evidence and preservation
+-----------------------------------
+Capture-Tree-Jump-DLSS.cmd adds a centered tree-motion ROI mode, using the same
+verified eye-local center coordinates as the NPC ROI: left [900,400,800,1000],
+right [440,400,800,1000]. It requests 64 stereo frames after 20 seconds of
+eligible gameplay. It records current input color, depth, native and supplied
+motion, and DLSS output. ROI files preserve full-frame coordinates and cannot
+be padded into a full-frame SDK replay. Capture overhead still needs measuring.
+
+Aim thin branch tips against sky near the center initially, keep head direction
+steady and jump repeatedly from about 10 to 30 seconds after gameplay resumes.
+Continue across the first hitch, then exit after the saving pause. No strafing,
+menus/console or Toolkit screenshots during this burst. The goal is to capture
+a descending interval and associate residue with exact depth/MV transitions.
+
+The new helper and existing modes pass PowerShell fixture checks for exact
+request syntax, preserved INI, diagnostic provenance and existing safeguards.
+The ground-NPC helper keeps its user-requested 50-second delay. Only capture
+helpers are updated; runtime, wind shader, model, quality, jitter, mip bias and
+AFW baseline stay as previously installed. No new quality candidate is claimed.
