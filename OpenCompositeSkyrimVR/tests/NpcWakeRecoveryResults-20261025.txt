@@ -1,0 +1,120 @@
+NPC background recovery, 2026-10-25
+=================================
+
+Capture and user clarification
+------------------------------
+NativeROI-20261025-075905-438803062:64 complete stereo frames,128 eyes,
+2114-square input ->3644-square display, central800x1000 input regions and
+1380x1725 output/motion regions. DLSS K/Balanced, output-grid motion, standard
+depth, no mask, no menus or history resets. Installed sky-only candidate remains
+active. Sequence spans1.152 seconds of recorded intervals; min/median/p95/max
+13.457/17.951/19.809/21.408ms. This is substantially less capture perturbation
+than the previous full burst (median45.735ms), not proof of zero overhead.
+
+The captured NPCs are the ones visible on the raised walkway at the15-second
+capture time. The user clarified that the walking NPC on the ground arrives
+10-15 seconds later. This sequence is still useful for upper-body disocclusion;
+it is not an unobstructed full walking-body/ground example.
+
+Camera-stabilized pixel traces
+-----------------------------
+analyze_npc_background_recovery.py uses the final frame's background depth and
+camera matrices/origins to project physical background points through all64
+frames, accounting separately for jittered input/motion grids and unjittered
+output color. Reference patch is250x160 output pixels around the walkway NPCs
+in each eye's crop. Visibility requires all four input-depth taps to agree
+within1% view depth; robust occlusion requires all four to be at least2% closer.
+Mixed samples are excluded. Candidate points must be occluded for>=2 frames,
+clear throughout the last8 frames and stable in those late output frames.
+
+This yields116 left-eye and109 right-eye background points. Their later clear
+output is a COMPARISON REFERENCE, not independent high-resolution ground truth.
+The output is compared against the median of those late clear frames. Age is
+frames since first confirmed fully clear footprint after last robust occlusion;
+it can be later than the first partially uncovered visible sample.
+
+Mean RGB code-value difference from late clear output:
+Clear age     left/right exposed points    nearby never-occluded controls
+1-2           11.33 /14.27                approximately1.5-1.6
+3-4            8.67 /10.65                approximately1.5
+5-8            6.91 / 8.18                approximately1.5
+9-16           4.45 / 5.21                approximately1.5
+17-32          2.41 / 3.00                approximately1.4-1.5
+
+Exact figures and per-bin sample counts are in the JSON.
+Controls are nearby stable background, not texture-matched statistical pairs.
+Samples are spatially/temporally correlated. Do not present their ratio as a
+universal blur measurement or the late reference as perfect reconstruction.
+
+Actor-color residue
+-------------------
+For pixels with adequate actor/background color contrast, project the current
+color difference onto the earlier actor-minus-late-background color direction.
+Mean output projections are .31/.43 left/right in clear frames1-2, falling to
+.074/.099 at9-16 and .032/.026 at17-32. Corresponding current INPUT projections
+are close to zero (roughly -.036 to+.005 in the bins). Input uses its own late
+reference to avoid confusing different reconstruction filters with residue.
+
+This supports actor-colored temporal residue after geometric occlusion ends.
+These values are color-space projections, NOT the internal DLSS history weights,
+alpha values or an exact percentage of reused actor pixels. It does not establish
+that every reported wake has the same cause or exclude all shadow effects.
+
+Motion at the newly clear pixels
+-------------------------------
+Native raw motion, after removing the actual jitter delta, matches projected
+background motion to about .001 output pixels at the95th percentile.
+The SDK-facing3x3 output resolve differs by>.05 output pixels on43%/40% of the
+early1-2-frame samples. Its95th-percentile discrepancy is .436/.443 pixels.
+Every such sampled mismatch has a donor surface at least2% closer than the
+background point. Independently reconstructing the strict-depth3x3 donor and
+its native motion matches the captured SDK vector within .000486 output pixels.
+Thus the closest-depth selection really carries neighboring foreground motion
+onto some newly clear background; this is not a large camera-cancellation bug.
+
+By clear ages9-16, the95th-percentile SDK discrepancy is only .00126/.00163 pixels,
+yet color residue still remains. Fixing the initial vector footprint alone is
+therefore not established as a complete remedy for the observed wake.
+
+Controlled candidate, not deployed
+---------------------------------
+probe_clear_background_motion.py keeps a background point's native motion if
+its four bilinear input-depth samples agree within1% view depth and the normal
+3x3 winner is at least1% closer. Mixed footprints and sky remain unchanged.
+This is an offline experiment; no production resolver changes were made.
+
+K/Balanced analytic NPC test,96 real SDK evaluations, zero D3D11 errors. Pooled
+newly exposed background error versus4x4 analytic reference:
+                  1-2       3-6       7-12      13-24 frames
+Installed tight  26.157    15.404      8.558       5.256
+Candidate        26.759    15.062      8.230       4.932
+The smallest figure also worsens slightly at1-2 frames (34.386 ->34.651).
+Modest later improvement does not justify presenting this as a verified fix or
+replacing the confirmed baseline. No runtime change is deployed in this turn.
+
+Delayed capture option
+----------------------
+Capture-NPC-Wake-Late-DLSS.cmd requests the same64-frame central ROI burst after
+30 seconds of eligible gameplay, matching the user's walking-NPC timing. The
+ordinary wake helper retains its15-second delay. Capture-Current-DLSS.ps1 adds
+WarmupSeconds0..60 with default15 and records it in capture provenance. Fixture
+tests confirm defaults,64-frame requests,30-second syntax, preserved confirmed
+sky INI and existing pending-request/user-edit protections.
+
+With Skyrim/configurator closed, run the LATE helper. Keep menus closed and
+watch until roughly40 seconds after gameplay begins. Stand still, with the NPC
+walking sideways through the center; include their feet and the ground just
+uncovered. Exit after saving. No request is automatically armed.
+
+Runtime/INI/AFW stay unchanged. Runtime SHA:
+EE660EED64D2C2FA35929B1FCDA89CF36E557F918B4CFAF179B0202E741D4173
+INI SHA:
+DACAEB5E2C463AA3F6EFF4F7EA39D9EFA378D94DFC04C8989420B97A8DC32289
+
+Evidence: build-temporal/npc-wake-live-20261025
+  background-recovery.json and background-traces-eye*.npz: per-point traces,
+    visibility, exact error definitions, motion checks and sample counts
+  background-recovery-eye*.png: selected background points
+  clear-background/: controlled motion variant, provenance, replay and scores
+  delay-helper-tests.log: helper fixtures
+  archive.log: preserved runtime/config log archive

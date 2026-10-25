@@ -69,6 +69,17 @@ if([IO.File]::ReadAllText((Join-Path $wakeGame 'TemporalCapture.request')) -ne '
 if([IO.File]::ReadAllText((Join-Path $wakeGame 'opencomposite.ini')) -ne $wakeIni){throw 'NPC wake capture changed confirmed sky configuration'}
 $captureRecord=Get-Content -LiteralPath (Join-Path $root 'current-settings-capture.json') -Raw | ConvertFrom-Json
 if($captureRecord.requestedFrames -ne 64 -or -not $captureRecord.outputMotionSkyExtension -or -not $captureRecord.regionCapture){throw 'NPC wake provenance incorrect'}
+$lateGame=New-Item -ItemType Directory -Path (Join-Path $root 'late-game')
+[IO.File]::WriteAllBytes((Join-Path $lateGame 'openvr_api.dll'),[byte[]]@(1,2,3))
+[IO.File]::WriteAllText((Join-Path $lateGame 'opencomposite.ini'),$wakeIni,$enc)
+$wakeReceipt.gameDirectory=$lateGame.FullName
+$wakeReceipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment.json') -Encoding utf8
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'Capture-Current-DLSS.ps1') -NpcRegion -FrameCount 64 -WarmupSeconds 30
+if($LASTEXITCODE -ne 0){throw 'Delayed NPC wake helper failed'}
+if([IO.File]::ReadAllText((Join-Path $lateGame 'TemporalCapture.request')) -ne '64 30 roi 900 400 800 1000 440 400 800 1000'){throw 'Delayed NPC wake request wrong'}
+if([IO.File]::ReadAllText((Join-Path $lateGame 'opencomposite.ini')) -ne $wakeIni){throw 'Delayed wake changed configuration'}
+$lateRecord=Get-Content -LiteralPath (Join-Path $root 'current-settings-capture.json') -Raw | ConvertFrom-Json
+if($lateRecord.warmupSeconds -ne 30 -or $lateRecord.requestedFrames -ne 64){throw 'Delayed wake provenance incorrect'}
 # No deletion needed: change gameDirectory to a fresh fixture to exercise the
 # independent modified-settings guard without touching the pending request.
 $game2=New-Item -ItemType Directory -Path (Join-Path $root 'changed-game')

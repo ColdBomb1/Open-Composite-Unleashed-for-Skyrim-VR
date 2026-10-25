@@ -14,13 +14,15 @@ import probe_npc_motion_footprint as scene
 from prepare_temporal_motion_probe import load
 
 
-def analyze(root, destination):
+def analyze(root, destination, candidate=None):
     destination.mkdir(parents=True, exist_ok=True)
     y, x = np.mgrid[:scene.OH, :scene.OW]
     last = np.full(x.shape, -1, dtype=int)
     last_owner = np.zeros(x.shape, dtype='u1')
     prefixes = {k: root/f'k-{k}' for k in ['native', 'dilate5']}
     prefixes.update({k: root/f'highmv/k-{k}' for k in ['nearest1', 'disk2', 'oracle1']})
+    if candidate is not None:
+        prefixes['candidate'] = candidate
     accum = {}
     for frame in range(scene.N):
         owner = scene.scene(x+.5, y+.5, frame)[3]
@@ -72,5 +74,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('synthetic', type=Path)
     parser.add_argument('destination', type=Path)
+    parser.add_argument('--candidate-prefix', type=Path)
     args = parser.parse_args()
-    analyze(args.synthetic, args.destination)
+    analyze(args.synthetic, args.destination, args.candidate_prefix)
