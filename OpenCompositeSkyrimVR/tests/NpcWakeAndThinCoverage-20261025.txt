@@ -1,0 +1,135 @@
+NPC wake and thin foliage follow-up, 2026-10-25
+=============================================
+
+User evidence and installed state
+--------------------------------
+The user confirmed the output-resolution-motion candidate greatly reduced or
+nearly eliminated the NPC blur bubble. Remaining symptoms: blurred background
+following moving distant NPCs; thin branches intermittently look replaced by
+sky while strafing. The user has NOT compared branch flicker against the control.
+Do not describe that symptom as a confirmed regression introduced by this build.
+
+Archived the current run under the existing kit's runs/20261025-004329-493-bda85f.
+OCUnleashedSKSE.log at 00:29:19 confirms the requested output-motion path active
+and resolve/dispatch successful for both eyes. This verifies dispatch, not image
+quality. Installed runtime/config remain the previous candidate:
+DLL ACC95F1856152D77C335603CBA40AE07CD5F77B0750E2E3D2EC7DDB795EC1658
+INI DDF6F2CD0B06ADCC0DDC9E1279E8477855B0D667AD1F8ABEFCB9DDDAB01133ED
+No new deployment or capture request. AFW baseline and original checkout untouched.
+
+NPC: previously covered background is a separate metric
+-----------------------------------------------------
+Earlier halo scores deliberately excluded pixels ever covered by a figure. They
+cannot establish quality in the trailing wake. analyze_npc_disocclusion.py now
+tracks last foreground coverage and scores currently pure background, excluding
+all mixed pixels in the 4x4 analytic reference. Pool frames 24..47, one eye (the
+synthetic eye inputs are identical). Age means frames since last point-sampled
+foreground coverage, not time since a measured native game's disocclusion.
+
+Mean absolute 8-bit grayscale error, pooled across three rigid figures:
+                       age 1-2    age 3-6    age 7-12    age 13-24
+Native render MV        21.136     16.005      9.706        6.070
+Old render 5x5          20.577     17.221     10.735        6.570
+Installed tight output 26.157     15.404      8.558        5.256
+Intermediate disk2     21.552     16.290     10.041        6.389
+Analytic output oracle 25.532     15.112      8.615        5.454
+
+The tight candidate improves later recovery but worsens the very earliest pure
+background samples. For the smallest figure, old versus tight age 1-2 is 23.386
+versus 34.386 (298 samples); age 13-24 is 13.882 versus 10.386 (3316 samples).
+The oracle also has early error, so this evidence does not identify cancellation
+or incorrect native motion as the cause. Wider motion improves early pixels at
+the cost of the already-measured surrounding halo. No broad dilation restored.
+
+Limitations: generated textured ground, rigid silhouettes, exact motion, finite
+warmup. Size and speed vary together; this is not an isolated distance experiment.
+Does not validate Skyrim animation, skinning, occluded-surface motion or shadows.
+Fresh full-frame native capture is required to inspect the remaining live wake.
+Existing NPC capture is pre-candidate ROI and cannot be padded into an exact
+full-frame SDK replay.
+
+Thin branches: isolated sky-only motion extension
+-----------------------------------------------
+probe_thin_sky_motion.py generates full color/depth/native motion plus 4x4 truth.
+Render 372x209, output 640x360, K/Balanced, 48 frames, 24-phase Halton jitter,
+0.7 output pixels/frame. Thin twigs at 0.4/0.7/1/1.5/2.5 output pixel widths on
+flat sky; connected supports, multiple slopes. Score final 24 frames.
+
+Experimental extension keeps EVERY winner in the tight 3x3 output kernel. Only
+where that entire kernel contains depth=1 does it seek foreground motion in a
+larger output-space neighborhood. Color and depth are never modified. This is
+not a conservative geometry raster pass: absent geometry cannot be recovered
+unless some nearby render samples supplied its motion.
+
+                            Foreground  Lost branch  Dark sky    Lost >=half
+                            MAE         coverage     residue     coverage frac.
+Old render 5x5              11.712       8.340        0.276       0.025
+Installed tight output     17.635      13.861        0.534       0.108
+Sky-only radius2           13.598      10.225        0.329       0.065
+Sky-only radius3           12.635       9.375        0.292       0.048
+Sky-only radius4           11.410       8.075        0.267       0.021
+Analytic output oracle     11.958       9.148        0.442       0.045
+
+First three scores are 8-bit grayscale errors, lower is better. Lost coverage
+counts excessive brightness at reference foreground; dark residue counts false
+darkening in pure sky. Last score uses reference pixels with at least ~26%
+foreground coverage and counts loss of at least half their reference contrast.
+The radius4 extension reduces pooled lost-coverage error by ~42%, without the
+tradeoff of additional sky residue in THIS generated scene. At 0.4px width,
+whole-region contrast/reference ratio improves .661 -> .991, with temporal
+standard deviation .0404 -> .00831. This measures region contrast stability,
+not perceptual VR flicker or perfect tracking of individual needle pixels.
+
+Sky-only extension is byte-identical to tight motion in an all-non-sky scene,
+including the synthetic NPC-on-ground case. NPCs against sky can still change;
+this does not guarantee zero effect on every NPC silhouette in Skyrim.
+
+Recorded tree replay
+--------------------
+Used complete Native-20261024-130739-370918671 eyes, 22 stereo frames. Start from
+the previously prepared tight-motion jobs. Reconstruct native motion from raw
+UV minus explicit raster jitter delta for frames 1..21; preserve first-frame
+motion because prior jitter is unavailable. Extend only sky pixels, radius4.
+Keep color, depth, dimensions, jitter, K/Balanced and timing fixed. Evaluate full
+3644-square outputs; crop only AFTER SDK evaluation for visual inspection.
+
+44 additional real DLSS evaluations, zero D3D11 errors. Sparse offline extension
+is checked against a full brute-force reference, including boundaries/depth ties.
+Existing foreground motion is unchanged. About 133k-147k sky pixels receive
+different vectors in final stereo frame, out of 13.28M output pixels per eye.
+Montage shows changes concentrated on branch/sky boundaries. No ground-truth
+image exists, and 22 frames with freshly reset SDK history are insufficient to
+claim a live improvement or complete elimination of holes/trails. Retain this
+as a promising offline candidate; do not replace the user-confirmed baseline
+on the strength of a still montage.
+
+Validation and evidence
+-----------------------
+Synthetic: 6 variants x 48 frames x 2 eyes = 576 real DLSS evaluations.
+Captured tree: 22 x 2 = 44. All 620 evaluations completed, zero D3D11 errors.
+Three CPU semantic tests cover sparse/reference equivalence, ground-motion
+invariance, and precise extension/preservation behavior.
+
+Evidence directory: build-temporal/npc-followup-20261025
+  npc-wake.json/png: age-conditioned recovery, per-figure counts
+  thin-sky/results.json: per-width scores and sample counts
+  thin-sky/contrast-stability.json: per-frame region contrast and temporal stddev
+  thin-sky/provenance.json, *-jobs.txt, *.log: generated input and SDK evidence
+  branch-sky4/provenance.json, jobs.txt, replay.log: captured replay provenance
+  branch-sky4-comparison.png: tight/sky-only/signed-difference selected frames
+
+Next live evidence
+------------------
+Keep NPC-Motion-Candidate selected. With game/configurator closed, run existing
+kit Capture-NPC-Full-DLSS.cmd. Stand still with a moving distant NPC and detailed
+background visible, menus/console closed for ~25 seconds after gameplay begins.
+Capture starts after 15 seconds; saving can hitch. Exit after the run.
+This records actual resolved SDK motion from the improved build, raw motion,
+depth, color and output, enabling full replay and trailing-background analysis.
+Control comparison for branches remains useful but is not required before this
+NPC capture. Avoid changing mip/jitter/model at the same time.
+
+NVIDIA reference consulted: DLSS Programming Guide, 31 March 2026, section 3.6.4
+on missing low-resolution samples and conservative motion-only rasterization.
+https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf
+That describes a possible mechanism; it is not proof of this game's cause.
