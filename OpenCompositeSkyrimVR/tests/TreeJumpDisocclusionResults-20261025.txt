@@ -1,0 +1,197 @@
+Tree jump capture: verified residue and offline sky recovery, 2026-10-25
+=====================================================================
+
+Status
+------
+The new capture reproduces the reported vertical branch trails directly in
+DLSS output. The same sky directions become clear in current input color/depth
+before the dark output remnant fades. No compositor or screenshot explanation
+is needed for these captured trails. This does not establish that every visual
+artifact the user sees has the same cause.
+
+No new runtime, shader, INI, model or capture request is deployed by this work.
+Model K/Balanced and the previously deployed wind correction remain active.
+The new sky experiment is Python postprocessing of saved frames only. It does
+not access, clear or relocate private NGX history, and does not fix the NPC wake.
+
+Evidence and provenance
+-----------------------
+Capture under C:/SteamLibrary2/steamapps/common/SkyrimVR/TemporalCaptures/:
+  NativeROI-20261025-101839-447177218
+Run archive under OCU-Temporal-Test-20261024/runs/:
+  20261025-101948-089-226890
+Analysis under this worktree's build-temporal/tree-jump-20261025/.
+
+64 complete stereo frames / 128 evaluations, no resets. K/Balanced, standard
+depth, LDR, output-resolution motion, no optional mask, feature flags 64.
+Input 2114x2114 -> output 3644x3644 per eye.
+Input ROI L[900,400,800,1000], R[440,400,800,1000].
+Output ROI L[1551,689,1380,1725], R[758,689,1380,1725].
+The ROI is NOT padded and fed to DLSS as if it were a full-frame SDK replay.
+
+The recorded interval is 1.157256s. Dispatch dt min/median/p95/max:
+13.146/18.201/19.548/21.400ms. Capture overhead changes timing from the normal
+roughly 13ms dispatches, so these frames do not measure ordinary game performance.
+Origin range x/y/z: .0254/.03126/120.667969 game units. Descent at frames 0..16,
+landing 17, small head motion 18..28, next jump around 29, rise 32..54, descent 55..63.
+Previous VP/origin match the preceding recorded current values throughout.
+
+The game had already rebuilt the three TreeAnim vertex shaders with the wind
+fix before this run; see FastBranchMotionResults-20261025.txt for hashes and
+disassembly. This capture is not an accidental test of the old shader source.
+
+Motion audit
+------------
+analyze_tree_jump_trails.py samples both eyes at frames 4,8,12,16,24,32,48,60.
+The world-tree region excludes very near first-person geometry using depth > .98.
+In those samples, maximum native-minus-camera residual is .17427 output pixels;
+the largest per-frame 95th percentile is .11983 pixels. Median residuals are about
+.007-.012 pixels. These are observations about sampled world-tree pixels,
+not proof about every material, animated limb, weapon or frame.
+
+Tested physical vertical MV gains -1,0,.5,1,2 after separating raster jitter.
+The original gain 1 has the lowest clipped previous-color error in 14/16 cases.
+The two exceptions are frame 24's very slow head motion. Every gain uses the
+same valid sample cohort, but no depth-visibility filter; photometric aliasing
+and disocclusion prevent treating this as exact motion ground truth.
+Together these tests argue against reversing or globally scaling vertical MVs.
+
+An initial broad search included a near first-person weapon at right-eye input
+local x698..706, y392..398, depth~.44, yielding huge camera residuals. It was
+excluded from this world-camera audit, not interpreted as broken tree motion.
+
+Temporal evidence, not merely a single-frame sky threshold
+---------------------------------------------------------
+trace_tree_jump_sky.py tracks three reviewed infinite sky directions. It
+unprojects near/far endpoints to remove view translation, reprojects sky with
+rotation only, and correctly converts raster/output jitter and ROI coordinates.
+These are scene-space sky traces, NOT traces of opaque DLSS internal samples.
+
+Representative values (RGB channel-average code values, not linear luminance):
+  Trace A: reference frame 8, L output-ROI-local [901,684]
+    f5  current147.5, output122.9, branch coverage nearby
+    f6  current192.7, output125.5, nearest current foreground8.3 output pixels
+    f8  current192.5, output140.3, nearest foreground9.7 pixels
+    f10 current192.6, output177.4
+    f13 current192.7, output188.6
+  Trace B: reference frame 12, L [1062,599]
+    f9  current77.3, output111.5, foreground depth~.9960
+    f12 current186.0, output114.7, nearest foreground6.3 pixels
+    f14 current186.3, output183.6
+  Trace C: reference frame 32, R [1206,499], rising part of the jump
+    f30 current52.4, output77.4, foreground depth~.9914
+    f31 current178.9, output83.6, nearest foreground5.3 pixels
+    f32 current179.0, output77.3, nearest foreground10.7 pixels
+    f34 current180.0, output173.0
+    f36 current180.9, output179.8
+
+At A f6/f8, B f12 and C f31/f32, the actual production radius-four motion kernel
+contains only sky. Supplied vertical motion has returned to near-zero sky
+motion while the output retains the departed branch. This is strong evidence
+of disocclusion/history residue. It is consistent with insufficient motion
+support around thin geometry, but alone does not prove that radius enlargement
+is a complete or optimal fix. Previously measured radius 8/12 variants improve
+some metrics while moving more background texture (see the fast-branch report).
+
+Offline correction experiment
+-----------------------------
+probe_sky_disocclusion.py performs a past-only, per-eye output correction:
+  - require all current bilinear color/depth taps to be sky;
+  - require the exact radius-four output motion neighborhood to contain no
+    current foreground; bounds outside captured support invalidate correction;
+  - detect prior foreground at the current sky direction, with >1 output-pixel
+    camera parallax to distinguish displacement from jitter-only sampling;
+  - retain a short 12-frame event mask, reprojected as sky, fading in its last
+    four frames; reset discards all state;
+  - forward-project saved foreground depth samples into the current view to
+    protect real branches missed by the current low-resolution raster;
+  - clamp eligible output to current sky color bounds with a 4-code-value margin.
+
+No future frame, output reference, semantic label or analytic coverage enters
+the correction. Historical geometry protection presently uses camera transforms,
+not complete per-vertex wind/actor motion. It is an experiment, not a robust
+production disocclusion implementation or a specification for runtime costs.
+
+Reused full-frame synthetic K results from fast-branch-20261025: 48 frames per
+axis, 372x209 -> 640x360, exact original native MVs, including motion reversals.
+Score frames 24..47 against independent 4x4 analytic coverage. The table below
+uses the WHOLE frame, unlike the narrower region in the fast-branch report.
+
+                             Vertical                    Horizontal
+                       ForegroundMAE /sky residue   ForegroundMAE /sky residue
+  Captured K baseline     22.33152 / .86692              15.14903 /1.52354
+  One-frame protection    22.33514 / .59098              15.62195 /1.36078
+  Eight-frame protection  22.33152 / .59307              15.14903 /1.42719
+
+"Sky residue" is mean dark error on currently clear sky covered by analytic
+geometry earlier in the sequence. It is not a percentage or perceptual score.
+
+The one-frame version changes 115 genuine foreground samples vertically and
+3718 horizontally; 115/3613 of those become worse. REJECT this version.
+The eight-frame version changes zero analytic foreground samples on either
+static-geometry sequence. Never-covered sky error also falls slightly:
+.20953->.20579 vertical and.10801->.10708 horizontal. This is promising but
+not proof of general correctness. A zero-parallax control seeds no correction,
+even as jitter and input sampling vary; this is a detector control, not an
+additional real-DLSS stationary scene measurement.
+
+To test deformation, reinterpret the same exact projected trajectories as 75%
+camera motion plus 25% rigid branch wind (5.5 output-pixel wind amplitude).
+Color, depth, total supplied MVs and reference images remain identical, so
+the same real K outputs are valid; only camera metadata for the postprocess
+changes. With eight-frame protection:
+  Vertical: sky residue .86692->.77524, 6 true foreground samples worsened.
+  Horizontal: 1.52354->1.46963, 10 true foreground samples worsened.
+The small counts still demonstrate a real counterexample to guaranteed branch
+preservation. Neither a wind-safe solution nor stereo perceptual quality nor
+real-time GPU cost is established by these synthetic tests.
+
+In the actual capture, the eight-frame experiment substantially removes the
+three reviewed trails, for example approximate input/original/corrected:
+A f8: 192.5/140.3/188.3; B f12: 186.0/114.7/181.7;
+C f32: 179.0/77.3/175.0. These local comparisons show the intended action, not
+a ground-truth quality score for the entire live image. Saved comparison images
+are in sky-experiment-history8/. No claim is made that the NPC wake improved.
+
+Conclusion for implementation
+-----------------------------
+Current-depth-only replacement and one-frame history are insufficient. Several
+frames of reprojected geometry coverage can protect otherwise missed branches
+and remove verified sky residue. A production candidate must handle moving
+geometry/uncertainty, retain coverage through raster misses, reject invalid
+history on resets, and fit the VR GPU budget before it is worth another user
+test. Increasing the fixed motion radius remains an alternative with different
+background and performance tradeoffs, not an established universal cure.
+
+Reproduction
+------------
+Additional analytic checks verify camera projection against the known synthetic
+surface shifts (maximum UV error 9.86e-16), infinite-sky invariance to translated
+view matrices, and clearing the recovery state on reset. All four new Python
+modules pass syntax compilation. No new SDK or GPU performance runs are claimed;
+the synthetic experiments postprocess the existing genuine K evaluations.
+
+Run from the repository root. Python requires NumPy/Pillow and SciPy; SciPy 1.18.1
+was installed only under build-temporal/analysis-python, without changing the
+global interpreter. In PowerShell set:
+  $env:PYTHONPATH=(Resolve-Path 'build-temporal/analysis-python').Path
+Run tests/ scripts below from OpenCompositeSkyrimVR/tests/ using their full
+relative paths. The capture and output paths above are positional arguments.
+  inspect_tree_jump_capture.py CAPTURE build-temporal/tree-jump-20261025
+  analyze_tree_jump_trails.py CAPTURE .../trails
+  trace_tree_jump_sky.py CAPTURE .../traces
+  probe_sky_disocclusion.py synthetic FAST_AXIS DEST --protection-frames 1
+  probe_sky_disocclusion.py synthetic FAST_AXIS DEST --protection-frames 8
+  probe_sky_disocclusion.py synthetic FAST_AXIS DEST --protection-frames 8
+      --camera-fraction 0.75
+  probe_sky_disocclusion.py live CAPTURE .../sky-experiment-history8
+      --protection-frames 8
+
+Preservation
+------------
+All 179 protected files from tree-wind-deployment.json still match their hashes.
+The installed tree shader is still
+0A86FD4CE2F945D19271126B5D8D52AAE20452BBDD9C1F9623AC0549D7B1F9C7.
+The AFW checkout has no tracked changes; existing untracked artifacts untouched.
+There is no new capture request. All new files are diagnostics in this isolated
+worktree. FSR behavior and quality were not newly evaluated in this investigation.
