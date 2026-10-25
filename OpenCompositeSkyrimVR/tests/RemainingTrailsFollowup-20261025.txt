@@ -1,0 +1,93 @@
+Remaining branch-tip trails and NPC wake, 2026-10-25
+==================================================
+
+User-confirmed baseline
+----------------------
+Sky-only radius4 candidate: NPC blur bubble remains reduced; thin-branch
+transparency seems reduced. Residual thin-tip trails and a moving-NPC blur wake
+remain. User clarified the wake appears in the space the model passed through,
+making newly revealed background the leading hypothesis. This is a visual
+description, not proof that shadows contribute nothing.
+
+Keep runtime EE660EED64D2C2FA35929B1FCDA89CF36E557F918B4CFAF179B0202E741D4173
+and INI DACAEB5E2C463AA3F6EFF4F7EA39D9EFA378D94DFC04C8989420B97A8DC32289.
+No runtime/config change or new capture request in this follow-up.
+
+Rejected branch experiment
+--------------------------
+probe_sky_history_support.py gates only extra radius4 sky coverage using the
+previous raster's foreground coverage. Current tight3x3 winners stay intact.
+Current output raster positions are mapped to previous input raster using
+unjittered UV motion plus the actual previous-minus-current jitter difference.
+Test point-sampled previous depth and a more permissive2x2 support footprint.
+This uses flat analytic depth; it is not a complete general depth-reprojection
+algorithm for moving 3D geometry and is not production code.
+
+Same K/Balanced analytic thin-sky sequence and warmup as the prior test:
+                 foreground MAE  missing coverage  dark sky residue  tip residue
+Tight                    17.635          13.861             .534          .756
+Installed sky4           11.410           8.075             .267          .418
+Previous point support   16.517          12.842             .527          .775
+Previous2x2 support      14.219          10.898             .438          .658
+
+Values are8-bit grayscale error measures, not perceptual scores. Tip residue
+measures pure sky in small neighborhoods around the free twig ends.192 new SDK
+evaluations completed with zero D3D11 errors. Both gates worsen coverage and
+residue, so neither is deployed. Past coverage also misses thin features; using
+it as a hard requirement compounds raster undersampling rather than fixing it.
+
+Localized real branch-motion check
+---------------------------------
+analyze_branch_tip_motion.py follows a reviewed upper-branch tip in the existing
+Native-20261024-130739-370918671 capture. It camera-projects a reference point to
+find61x61 input patches at frames1/7/14/21, left eye only. Select577-612 current
+foreground samples adjacent to sky. Native-versus-camera motion discrepancy is
+at most .0071 input pixels in these patches. Thus this data contains very little
+independent branch motion beyond camera reprojection.
+
+Image matching prefers changing offsets up to .625 input pixels. Do not turn
+that into a motion correction: a binary thin-feature analytic control with
+known-correct motion also prefers spurious offsets up to .875 pixels. Point
+coverage differs across jitter phases, and sampling a previous image cannot
+recover an entirely missed twig. This evidence does not establish whether
+Skyrim's wind motion is complete, nor does it justify a global vector offset.
+
+NVIDIA's current guide section3.15 says the current-frame bias buffer is not
+supported by the latest models and identifies presetF as its supported preset.
+Do not revive the already ineffective bias-mask path as a supposed K ghosting
+control. ModelK remains the user's selected baseline.
+Source checked:
+https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf
+
+Next diagnostic: unobstructed NPC and exposed background
+------------------------------------------------------
+The previous full capture contains partially wall-occluded figures and slows
+substantially during acquisition. It verified the motion contract but cannot
+settle the full walking-body wake seen in the latest screenshot.
+
+Capture-NPC-Wake-DLSS.cmd requests64 consecutive stereo frames, after15 seconds,
+using the existing central NPC input ROIs800x1000 (one per eye), preserving
+full-frame coordinates and actual resolved output-grid motion. At the recorded
+2114->3644 dimensions this is about82% less payload per frame than full capture.
+It is not guaranteed hitch-free, and its frame intervals must be inspected.
+ROI inputs cannot be padded into an exact full-frame SDK replay. This sequence
+is for input/output, depth, motion and exposed-background trajectory analysis.
+
+Run helper with Skyrim/configurator closed. Stand still with a medium/distant
+NPC walking sideways across the center of the headset view. Keep the whole
+body, feet and the ground it just uncovered visible; avoid a wall occluding the
+body. Keep menus closed and watch for~25 seconds after gameplay begins. If
+possible include the shadow as a comparison. Exit after saving completes.
+Keep the installed sky candidate selected; no other settings need changing.
+
+Capture helper adds validated FrameCount8..64 (default32 preserves existing
+helpers). Fixture tests verify default full capture,64-frame ROI syntax,
+preserved sky candidate INI/provenance, and pending-request/user-edit guards.
+Only helper files are installed; runtime, active INI, AFW baseline and vendor
+libraries remain unchanged. Capture is not automatically armed.
+
+Evidence: build-temporal/remaining-trails-20261025
+  history-support/results.json and logs: rejected gating experiment
+  branch-tip-motion.json/log: bounded native-motion/image checks
+  binary-edge-photometric-control.json: known-correct-motion aliasing control
+  helper-tests.log: PowerShell fixture

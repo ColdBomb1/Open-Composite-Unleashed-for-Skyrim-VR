@@ -54,6 +54,21 @@ if($LASTEXITCODE -ne 0){throw 'NPC full capture helper failed'}
 if([IO.File]::ReadAllText((Join-Path $game 'TemporalCapture.request')) -ne '32 15'){throw 'NPC full capture request wrong'}
 Run-Selector Candidate $false $false
 if((Get-FileHash -LiteralPath (Join-Path $game 'opencomposite.ini')).Hash -ne $hash){throw 'Pending capture guard changed INI'}
+# A fresh fixture checks the longer ROI request without deleting the full burst.
+$wakeGame=New-Item -ItemType Directory -Path (Join-Path $root 'wake-game')
+[IO.File]::WriteAllBytes((Join-Path $wakeGame 'openvr_api.dll'),[byte[]]@(1,2,3))
+$wakeIni="dlssOutputMotionSkyExtension=true`r`ndlssOutputResolutionMotion=true`r`n$ini"
+[IO.File]::WriteAllText((Join-Path $wakeGame 'opencomposite.ini'),$wakeIni,$enc)
+$wakeReceipt=Get-Content -LiteralPath (Join-Path $root 'deployment.json') -Raw | ConvertFrom-Json
+$wakeReceipt.gameDirectory=$wakeGame.FullName
+$wakeReceipt | Add-Member -NotePropertyName roiCaptureDiagnostic -NotePropertyValue $true -Force
+$wakeReceipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment.json') -Encoding utf8
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'Capture-Current-DLSS.ps1') -NpcRegion -FrameCount 64
+if($LASTEXITCODE -ne 0){throw 'NPC wake capture helper failed'}
+if([IO.File]::ReadAllText((Join-Path $wakeGame 'TemporalCapture.request')) -ne '64 15 roi 900 400 800 1000 440 400 800 1000'){throw 'NPC wake request wrong'}
+if([IO.File]::ReadAllText((Join-Path $wakeGame 'opencomposite.ini')) -ne $wakeIni){throw 'NPC wake capture changed confirmed sky configuration'}
+$captureRecord=Get-Content -LiteralPath (Join-Path $root 'current-settings-capture.json') -Raw | ConvertFrom-Json
+if($captureRecord.requestedFrames -ne 64 -or -not $captureRecord.outputMotionSkyExtension -or -not $captureRecord.regionCapture){throw 'NPC wake provenance incorrect'}
 # No deletion needed: change gameDirectory to a fresh fixture to exercise the
 # independent modified-settings guard without touching the pending request.
 $game2=New-Item -ItemType Directory -Path (Join-Path $root 'changed-game')
@@ -63,4 +78,4 @@ $receipt=Get-Content -LiteralPath (Join-Path $root 'deployment.json') -Raw | Con
 $receipt.gameDirectory=$game2.FullName;$receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment.json') -Encoding utf8
 Run-Selector Candidate $false $false
 if([IO.File]::ReadAllText((Join-Path $game2 'opencomposite.ini')) -ne ($ini+'userEdit=true')){throw 'User edit overwritten'}
-Write-Host 'PASS: CheckOnly, one-key candidate, byte-exact control, NPC full capture helper, pending-capture guard, unrelated user-edit guard.'
+Write-Host 'PASS: three-mode selection, byte-exact control, full/default and 64-frame ROI captures, preserved sky configuration, pending-capture and unrelated-edit guards.'
