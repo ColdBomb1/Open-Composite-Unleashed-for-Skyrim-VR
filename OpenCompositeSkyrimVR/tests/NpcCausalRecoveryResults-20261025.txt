@@ -1,0 +1,142 @@
+Past-only NPC recovery experiment, 2026-10-25
+============================================
+
+Decision
+--------
+Do not deploy this postprocess. It offers a small measured wake improvement but
+does not reliably preserve temporal stability across both captured NPC scenes.
+Limiting its change rate reduces the stability penalty while reducing the early
+benefit to roughly 1-4%. Sparse foliage modifications also occur. These tests do
+not establish an acceptable visual benefit or justify adding a full-resolution
+per-eye pass/history allocation to the user's frame-rate-constrained setup.
+This is an experimental output correction, not a fix for DLSS's internal history.
+The installed K/Balanced sky/NPC build and all AFW deployment files stay unchanged.
+
+Implementation and causality
+----------------------------
+probe_causal_npc_recovery.py operates independently on each eye and uses:
+* Current input color, standard depth and raw total motion; current/previous
+  jittered camera matrices and world origins; previous input depth/raw motion.
+* Four current input taps agreeing within 1% view depth, all non-sky, with native
+  motion within .05 output pixels of camera reprojection. This selects a stable
+  current surface without subtracting camera motion from DLSS's actual inputs.
+* Previous samples at least 2% closer in view depth, moving independently of
+  their camera by >.1 output pixels and covering >=25% of the bilinear footprint.
+* A camera-reprojected age/depth state on the unjittered output grid. A correction
+  persists up to 16 frames, full strength through age 9, then fades. Support is
+  rejected outside captured regions; no missing ROI content is invented.
+* RGB bounds from the four current color taps, expanded by 8 code values.
+  A separate experiment uses margin 4. A rate-limited variant transports the
+  previous correction and limits each channel's change to 4 codes per frame.
+
+The classifier and output computation never read later frames. A 16-frame run
+was compared against the first 16 frames of the complete ground run: all 32
+eye outputs were byte-identical, and every mask was value-identical. Future
+visibility and late reference color are used ONLY by score_causal_npc_recovery.py.
+The synthetic control checks reset clears state and suppresses correction.
+
+This is CPU offline code, not production integration. Frame-based timing,
+thresholds, GPU cost, resolution changes and broader scene coverage are not
+validated as a shipping VR feature. No new NGX evaluation was necessary: this
+experiment modifies archived real SDK outputs without feeding them back to NGX.
+
+Ground NPC: NativeROI-20261025-082530-440388937
+------------------------------------------------
+64 frames x 2 eyes, correction region [650,800,350,300] in each output ROI.
+Scored with the previously reviewed ground-background traces. Values are mean
+RGB code differences from late clear output, NOT high-resolution ground truth.
+
+                     Clear age 1-2 L/R    Age 5-8 L/R    Temporal change L/R
+Installed output      11.818 /10.689      4.410 /3.367    1.2745 /1.2242
+Margin 8              11.193 / 9.653      4.379 /3.347    1.2688 /1.2131
+Margin 4              10.854 / 9.153      4.337 /3.319    1.2910 /1.2167
+Margin 8, rate 4       11.538 /10.287      4.382 /3.350    1.2649 /1.2115
+
+Margin-8 activity touches about 55%/58% of early scoring footprints, but the
+color constraint actually changes only a subset. Nearby never-covered controls
+are unchanged for margin 8 and rate 4. Margin 4 has a negligible nonzero change
+in the left-eye control statistic; do not report exact zero for that variant.
+
+Walkway NPC: NativeROI-20261025-075905-438803062
+------------------------------------------------
+64 frames x 2 eyes, region [550,750,450,350]. Same parameters as ground scene.
+
+                     Clear age 1-2 L/R    Age 5-8 L/R    Temporal change L/R
+Installed output      11.328 /14.266      6.907 /8.179    1.8601 /1.7455
+Margin 8              10.761 /13.690      6.547 /8.057    2.0008 /1.9305
+Margin 8, rate 4       11.204 /13.935      6.744 /8.055    1.8818 /1.7577
+
+Unrestricted correction increases this measured temporal change by 7.6%/10.6%.
+Rate limiting reduces that to 1.2%/.7%, but early wake improvement is only
+1.1%/2.3%. Temporal change means the consecutive color change at camera-tracked,
+depth-confirmed background points during clear ages 2-16. It is a diagnostic
+metric, not a measured headset flicker threshold. Same late-reference and
+sample-selection limitations as the earlier recovery reports apply.
+
+Analytic controls
+-----------------
+Existing full-frame moving rigid NPC inputs, exact native surface motion, real
+K high-output-motion baseline, 4x4 analytic reference; 48 frames. The test-only
+camera matrices explicitly encode the same jitter as those generated inputs.
+Native unjittered UV motion is converted to raw motion by adding the jitter delta.
+Identical-eye synthetic content is not proof of VR stereo acceptance.
+
+Pooled clear-background absolute error, frames 24-47:
+                       ages 1-2    3-6      7-12     13-24
+Installed nearest1     26.157      15.404    8.558     5.256
+Causal margin8         24.132      14.906    8.490     5.251
+
+Across all 48 frames: 5,451 modified pixel-frames, including 314 with some
+current 4x4 foreground coverage and 319 never covered by prior/current analytic
+foreground. Thus the depth test is not an exact semantic/background mask.
+Those modifications are NOT automatically quality regressions. For the 180
+modified foreground samples in measured frames 24-47, mean reference error
+actually improves 26.722 ->12.350; seven samples worsen. This is a changed-pixel
+statistic, not a whole-image metric, and does not validate thin-geometry safety.
+The stationary same-geometry control has ZERO events and ZERO modified pixels.
+
+Foliage and non-NPC scope
+------------------------
+Native-20261024-130739-370918671, 22 frames x 2 eyes, region [850,1350,800,800].
+This recorded output predates the current high-motion sky candidate; the inputs
+are useful for classifier checks, not a current-build quality replay.
+327 pixel-frames changed in the region. The region also contains walkway NPCs;
+119 changes are in the upper 500 rows, which contain branches/sky without NPCs.
+Largest upper-region change is 53 code values at frame 5, eye 0, local [698,189].
+The inspected crop is a fine branch/snow/sky boundary. This demonstrates that
+independent-motion gating is not an NPC semantic mask; it does not establish
+whether each foliage change improves or worsens the true image.
+Do not call this filter foliage-neutral or claim those changes are all errors.
+
+Independent body-motion audit
+-----------------------------
+analyze_ground_npc_motion.py selects the ground NPC's interior using a visually
+reviewed input ROI [450,507,45,32], view depth 3900..4180, and one-pixel erosion.
+Selection does NOT depend on motion magnitude, unlike earlier motion-support
+audits. Frames 4..60 every 4 frames, both eyes. Selection images at 16/32/48
+show the reviewed body region; this does not cover every limb or skeleton pose.
+
+888 left /868 right selected interior pixel-frame samples; NONE have motion
+within .01 output pixels of camera-only movement. Four-frame photometric cost
+using native trajectories is 9.161/9.641 versus camera-only 16.180/16.950.
+Costs use capped RGB errors and depth-consistent endpoints. Lighting, occlusion,
+sampling and deformation remain confounders; these are not exact optical-flow
+measurements. They argue against missing overall body movement in this example,
+not against every possible bone, silhouette or animation-vector defect.
+
+Files and reproducibility
+-------------------------
+Scripts:
+  probe_causal_npc_recovery.py SOURCE DEST --region X Y W H [--margin 8] [--rate-limit 4]
+  score_causal_npc_recovery.py CAPTURE EXISTING_BACKGROUND_TRACES PROBE_DEST
+  test_causal_npc_recovery.py SYNTHETIC_SOURCE DEST
+  analyze_ground_npc_motion.py GROUND_CAPTURE DEST
+
+Evidence root: build-temporal/npc-causal-20261025/
+  ground/, ground-margin4/, ground-rate4/, ground-prefix/
+  walkway/, walkway-rate4/, tree/, synthetic/, synthetic-score/, actor-motion/
+Each probe directory contains source provenance, parameters, per-frame output
+and masks. score.json uses the independently generated earlier recovery traces.
+
+No runtime build, deployment, configuration switch or new capture request was
+made. Preserve the user-confirmed NPC-bubble improvement and sky-only extension.
