@@ -1,0 +1,109 @@
+Ground-level NPC wake: 50-second capture, 2026-10-25
+==================================================
+
+Capture and preserved deployment
+-------------------------------
+NativeROI-20261025-082530-440388937 caught a full walking NPC on the snow,
+with rock behind the upper body. Frames 0, 31 and 63 were visually inspected.
+64 complete stereo frames / 128 eyes; 2114-square input -> 3644-square output;
+K/Balanced preset 1, output-resolution motion, no menus or history resets.
+Captured interval sum 1.107 seconds; min/median/p95/max recorded intervals
+13.160/17.587/18.988/21.217 ms. Capture overhead is not assumed negligible.
+
+Capture-NPC-Wake-Late-DLSS.cmd now waits 50 seconds as requested. Source and
+installed helper are byte-identical (SHA256 EABEEBDB95CA5CAC069D8C4DB4BDF456E82A63CF62FB1AAC8DD3807CFFE5A6E3).
+No runtime or INI change in this analysis:
+DLL EE660EED64D2C2FA35929B1FCDA89CF36E557F918B4CFAF179B0202E741D4173
+INI DACAEB5E2C463AA3F6EFF4F7EA39D9EFA378D94DFC04C8989420B97A8DC32289
+Runtime source remains 7b57cd6. Original AFW checkout tracked-clean.
+Archived launch logs: OCU-Temporal-Test-20261024/runs/20261025-082717-591-c2ff32.
+
+Newly exposed background
+------------------------
+analyze_npc_background_recovery.py now accepts this reviewed scene as well as
+the earlier walkway capture. Ground reference region is [750,870,140,110]
+in each eye's output ROI. Same camera/jitter/depth methodology and selection
+limitations as NpcWakeRecoveryResults-20261025.txt. In particular, the final
+clear output is a comparison reference, not independent ground truth.
+
+444 selected previously covered background points in each eye. The marked
+image shows samples behind the torso/legs, including the rock behind the body;
+this is not solely a moving shadow on the ground.
+
+Mean RGB code-value difference from late clear output (left / right):
+Clear age       Exposed points        Nearby never-covered controls
+1-2             11.818 / 10.689        1.642 / 1.565
+3-4              7.075 /  5.809        1.586 / 1.520
+5-8              4.410 /  3.367        1.546 / 1.472
+9-16             2.002 /  1.707        1.506 / 1.435
+17-32            1.064 /  0.927        1.391 / 1.320
+
+The last bin's lower error than controls does not mean superior reconstruction:
+the late reference and stability selection favor later samples. Different bins
+also contain different points. Do not turn this into a universal recovery time.
+
+Early output actor-color projection is .299/.262; current input projection is
+.0088/.0166. By clear ages 9-16 output projection is .0359/.0227. These are
+color-direction measurements, not DLSS alpha or internal history weights.
+The ground example independently supports the reported model-space wake.
+
+Motion diagnosis
+----------------
+Native background MV p95 error is .00104/.000891 output pixels in ages 1-2.
+SDK MV p95 error is .491/.486 pixels. 28.4%/24.6% of early samples exceed .05
+pixels; 97.2%/98.9% of these have a donor at least 2% closer in view depth.
+Reconstructed donor MV reproduces the supplied MV within .000896 output pixels.
+
+Crucially, early samples with SDK error below .01 output pixels still have
+late-output differences 11.392/10.156 and actor-color projections .302/.254
+(532/550 pixel-frame samples). Samples above .05 pixels have differences
+12.903/12.317. These are observational cohorts, not matched experiments;
+the accurate current vector does not rule out contamination from earlier frames.
+Nevertheless, the remaining wake is not confined to currently wrong vectors.
+An additional blanket cancellation/dilation change is not established as a fix.
+
+Output color-bound diagnostic: not deployed
+------------------------------------------
+probe_npc_recovery_color_bounds.py constrains output to current four-tap RGB
+bounds only at selected fully exposed points during clear ages 1-16. The mask
+uses FUTURE-INFORMED visibility/reference selection. It is an optimistic offline
+diagnostic, not a causal production filter, and it does not repair SDK history.
+
+Bounds margin     Age 1-2 difference L/R    Mean consecutive change L/R
+Unmodified        11.818 / 10.689           1.274 / 1.224
+0 code values      6.297 /  6.026           1.765 / 1.649
+4 code values      8.071 /  7.641           1.359 / 1.300
+8 code values      9.417 /  8.803           1.270 / 1.224
+16 code values    10.986 /  9.948           1.258 / 1.214
+
+Strong bounds reduce early residue but increase the measured temporal change
+by roughly 35-39%, even with this favorable mask. Applying those bounds to
+never-covered controls also increases reference error (1.600 -> 1.870 left,
+1.525 -> 1.798 right). This exposes the cost of mask false positives.
+Margin 8 offers a smaller early improvement without an increase in this metric,
+but that does not establish visual stability, causal mask accuracy, preserved
+high-resolution detail, foreground quality or performance in VR.
+
+Decision
+--------
+Keep the user-confirmed sky/NPC deployment. No new in-game test is needed to
+validate this capture. A possible next offline experiment is a past-only,
+reprojected disocclusion detector with conservative color bounds, explicitly
+measuring false positives on foliage, stable detail and moving foreground.
+Do not ship the future-selected diagnostic mask or claim a verified wake fix.
+The already-tested coherent-background MV candidate remains unproven and is
+not deployed either.
+
+Evidence/reproduction
+---------------------
+build-temporal/npc-ground-20261025/:
+  overview.png, ground-detail.png
+  recovery/background-recovery.json, background-recovery-eye{0,1}.png
+  recovery/background-traces-eye{0,1}.npz
+  color-bounds/color-bounds.json
+  walkway-regression/background-recovery.json
+
+python OpenCompositeSkyrimVR/tests/analyze_npc_background_recovery.py <capture> <destination>
+python OpenCompositeSkyrimVR/tests/probe_npc_recovery_color_bounds.py <destination> <bounds-destination>
+
+No runtime build is required for these analysis-only changes.

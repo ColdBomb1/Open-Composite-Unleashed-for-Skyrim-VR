@@ -1,4 +1,4 @@
-"""Camera-stabilized background recovery in the 64-frame walkway NPC capture.
+"""Camera-stabilized background recovery in reviewed 64-frame NPC captures.
 
 Late clear DLSS output is a comparison reference, not high-resolution truth.
 Depth visibility is conservative: all four input taps must agree. Mixed edge
@@ -16,8 +16,13 @@ from validate_native_temporal_capture import validate
 
 
 def run(root, destination):
-    if root.name != 'NativeROI-20261025-075905-438803062':
+    reviewed_regions = {
+        'NativeROI-20261025-075905-438803062': (650, 850, 250, 160),
+        'NativeROI-20261025-082530-440388937': (750, 870, 140, 110),
+    }
+    if root.name not in reviewed_regions:
         raise ValueError('Review scene/reference ROI before reuse')
+    rx, ry, width, height = reviewed_regions[root.name]
     validation = validate(root, allow_roi=True)
     destination.mkdir(parents=True, exist_ok=True)
     summaries = []
@@ -29,7 +34,7 @@ def run(root, destination):
         ix, iy, iw, ih = ref['captureRegions']['input']
         ox, oy, _, _ = ref['captureRegions']['output']
         # Both captured eye crops were centered on the same headset direction.
-        Y, X = np.mgrid[850:1010, 650:900]
+        Y, X = np.mgrid[ry:ry+height, rx:rx+width]
         uvx = (X+ox+.5)/ow+ref['rasterJitterPixels'][0]/rw
         uvy = (Y+oy+.5)/oh+ref['rasterJitterPixels'][1]/rh
         depth = load(root/f'frame-063/eye-{eye}-depth.afwtex')[:, :, 0]
@@ -38,6 +43,7 @@ def run(root, destination):
         vector = np.stack([uvx*2-1, 1-uvy*2, zref, np.ones_like(zref)]).reshape(4, -1)
         invref = np.linalg.inv(np.array(ref['currentVP']).reshape(4, 4).T)
         bg, occluded, inputs, outputs, sdk_errors, native_errors = [], [], [], [], [], []
+        color_low, color_high = [], []
         previous_uv = None
         donor_ratios, resolve_errors = [], []
         for f, m in enumerate(meta):
@@ -60,6 +66,9 @@ def run(root, destination):
                     visible &= np.abs(actual-expected) < expected*.01
                     hidden &= actual < expected*.98
             color = load(root/f'frame-{f:03}/eye-{eye}-color.afwtex')
+            taps = np.stack([color[y0+dy, x0+dx, :3] for dy in [0, 1] for dx in [0, 1]])
+            color_low.append(taps.min(0))
+            color_high.append(taps.max(0))
             output = load(root/f'frame-{f:03}/eye-{eye}-output.afwtex')
             qx = (uv[0]-m['rasterJitterPixels'][0]/rw)*ow-.5-ox
             qy = (uv[1]-m['rasterJitterPixels'][1]/rh)*oh-.5-oy
@@ -151,16 +160,25 @@ def run(root, destination):
                 colorResidueSamples=int(color_mask.sum()),
                 outputActorColorProjection=float(np.mean(color_residue[color_mask])) if color_mask.any() else None,
                 inputActorColorProjection=float(np.mean(input_residue[color_mask])) if color_mask.any() else None))
+        cohorts = []
+        early = covered[None]&bg&(ages >= 1)&(ages <= 2)
+        for label, subset in [('accurate_sdk', sdk_errors < .01), ('borrowed_sdk', sdk_errors > .05)]:
+            mask = early&subset
+            color_mask = mask&(contrast[None] > 20)&(input_contrast[None] > 20)
+            cohorts.append(dict(cohort=label, samples=int(mask.sum()),
+                meanLateOutputDifference=float(error[mask].mean()) if mask.any() else None,
+                meanActorColorProjection=float(color_residue[color_mask].mean()) if color_mask.any() else None))
         summary = dict(eye=eye, clearReferencePoints=int(late_clear.sum()),
             previouslyOccludedPoints=int(covered.sum()), neverOccludedControlPoints=int(control.sum()),
-            referenceRegion=[650, 850, 250, 160], rows=rows)
+            referenceRegion=[rx, ry, width, height], rows=rows, earlyMotionCohorts=cohorts)
         summaries.append(summary)
         np.savez_compressed(destination/f'background-traces-eye{eye}.npz', input=inputs, output=outputs,
             background=bg, occluded=occluded, candidates=covered, controls=control, firstClear=first_clear,
             lateReference=late, error=error, sdkMotionError=sdk_errors, nativeMotionError=native_errors,
             actorColorProjection=color_residue, inputActorColorProjection=input_residue,
-            actorContrast=contrast, inputActorContrast=input_contrast)
-        scene = load(root/f'frame-063/eye-{eye}-output.afwtex')[850:1010, 650:900, :3]
+            actorContrast=contrast, inputActorContrast=input_contrast,
+            currentColorLow=np.array(color_low), currentColorHigh=np.array(color_high))
+        scene = load(root/f'frame-063/eye-{eye}-output.afwtex')[ry:ry+height, rx:rx+width, :3]
         marked = np.asarray(scene).copy()
         marked[covered] = [255, 30, 30]
         sheet = Image.new('RGB', (1500, 520), (25, 25, 25))
@@ -170,9 +188,14 @@ def run(root, destination):
             sheet.paste(Image.fromarray(np.uint8(np.clip(pixels, 0, 255))).resize((500, 320), Image.Resampling.NEAREST), (col*500, 30))
             draw.text((col*500+5, 8), label, fill='white')
         for i, row in enumerate(rows):
-            draw.text((10, 365+i*25), str(row), fill='white')
+            draw.text((10, 365+i*25),
+                f"Clear age {row['ageFrames']}: samples={row['pixelFrameSamples']}; "
+                f"late-output difference={row['meanLateOutputDifference']:.3f}; "
+                f"control={row['meanNeverOccludedDifference']:.3f}; "
+                f"SDK motion p95={row['sdkMotionErrorP50P95Max'][1]:.4f} output px",
+                fill='white')
         sheet.save(destination/f'background-recovery-eye{eye}.png')
-    result = dict(description=__doc__, validation=validation, summaries=summaries,
+    result = dict(description=__doc__, capture=root.name, validation=validation, summaries=summaries,
         frameTimeMs=[m['deltaTimeMs'] for m in meta],
         limitations='Depth thresholds and late-reference selection can omit the thinnest edges. Pixel samples are correlated; reference may retain residual history. Input differs in spatial sampling and is not directly a quality oracle.')
     (destination/'background-recovery.json').write_text(json.dumps(result, indent=2))
