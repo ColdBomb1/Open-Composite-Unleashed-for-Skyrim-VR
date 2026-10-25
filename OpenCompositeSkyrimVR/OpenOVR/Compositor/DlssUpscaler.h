@@ -52,6 +52,7 @@ public:
 		float preExposure = 1.0f;
 		bool motionVectorsJittered = false;  ///< Camera motion excludes projection jitter
 		bool resolveMotionAtOutputResolution = false; ///< Experimental ordinary DLSS: input remains undilated render-grid UV motion
+		bool outputMotionSkyExtension = false; ///< Optional radius-four coverage only when the tight kernel contains no foreground
 	};
 
 	/// Override the DLSS quality preset for this upscaler instance.
@@ -112,6 +113,7 @@ private:
 	dlss_contract::History m_history[kHandleCount] = {};
 	uint32_t m_captureFeatureFlags[kHandleCount] = {};
 	bool m_lastReset[kHandleCount] = {};
+	bool m_lastOutputSkyExtension[kHandleCount] = {};
 	int m_capturePreset[kHandleCount] = {}, m_captureModel[kHandleCount] = {};
 
 	// Per-eye output texture (display resolution, UA-bindable for DLSS write)

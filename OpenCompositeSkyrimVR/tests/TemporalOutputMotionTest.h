@@ -23,10 +23,21 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
     auto mv=Texture(dev,pitch,h,DXGI_FORMAT_R16G16_FLOAT,motion.data(),pitch*4);
     ComPtr<ID3D11ShaderResourceView> oldView;Check(dev->CreateShaderResourceView(mv.Get(),nullptr,&oldView));
     auto* before=oldView.Get();ctx->CSSetShaderResources(0,1,&before);
-    for(int pass=0;pass<4;++pass) {
+    for(int pass=0;pass<7;++pass) {
         const unsigned ow=pass%2?38:33,oh=pass%2?22:19;
         if(pass==2){std::fill(z.begin(),z.end(),1.f);ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),pitch*4,0);}
-        Require(resolve.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh),"Production output-motion resolve");
+        if(pass==4) {
+            std::fill(z.begin(),z.end(),1.f);
+            z[0]=.4f;z[(h/2)*pitch+w/2]=.8f;z[(h/2)*pitch+w/2+2]=.3f;
+            for(unsigned y=0;y<h;++y)z[y*pitch+w]=0; // Poison adjacent eye.
+            ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),pitch*4,0);
+        }
+        if(pass==5) {
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<pitch;++x)z[y*pitch+x]=float((x*13+y*7)%17+1)/20;
+            ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),pitch*4,0);
+        }
+        if(pass==6){std::fill(z.begin(),z.end(),1.f);ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),pitch*4,0);}
+        Require(resolve.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,pass>=4),"Production output-motion resolve");
         ComPtr<ID3D11ShaderResourceView> restored;ctx->CSGetShaderResources(0,1,&restored);
         Require(restored.Get()==before,"Output motion changed caller SRV state");
         auto got=ReadMotionBits(dev,ctx,resolve.Get());
@@ -36,6 +47,12 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
             for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx) {
                 auto n=src(std::clamp(int(x)+dx,0,int(ow)-1),std::clamp(int(y)+dy,0,int(oh)-1));
                 if(z[n]<best){chosen=n;best=z[n];}
+            }
+            if(pass>=4 && best>=1) {
+                for(int dy=-4;dy<=4;++dy)for(int dx=-4;dx<=4;++dx) {
+                    auto n=src(std::clamp(int(x)+dx,0,int(ow)-1),std::clamp(int(y)+dy,0,int(oh)-1));
+                    if(z[n]<best){chosen=n;best=z[n];}
+                }
             }
             Require(got[y*ow+x]==motion[chosen],"Output-motion nearest-depth selection, edge clamp or mapping mismatch");
         }
@@ -66,33 +83,40 @@ static void OutputMotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
     Require(std::all_of(left.begin(),left.end(),[](uint32_t v){return v==0x14001400;}),"Left output motion crossed eye seam");
     dispatch(1,true);auto right=ReadMotionBits(dev,ctx,nv.LastResolvedMotionDX11());
     Require(std::all_of(right.begin(),right.end(),[](uint32_t v){return v==0x18001800;}),"Right output motion lost eye origin");
+    dispatch(1,false);
+    p.outputMotionSkyExtension=true;dispatch(0,true);dispatch(0,false);
+    Require(!nv.LastDispatchReset(1),"Sky mode changed the other eye's history");
+    dispatch(1,true);dispatch(1,false);
+    p.outputMotionSkyExtension=false;dispatch(0,true);dispatch(0,false);
     p.motionVectorsJittered=true;Require(!nv.Dispatch(0,ctx,p),"Jittered output motion accepted");
     Require(nv.LastResolvedMotionDX11()==nullptr,"Failed dispatch exposed stale resolved motion");
     p.motionVectorsJittered=false;dispatch(0,true);dispatch(0,false);
     Require(!nv.DispatchWarp(0,ctx,p),"Output-motion experiment affected generated eye");
     p.captureTemporalAFW=true;Require(!nv.Dispatch(0,ctx,p),"Output-motion experiment affected AFW");p.captureTemporalAFW=false;
     p.resolveMotionAtOutputResolution=false;dispatch(0,true);dispatch(0,false);
+    p.outputMotionSkyExtension=true;Require(!nv.Dispatch(0,ctx,p),"Sky extension accepted render-resolution motion");
+    p.outputMotionSkyExtension=false;dispatch(0,true);
     Require(nv.LastFeatureFlags(0)==66&&nv.LastResolvedMotionDX11()==nullptr,"Ordinary motion mode not restored");
     nv.Shutdown();
     std::cout<<"Output motion: integer mapping, odd extents, half-pixel ties, sky, resize, eye cropping, CS state, history transitions and failure guards passed\n";
 }
 
-static void OutputMotionCost(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
+static void OutputMotionCost(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sky=false) {
     constexpr unsigned w=2114,h=2114,ow=3644,oh=3644,n=32;
-    std::vector<uint32_t> zero(w*h);std::vector<float> z(w*h,.8f);
+    std::vector<uint32_t> zero(w*h);std::vector<float> z(w*h,sky?1.f:.8f);
     auto mv=Texture(dev,w,h,DXGI_FORMAT_R16G16_FLOAT,zero.data(),w*4);
     auto depth=Texture(dev,w,h,DXGI_FORMAT_R32_FLOAT,z.data(),w*4);
-    TemporalOutputMotion pass;Require(pass.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh),"Cost warmup");
+    TemporalOutputMotion pass;Require(pass.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,sky),"Cost warmup");
     ComPtr<ID3D11Query> disjoint,start,end;D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
     Check(dev->CreateQuery(&desc,&disjoint));desc.Query=D3D11_QUERY_TIMESTAMP;
     Check(dev->CreateQuery(&desc,&start));Check(dev->CreateQuery(&desc,&end));
     ctx->Begin(disjoint.Get());ctx->End(start.Get());
-    for(unsigned i=0;i<n;++i)Require(pass.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh),"Cost dispatch");
+    for(unsigned i=0;i<n;++i)Require(pass.Resolve(dev,ctx,mv.Get(),depth.Get(),w,h,ow,oh,sky),"Cost dispatch");
     ctx->End(end.Get());ctx->End(disjoint.Get());
     ReadMotionBits(dev,ctx,pass.Get()); // wait after the measured GPU interval
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT timing{};UINT64 a=0,b=0;
     Require(ctx->GetData(disjoint.Get(),&timing,sizeof(timing),0)==S_OK&&!timing.Disjoint,"Cost timing disjoint");
     Require(ctx->GetData(start.Get(),&a,sizeof(a),0)==S_OK&&ctx->GetData(end.Get(),&b,sizeof(b),0)==S_OK,"Cost timestamps");
-    std::cout<<"Output-motion resolve at 2114x2114 -> 3644x3644: "<<double(b-a)*1000/timing.Frequency/n
+    std::cout<<"Output-motion resolve (sky extension="<<sky<<") at 2114x2114 -> 3644x3644: "<<double(b-a)*1000/timing.Frequency/n
         <<" ms/eye averaged over "<<n<<" warm dispatches; excludes DLSS and gameplay contention\n";
 }

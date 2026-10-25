@@ -7999,6 +7999,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			dlssParams.jitterY = legacySdkJitter ? g_fsr3JitterY : s_fsr3RenderJitterY;
 			dlssParams.motionVectorsJittered = !legacyDlssInputs && dlssCameraMVTex == nullptr;
 			dlssParams.resolveMotionAtOutputResolution = outputResolutionMotion;
+			dlssParams.outputMotionSkyExtension = outputResolutionMotion && oovr_global_configuration.DlssOutputMotionSkyExtension();
 			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
 			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
 			dlssParams.renderWidth = dlssRenderW;
@@ -8030,11 +8031,11 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			bool dlssOk = s_dlssUpscaler->Dispatch(s_currentEyeIdx, context, dlssParams);
 			{
 				static int previousMotionMode[2]={-1,-1};
-				const int mode=outputResolutionMotion?1:0;
+				const int mode=outputResolutionMotion?(dlssParams.outputMotionSkyExtension?2:1):0;
 				if(previousMotionMode[s_currentEyeIdx]!=mode) {
 					OOVR_LOGF("DLSS output-motion diagnostic: eye=%d requested=%d active=%d resolveAndDispatchOK=%d kernel=%s",
 					    s_currentEyeIdx,int(oovr_global_configuration.DlssOutputResolutionMotion()),mode,int(dlssOk),
-					    mode?"3x3-output":"existing-render-motion");
+					    mode==2?"3x3-output+sky-radius4":mode==1?"3x3-output":"existing-render-motion");
 					previousMotionMode[s_currentEyeIdx]=mode;
 				}
 			}

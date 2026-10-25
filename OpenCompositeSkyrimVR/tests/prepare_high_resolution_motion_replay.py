@@ -19,12 +19,13 @@ from prepare_temporal_motion_probe import camera_motion, load
 from probe_npc_motion_footprint import save
 
 
-def prepare(source, destination, radius, from_capture_raw=False):
+def prepare(source, destination, radius, from_capture_raw=False, sky_extension=False, export_native=False):
     destination.mkdir(parents=True, exist_ok=True)
     lines = source.read_text().splitlines()
     if lines[0] != 'OCU_NATIVE_REPLAY 2 1':
         raise ValueError('This direct SDK probe requires Balanced jobs')
     jobs = [lines[0]]
+    native_jobs = [lines[0]]
     previous = [None, None]
     nonfinite = []
     for line in lines[1:]:
@@ -64,6 +65,17 @@ def prepare(source, destination, radius, from_capture_raw=False):
         high_depth = np.asarray(depth[:, :, 0])[iy[:, None], ix[None, :]]
         high_motion = np.asarray(motion)[iy[:, None], ix[None, :]]
         result = dilate(high_depth, high_motion, radius)
+        if sky_extension:
+            if radius != 1:
+                raise ValueError('Sky extension requires tight radius-one baseline')
+            from probe_thin_sky_motion import sky_extend_sparse
+            result = sky_extend_sparse(high_depth, high_motion, 4, result)
+        if export_native:
+            native_path = destination/f'native-{frame:03}-eye-{eye}.afwtex'
+            save(native_path, np.asarray(motion), 34)
+            native_row = row.copy()
+            native_row[18] = native_path.resolve().as_posix()
+            native_jobs.append(' '.join(native_row[:16])+' '+' '.join('"'+v+'"' for v in native_row[16:]))
         path = (destination/f'frame-{frame:03}-eye-{eye}.afwtex').resolve()
         save(path, result, 34)
         row[12:14] = map(str, [ow, oh])
@@ -71,6 +83,8 @@ def prepare(source, destination, radius, from_capture_raw=False):
         jobs.append(' '.join(row[:16])+' '+' '.join('"'+v+'"' for v in row[16:]))
         print(f'Prepared high-resolution motion: frame {frame}, eye {eye}', flush=True)
     (destination/'jobs.txt').write_text('\n'.join(jobs)+'\n')
+    if export_native:
+        (destination/'native-jobs.txt').write_text('\n'.join(native_jobs)+'\n')
     (destination/'provenance.json').write_text(json.dumps(dict(
         source=str(source.resolve()), sourceSha256=hashlib.sha256(source.read_bytes()).hexdigest(),
         sourceContract=('Reconstructed from raw native UV motion minus raster jitter delta; '
@@ -79,6 +93,7 @@ def prepare(source, destination, radius, from_capture_raw=False):
         cameraFallbackCounts=nonfinite,
         mapping='Nearest render sample at matching normalized raster coordinate',
         dilationRadiusOutputPixels=radius, sdkVariant='direct-highmv',
+        skyOnlyRadiusOutputPixels=4 if sky_extension else 0,
         colorAndDepthUnchanged=True, opaqueInitialHistory='unavailable; fresh reset',
         qualityWarning='No ground truth for captured game output; differences are not quality scores'), indent=2))
 
@@ -90,5 +105,7 @@ if __name__ == '__main__':
     parser.add_argument('--radius', type=int, choices=[1, 2], default=1)
     parser.add_argument('--from-capture-raw', action='store_true',
                         help='Reconstruct undilated native motion from modern capture metadata')
+    parser.add_argument('--sky-extension', action='store_true')
+    parser.add_argument('--export-native', action='store_true')
     args = parser.parse_args()
-    prepare(args.source, args.destination, args.radius, args.from_capture_raw)
+    prepare(args.source, args.destination, args.radius, args.from_capture_raw, args.sky_extension, args.export_native)

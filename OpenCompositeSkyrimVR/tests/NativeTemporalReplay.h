@@ -5,8 +5,8 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
     const char* output,bool fsr,int model,const std::string& variant,std::array<unsigned,4> crop={})
 {
     Require(variant=="normal"||variant=="reset"||variant=="bias"||variant=="raw"||variant=="linearhdr"
-        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv"||variant=="runtime-highmv","Unknown replay variant");
-    const bool resolveMotion=variant=="runtime-highmv";
+        ||variant=="sharp20"||variant=="legacy-jitter"||variant=="raw-uncancelled"||variant=="legacy-native"||variant=="direct"||variant=="direct-highmv"||variant=="runtime-highmv"||variant=="runtime-highmv-sky","Unknown replay variant");
+    const bool resolveMotion=variant=="runtime-highmv"||variant=="runtime-highmv-sky";
     Require(!resolveMotion||(!fsr&&model==11),"Output-motion runtime probe requires DLSS K");
     const bool highMotion=variant=="direct-highmv";
     const bool directSDK=variant=="direct"||highMotion;
@@ -84,6 +84,7 @@ static void NativeReplay(ID3D11Device* dev,ID3D11DeviceContext* ctx,const char* 
             p.deltaTimeMs=dt;p.jitterX=jx;p.jitterY=jy;p.mvScaleX=mx;p.mvScaleY=my;
             p.motionVectorsJittered=variant=="raw"||jittered;p.reset=reset||variant=="reset";
             p.resolveMotionAtOutputResolution=resolveMotion;
+            p.outputMotionSkyExtension=variant=="runtime-highmv-sky";
             Require(nv.Dispatch(eye,ctx,p),"Native replay DLSS dispatch");result=nv.GetOutputDX11(eye);
             actualReset=nv.LastDispatchReset(eye);flags=nv.LastFeatureFlags(eye);
         }

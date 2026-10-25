@@ -427,6 +427,7 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(bool, dlssMotionDilation);
 		CFGOPT(bool, dlssSkyMotionExtension);
 		CFGOPT(bool, dlssOutputResolutionMotion);
+		CFGOPT(bool, dlssOutputMotionSkyExtension);
 		CFGOPT(bool, dlssLegacyInputDiagnostic);
 		CFGOPT(bool, dlssLegacySdkJitter);
 		CFGOPT(bool, dlssLegacyRemoveMotionJitter);

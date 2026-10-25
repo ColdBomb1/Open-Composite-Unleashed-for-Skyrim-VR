@@ -14,7 +14,7 @@ foreach($folder in @($game,$stage)){
 }
 $dllHash=(Get-FileHash -LiteralPath (Join-Path $game 'openvr_api.dll')).Hash
 [ordered]@{gameDirectory=$game.FullName;stagingDirectory=$stage.FullName;candidateSha256=$dllHash;
-    outputMotionDiagnostic=$true;npcOutputMotionBaseline=@{path='baseline.ini';sha256=$hash}} |
+    outputMotionDiagnostic=$true;outputMotionSkyExtensionDiagnostic=$true;npcOutputMotionBaseline=@{path='baseline.ini';sha256=$hash}} |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment.json') -Encoding utf8
 [IO.File]::WriteAllText((Join-Path $root 'Test-Profile.ps1'),'exit 0',$enc)
 $selector=Join-Path $root 'Select-NpcMotionProbe.ps1'
@@ -35,6 +35,17 @@ Run-Selector Candidate $false $true
 foreach($folder in @($game,$stage)){
     if([IO.File]::ReadAllText((Join-Path $folder 'opencomposite.ini')) -ne "dlssOutputResolutionMotion=true`r`n$ini"){
         throw 'Candidate modified unrelated configuration'}
+}
+Run-Selector Sky $true $true
+Run-Selector Sky $false $true
+foreach($folder in @($game,$stage)){
+    if([IO.File]::ReadAllText((Join-Path $folder 'opencomposite.ini')) -ne "dlssOutputMotionSkyExtension=true`r`ndlssOutputResolutionMotion=true`r`n$ini"){
+        throw 'Sky candidate modified unrelated settings'}
+}
+Run-Selector Candidate $false $true
+foreach($folder in @($game,$stage)){
+    if([IO.File]::ReadAllText((Join-Path $folder 'opencomposite.ini')) -ne "dlssOutputResolutionMotion=true`r`n$ini"){
+        throw 'Sky control did not restore tight candidate exactly'}
 }
 Run-Selector Control $false $true
 foreach($folder in @($game,$stage)){if((Get-FileHash -LiteralPath (Join-Path $folder 'opencomposite.ini')).Hash -ne $hash){throw 'Control not byte-exact'}}

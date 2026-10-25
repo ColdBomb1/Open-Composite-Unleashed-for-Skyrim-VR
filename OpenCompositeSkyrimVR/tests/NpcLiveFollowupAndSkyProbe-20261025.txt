@@ -1,0 +1,131 @@
+Live NPC follow-up and optional sky-only motion coverage, 2026-10-25
+=================================================================
+
+Current live evidence
+---------------------
+Native-20261025-021049-417907578 validated: 17 complete stereo frames / 34 eyes,
+2114-square render -> 3644-square output, DLSS K/Balanced, flags64, output-grid
+motion, standard Z, LDR, no mask, no menus, zero history resets. The capture
+contains three distant animated NPCs on the raised walkway, partially hidden by
+the wall. It does not provide an unobstructed walking full-body silhouette.
+Archived run: kit/runs/20261025-021200-578-8a87a3.
+
+First two frame intervals 14.239/13.328 ms; subsequent intervals roughly 42-100
+ms, overall median45.735 ms. 100 is the dispatch interval clamp, not proof the
+actual interval was exactly100. This slowdown coincides with full capture and
+limits conclusions about normal-speed temporal quality. Capture allocates and
+retains large staging copies during the burst. Source review identifies that
+overhead as a plausible contributor, not a measured attribution of every stall.
+The next live test is normal gameplay with no capture armed.
+
+Independent input checks
+------------------------
+check_temporal_image_alignment.py: all16 inter-frame pairs, both eyes. Extra
+translation search +/-1 input pixel chooses(0,0) for every tested pair. Mean
+clipped photometric camera costs9.270/8.897 left/right, versus14.445/14.255 for
+zero motion. Adding or removing another jitter delta worsens correspondence.
+This argues against a large global camera/jitter convention error.
+
+analyze_npc_full_inputs.py: reviewed bounded NPC regions, frames4/8/12/16, both
+eyes. Raw native residuals beyond camera motion follow the visible animated
+characters, not a broad circular area. Four-frame trajectories through selected,
+eroded moving interiors (117-150 pixels/check) give mean clipped photometric
+error15.551 with native motion versus19.545 camera-only. Best extra offset is at
+most0.25 input pixels on either axis. Selection is motion-dependent; missing or
+incorrect vectors outside that subset remain possible. No claim of perfect
+skinning or complete actor validation.
+
+Independently recreated every supplied output-grid vector in each reviewed NPC
+region using raw UV motion minus raster jitter and exact strict-depth3x3 output
+selection. Maximum discrepancy0.003886 output pixels, at half/float rounding
+scale. Previous matrices match the prior captured current matrices exactly in
+the sampled pairs. No demonstrated large sign/scale error or broad actor-motion
+overwrite. Remaining background wake is unresolved; do not hide it by changing
+all actor motion to camera motion or restoring broad dilation across ground.
+
+Captured full-input direct K replay:34 SDK evaluations, no D3D11 errors. Fresh
+history is explicitly different from the unknown live accumulated history.
+These inputs are useful evidence, not a perfect reconstruction of live output.
+
+Sky-only candidate
+------------------
+Adds optional dlssOutputMotionSkyExtension=false (default). Requires the already
+optional dlssOutputResolutionMotion=true and ordinary modern DLSS. Compositor
+gating excludes AFW/ASW, and the wrapper rejects generated-eye/AFW, inverted-Z,
+jittered-motion and extension-without-output-mode combinations.
+
+Preserves the nearest-depth winner in every tight3x3 output kernel that contains
+foreground. Only when that kernel contains no depth<1 does the shader search a
+radius4 output neighborhood for foreground motion. The search walks unique
+render samples in exactly the same strict-depth tie order as the output-grid
+reference. Existing color, depth, native camera/actor motion, jitter, mip bias,
+model and preset are unchanged. No actor mask or output filtering is added.
+This is motion coverage from nearby existing samples, not conservative geometry
+rasterization; geometry absent from all nearby render samples remains unavailable.
+NPCs against sky can change; invariance applies to non-sky motion support.
+
+Separate compiled shader variants preserve the original disabled path. Same
+scratch texture and resource/state handling. No additional persistent texture.
+An extension toggle resets only the affected eye on its next successful
+evaluation, then accumulation resumes. Failure invalidation remains intact.
+
+Validation
+----------
+Release runtime, temporal GPU suite, DLSS contract test, DLSS GPU test built and
+passed. Extended production-resolver tests cover sky/no-sky, preserving inner
+winners despite closer outer samples, clamps, odd dimensions, depth ties,
+adjacent-eye poison, resource resize, CS state restoration, per-eye toggle
+resets, invalid combinations and recovery. Existing FSR/DLSS accumulation checks
+pass; final temporal GPU suite reports zero D3D11 errors.
+
+Final production outputs:
+  Thin analytic scene:96/96 eye outputs byte-identical to offline sky-radius4.
+  NPC-on-ground scene:96/96 byte-identical to the installed tight candidate.
+  Full recorded tree:44/44 output crops byte-identical to independent offline
+    sky-radius4 preprocessing through direct SDK evaluation.
+  Same tree with extension disabled:44/44 byte-identical to previous tight
+    output-motion replay.
+All full tree SDK evaluations use entire input/output textures; crops are only
+saved after evaluation. The controlled new tree comparison applies the same
+first-frame preprocessing in both paths; it is not an opaque-history replay.
+
+Isolated32-dispatch GPU timing at2114->3644: approximately0.187ms/eye for the
+disabled variant,0.442ms/eye in an all-sky enabled case. These are standalone
+measurements excluding DLSS/gameplay contention; not a promised VR frame-time
+cost. The earlier synthetic quality results remain in
+NpcWakeAndThinCoverage-20261025.txt. Live foliage quality remains unverified.
+
+PowerShell fixture: three mode selection, exact clear-NPC control restoration,
+CheckOnly, full capture helper, pending-capture guard and unrelated-edit guard
+passed. Python analysis scripts compile; CPU sky semantic tests passed.
+
+Deployment / user test
+----------------------
+Test runtime SHA256:
+EE660EED64D2C2FA35929B1FCDA89CF36E557F918B4CFAF179B0202E741D4173
+Deployment script preserves the existing runtime/INI/receipt/helper files in
+before-sky-output-motion-20261025, writes linked runtime files in place, and
+verifies all protected AFW/vendor/companion hashes and the original checkout.
+post-deploy-sky-output-motion.json records actual completed deployment state.
+
+Foliage-Sky-Candidate.cmd: adds only sky extension to the clear NPC candidate.
+Foliage-Sky-Control.cmd: restores exactly the clear NPC candidate's INI, SHA
+DDF6F2CD0B06ADCC0DDC9E1279E8477855B0D667AD1F8ABEFCB9DDDAB01133ED.
+NPC-Motion-Candidate.cmd also returns to that tight control; NPC-Motion-Control
+retains the earlier broad-motion control. All helpers require game/configurator
+closed and refuse unrelated config edits. The immutable original baseline is
+retained. No capture armed for this test.
+
+Test K/Balanced in normal gameplay: strafe past the same thin branches against
+sky; compare flashing holes versus trails, bush sharpness, frame rate, and NPC
+halo near/far. The sky test does not claim to fix the remaining NPC wake. Switch
+to Foliage-Sky-Control with the game closed for an isolated comparison.
+
+Evidence: build-temporal/npc-live-20261025
+  captured-jobs.json / replay.log: live sequence contract and direct replay
+  camera-alignment.json / npc-inputs.json: image and motion checks
+  input-motion-eye0.png / eye1.png: reviewed NPC regions and native support
+  synthetic-equivalence.json / tree-equivalence.json: byte comparisons
+  final-gpu.log / OCUDlss*.log: GPU/contract checks
+  profile-tests.log: configuration fixture
+  build-specialized.log: final Release build

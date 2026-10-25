@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('Candidate','Control')][string]$Mode,
+    [Parameter(Mandatory=$true)][ValidateSet('Candidate','Control','Sky')][string]$Mode,
     [string]$KitDirectory='',
     [switch]$CheckOnly
 )
@@ -22,9 +22,14 @@ function Hash-Bytes([byte[]]$bytes) {
     finally { $sha.Dispose() }
 }
 $candidateHash=Hash-Bytes $candidate
-$bytes=if($Mode -eq 'Candidate'){$candidate}else{$control}
-$expected=if($Mode -eq 'Candidate'){$candidateHash}else{$baselineHash}
-if($CheckOnly) { Write-Output "$Mode INI SHA256=$expected; only output-resolution motion changes"; exit 0 }
+$sky=[Text.UTF8Encoding]::new($false).GetBytes("dlssOutputMotionSkyExtension=true`r`n"+[Text.Encoding]::UTF8.GetString($candidate))
+$skyHash=Hash-Bytes $sky
+if($Mode -eq 'Sky' -and -not $receipt.outputMotionSkyExtensionDiagnostic) { throw 'This deployment has no verified sky-only motion extension.' }
+$bytes=switch($Mode){'Candidate'{$candidate} 'Sky'{$sky} default{$control}}
+$expected=switch($Mode){'Candidate'{$candidateHash} 'Sky'{$skyHash} default{$baselineHash}}
+$allowed=@($baselineHash,$candidateHash)
+if($receipt.outputMotionSkyExtensionDiagnostic){$allowed+=$skyHash}
+if($CheckOnly) { Write-Output "$Mode INI SHA256=$expected; preserved sampling/AFW settings"; exit 0 }
 if((Get-Process SkyrimVR -ErrorAction SilentlyContinue) -or
     (Get-Process | Where-Object { $_.ProcessName -match 'Configurator' })) {
     throw 'Close Skyrim VR and the configurator before switching the NPC test.'
@@ -38,7 +43,7 @@ foreach($folder in @($receipt.gameDirectory,$receipt.stagingDirectory)) {
         throw 'The expected test build is not installed. No configuration changed.'
     }
     $path=Join-Path $folder 'opencomposite.ini'
-    if((Get-FileHash -LiteralPath $path).Hash -notin @($baselineHash,$candidateHash)) {
+    if((Get-FileHash -LiteralPath $path).Hash -notin $allowed) {
         throw 'Settings changed outside this A/B test. Preserve and review them before switching.'
     }
     $targets+=$path
@@ -48,10 +53,11 @@ if($LASTEXITCODE -ne 0) { throw 'Could not preserve the previous run.' }
 foreach($path in $targets) { [IO.File]::WriteAllBytes($path,$bytes) }
 foreach($path in $targets) { if((Get-FileHash -LiteralPath $path).Hash -ne $expected){throw "INI verification failed: $path"} }
 [ordered]@{mode=('NpcOutputMotion-'+$Mode);configuredAtUtc=[DateTime]::UtcNow.ToString('o');
-    change='Only DLSS output-resolution motion diagnostic changes; all other settings from preserved control';
+    change='Only output-resolution motion / sky-extension diagnostics change; all other settings from preserved control';
     iniSha256=$expected;sourceIniSha256=$baselineHash;dlssModel='K';dlssPreset=1;
-    afwEnabled=$false;aswEnabled=$false;outputResolutionMotion=($Mode -eq 'Candidate')} |
+    afwEnabled=$false;aswEnabled=$false;outputResolutionMotion=($Mode -ne 'Control');skyExtension=($Mode -eq 'Sky')} |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $KitDirectory 'active-profile.json') -Encoding utf8
 Write-Host "Applied NPC $Mode. DLSS K/Balanced, jitter and mip bias unchanged. No capture armed."
 Write-Host 'Compare walking NPCs near and far, first standing still and then strafing; also check bushes and thin branches.'
 Write-Host 'Exit the game before running NPC-Motion-Candidate.cmd or NPC-Motion-Control.cmd for the other mode.'
+if($receipt.outputMotionSkyExtensionDiagnostic) { Write-Host 'Foliage-Sky-Candidate.cmd adds only sky coverage; Foliage-Sky-Control.cmd returns to the tight NPC candidate.' }

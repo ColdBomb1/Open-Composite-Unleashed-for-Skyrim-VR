@@ -35,6 +35,9 @@ if ($values['dlssEnabled'] -ne 'true' -or $values['dlssModel'] -ne 'K') {
 if($values['dlssOutputResolutionMotion'] -eq 'true' -and -not $receipt.outputMotionDiagnostic) {
     throw 'This runtime does not advertise output-resolution motion capture support.'
 }
+if($values['dlssOutputMotionSkyExtension'] -eq 'true' -and -not $receipt.outputMotionSkyExtensionDiagnostic) {
+    throw 'This runtime does not advertise the sky-only output-motion extension.'
+}
 if($regionCapture -and $values['dlssPreset'] -ne '1') { throw 'These regions were selected for the Balanced test; keep that preset.' }
 if(Test-Path -LiteralPath (Join-Path $game 'TemporalCapture.request')) { throw 'A capture is already armed; do not overwrite it.' }
 # SaveRun only archives current settings/logs. Do not invoke a profile-switching
@@ -51,6 +54,7 @@ $requestText=if($BranchRegion){'32 15 roi 500 250 650 950 100 250 650 950'}elsei
 [ordered]@{ armedAtUtc=[datetime]::UtcNow.ToString('o'); iniSha256=$before;
     model=$values['dlssModel']; preset=$values['dlssPreset']; settingsPreserved=$true; regionCapture=[bool]$regionCapture;
     outputResolutionMotion=($values['dlssOutputResolutionMotion'] -eq 'true');
+    outputMotionSkyExtension=($values['dlssOutputMotionSkyExtension'] -eq 'true');
     regionKind=$(if($NpcRegion){'npc'}elseif($NpcFullFrame){'npc-full'}elseif($BranchRegion){'branch'}else{'full'}); request=$requestText } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $KitDirectory 'current-settings-capture.json') -Encoding UTF8
 Write-Host "Capture armed: DLSS K, preset $($values['dlssPreset']). Existing INI preserved exactly; AFW/ASW off."

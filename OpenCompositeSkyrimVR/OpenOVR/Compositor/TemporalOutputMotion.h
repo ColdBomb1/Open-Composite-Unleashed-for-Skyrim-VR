@@ -28,6 +28,24 @@ void CS_OutputMotion(uint3 tid : SV_DispatchThreadID) {
             if(z<best) { best=z; chosen=src; }
         }
     }
+    // Preserve every existing foreground winner. Extra coverage is restricted
+    // to an all-sky inner kernel; never widen actor motion across ground/walls.
+    // This does not recover geometry absent from every nearby render sample.
+#if OCU_OUTPUT_SKY_EXTENSION
+    if(best>=1.0) {
+        // Point mapping is monotonic and output >= render. Visit each source
+        // once, in the same strict-depth tie order as the 9x9 output scan.
+        uint2 first=SourcePixel(uint2(max(int2(tid.xy)-4,int2(0,0))));
+        uint2 last=SourcePixel(min(tid.xy+4,OutputSize-1));
+        [loop] for(uint y=first.y;y<=last.y;++y) {
+            [loop] for(uint x=first.x;x<=last.x;++x) {
+                uint2 src=uint2(x,y);
+                float z=Depth.Load(int3(src,0));
+                if(z<best) { best=z; chosen=src; }
+            }
+        }
+    }
+#endif
     Result[tid.xy]=Motion.Load(int3(chosen,0));
 }
 )";
@@ -37,7 +55,7 @@ void CS_OutputMotion(uint3 tid : SV_DispatchThreadID) {
 // and passive capture copies are queued before the next eye overwrites it.
 class TemporalOutputMotion {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
-    Ptr<ID3D11ComputeShader> shader;
+    Ptr<ID3D11ComputeShader> shaders[2];
     Ptr<ID3D11Buffer> constants;
     Ptr<ID3D11Texture2D> output;
     Ptr<ID3D11UnorderedAccessView> uav;
@@ -46,13 +64,14 @@ class TemporalOutputMotion {
     uint32_t width=0,height=0;
 public:
     void Reset() {
-        shader.Reset();constants.Reset();output.Reset();uav.Reset();
+        for(auto& shader:shaders)shader.Reset();
+        constants.Reset();output.Reset();uav.Reset();
         motionView.Reset();depthView.Reset();motionSource.Reset();depthSource.Reset();
         width=height=0;
     }
     ID3D11Texture2D* Get() const {return output.Get();}
     bool Resolve(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11Texture2D* motion,
-        ID3D11Texture2D* depth,uint32_t rw,uint32_t rh,uint32_t ow,uint32_t oh) {
+        ID3D11Texture2D* depth,uint32_t rw,uint32_t rh,uint32_t ow,uint32_t oh,bool extendSky=false) {
         if(!dev||!ctx||!motion||!depth||ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE
             ||!rw||!rh||ow<rw||oh<rh||ow>16384||oh>16384)return false;
         D3D11_TEXTURE2D_DESC md{},dd{};motion->GetDesc(&md);depth->GetDesc(&dd);
@@ -61,10 +80,12 @@ public:
             ||md.ArraySize!=1||dd.ArraySize!=1||md.MipLevels!=1||dd.MipLevels!=1
             ||md.SampleDesc.Count!=1||dd.SampleDesc.Count!=1
             ||md.Format!=DXGI_FORMAT_R16G16_FLOAT||dd.Format!=DXGI_FORMAT_R32_FLOAT)return false;
+        auto& shader=shaders[extendSky?1:0];
         if(!shader) {
             Ptr<ID3DBlob> code,error;
+            const D3D_SHADER_MACRO defines[]{{"OCU_OUTPUT_SKY_EXTENSION",extendSky?"1":"0"},{nullptr,nullptr}};
             if(FAILED(D3DCompile(kTemporalOutputMotionHLSL,sizeof(kTemporalOutputMotionHLSL)-1,
-                "TemporalOutputMotion",nullptr,nullptr,"CS_OutputMotion","cs_5_0",
+                "TemporalOutputMotion",defines,nullptr,"CS_OutputMotion","cs_5_0",
                 D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error)))return false;
             if(FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader)))return false;
         }

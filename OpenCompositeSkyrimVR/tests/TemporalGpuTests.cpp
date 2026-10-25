@@ -406,6 +406,9 @@ try {
     if(argc==2 && std::string(argv[1])=="--output-motion-cost") {
         OutputMotionCost(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
     }
+    if(argc==2 && std::string(argv[1])=="--output-motion-sky-cost") {
+        OutputMotionCost(device.Get(),ctx.Get(),true);CheckDebugErrors(device.Get());return 0;
+    }
     if((argc==3||argc==4) && std::string(argv[1])=="--disocclusion") {
         const std::string mode=argc==4?argv[3]:"ldr";
         const std::vector<std::string> modes{"ldr","linearhdr","ldr-bright","linearhdr-bright","highmv",
