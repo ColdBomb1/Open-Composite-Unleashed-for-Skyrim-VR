@@ -1,5 +1,6 @@
-param([Parameter(Mandatory=$true)][ValidateSet('Foveated','FullEye')][string]$Mode,[string]$KitDirectory=$PSScriptRoot)
+param([Parameter(Mandatory=$true)][ValidateSet('Foveated','FullEye')][string]$Mode,[string]$KitDirectory='')
 $ErrorActionPreference='Stop'
+if([string]::IsNullOrWhiteSpace($KitDirectory)){$KitDirectory=$PSScriptRoot}
 $receipt=Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
 if(Get-Process SkyrimVR,'OC Unleashed Configurator for Skyrim VR' -ErrorAction SilentlyContinue){throw 'Close Skyrim VR and the configurator before switching.'}
 foreach($entry in $receipt.runtimeTargets){if((Get-FileHash -LiteralPath $entry).Hash -ne $receipt.candidateSha256){throw "Runtime changed: $entry"}}
