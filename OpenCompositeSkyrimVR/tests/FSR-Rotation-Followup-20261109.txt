@@ -1,5 +1,39 @@
 FSR head-rotation follow-up - 2026-11-09
 
+UPDATE AFTER CAMERA-ONLY TEST (13:15 - 13:16)
+-------------------------------------------
+User: NPC trails increased, head-turn static unchanged. Restored actorMV=true;
+game INI returned byte-exact to baseline SHA256
+48E751A2379E756C8CD2E0DD837D2B6E9780D2B1CADBE1AD52992F9A08402B54.
+Do not keep camera-only motion. Native object motion selection is not a useful
+fix for this symptom. Shared input timing remains possible; this does not prove
+all motion/frame associations correct.
+
+Latest run: matching per-eye dt at every periodic sample. Failures/badLens stay
+25/25 after initialization. Resets stay 700 from frame 1200 to 4200, then 701
+at 4800 in both eyes (one transition near end). No continuing resets/fallbacks.
+Previous run's differing dt at equal eye counts was insufficient to establish
+a clock defect; latest evidence does not justify another clock modification.
+
+Next isolated comparison: fsr3VelocityFactor=0.00, actorMV=true; runtime unchanged.
+This changes provider history weighting while preserving all native motion.
+AMD documents zero as a bright-pixel stability option. Actual provider offline
+experiments above show reduced temporal fluctuation AND increased reconstruction
+error. This is a deliberately strong mechanism test, not a new default or a
+claim that grain is fixed. If it affects head-turn grain, tune the quality
+tradeoff; if not, do not keep this setting or add speculative rotation vectors.
+Compare static during head turns, fine-detail softness and NPC/wall-edge trails.
+No new captures/overlays; no configuration changes beyond the one FSR constant.
+Selector changes only that constant; Default restores 1.00, preserving all else.
+No new GPU tests needed for this config-only comparison: the same real-provider
+0 vs 1 test streams were already executed in fsr-rotation-followup.log.
+
+AMD documented parameter:
+https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/docs/techniques/super-resolution-upscaler.md
+
+EARLIER INVESTIGATION AND CAMERA-ONLY COMPARISON
+----------------------------------------------
+
 User observation: head-still strafing is clear; slow head rotation produces
 static; isolated leaning is difficult to distinguish from small rotations.
 This supports a rotation-dependent symptom, not yet proof of missing camera MV.
