@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidateSet('Foveated','FullEye','PeripheralAAOff','OriginalFoveated')][string]$Mode,[string]$KitDirectory='')
+param([Parameter(Mandatory=$true)][ValidateSet('Foveated','FullEye','PeripheralAAOff','OriginalFoveated','SpatialPeriphery')][string]$Mode,[string]$KitDirectory='')
 $ErrorActionPreference='Stop'
 if([string]::IsNullOrWhiteSpace($KitDirectory)){$KitDirectory=$PSScriptRoot}
 $receipt=Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
@@ -17,8 +17,9 @@ $enabled=if($Mode -eq 'FullEye'){'false'}else{'true'}
 $text=[regex]::Replace($text,'(?m)^dlssFoveated=(true|false)','dlssFoveated='+$enabled)
 if($Mode -ne 'FullEye'){
     $sharp=if($Mode -eq 'OriginalFoveated'){'false'}else{'true'}
-    $aa=if($Mode -eq 'Foveated'){'0.75'}else{'0.00'}
-    foreach($setting in @(@('dlssFoveatedSharpCenter',$sharp),@('dlssFoveatedPeripheralAA',$aa))){
+    $aa=if($Mode -eq 'Foveated' -or $Mode -eq 'SpatialPeriphery'){'0.75'}else{'0.00'}
+    $temporal=if($Mode -eq 'Foveated'){'true'}else{'false'}
+    foreach($setting in @(@('dlssFoveatedSharpCenter',$sharp),@('dlssFoveatedPeripheralAA',$aa),@('dlssFoveatedPeripheralTemporal',$temporal))){
         $key=$setting[0];$value=$setting[1];$pattern='(?m)^'+[regex]::Escape($key)+'=[^\r\n]*'
         $matches=[regex]::Matches($text,$pattern).Count
         if($matches -gt 1){throw "Duplicate setting: $key"}

@@ -1,0 +1,96 @@
+Stability-biased peripheral temporal AA -- 2026-11-09
+
+Request
+Prefer stable peripheral foliage coverage over aggressive history rejection;
+modest peripheral wakes/trails are acceptable. Implement and validate offline,
+without in-headset diagnostics. Keep the improved center, foliage helpers and
+AFW baseline. No capture request is created by this change or deployment.
+
+Implementation
+Opt-in dlssFoveatedPeripheralTemporal=true, used only with active native stereo
+DLSS foveation. Source default is false; deployment enables it. The existing
+sharp-center and spatial-AA settings remain. This is fixed foveation, not gaze
+tracking. Full-eye, FSR and AFW/ASW paths remain unchanged.
+
+Each eye owns two render-resolution RGBA16F history textures. RGB is accumulated
+color; alpha stores a logarithmic depth metric to avoid outdoor FP16 normalized-Z
+precision loss. Composition uses current-frame opacity, never history depth as
+alpha. Total new history storage at 2114x2114 per eye is about 136 MiB.
+
+One render-resolution compute pass creates de-jittered history. Its expensive
+neighborhood work skips the unused central core; the core still writes valid
+current color/depth for history lookups crossing the boundary. Composition
+samples this history only outside the DLSS core, with the existing feather.
+The sharpened DLSS center is unchanged and bit-identical in isolation tests.
+
+Motion comes from the original per-eye render-grid vectors, before the existing
+NGX output-resolution sky extension. A tight 3x3 nearest-foreground selection
+helps thin branches retain their motion when a jitter phase hits background.
+Vectors retain their full-eye units and are converted to unjittered eye UV.
+History lookup is current UV plus previous-minus-current motion, without adding
+raster jitter a second time. Invalid/offscreen vectors reject history.
+
+At 90 Hz, retain 90% history and softly move out-of-neighborhood color 5% toward
+expanded current bounds. Both rates are scaled with frame duration. A small
+current spatial filter assists subpixel coverage. There is no extra spatial-AA
+pass after temporal accumulation. Clear new closer surfaces reject rapidly;
+foreground becoming background intentionally decays more gently. Symmetrically
+rejecting the latter caused sky-biased thin-foliage coverage in the first offline
+prototype, because missing a branch during a jitter phase looked like disocclusion.
+
+This depth rule is a permissive neighborhood heuristic, not exact previous-camera
+depth reconstruction. Exposed backgrounds can retain a soft peripheral wake.
+Color clipping and accumulation decay remove residue; resets clear it immediately.
+It does not aim to duplicate DLSS/DLAA detail recovery or rejection quality.
+
+Histories reset on NGX reset, crop/resolution change, exposure change, disable/
+re-enable and explicit eye invalidation. Failed frames invalidate the next NGX
+evaluation, which also resets this history. Histories and final outputs are eye
+private. Unsupported jittered-vector mode uses spatial periphery. Allocation or
+shader failure latches a spatial fallback until temporal mode is disabled/re-enabled;
+it does not force an expensive full-eye fallback just for peripheral TAA failure.
+All touched compute resources, UAVs, shader and class instances, constants and
+sampler bindings are restored. There are no readbacks in the game path.
+
+Offline verification
+Release runtime and tests built successfully. Existing DLSS contract test and
+production-wrapper GPU regression (29 evaluations) passed. Hardware foveation
+tests passed with zero D3D11 debug errors, including actual NGX K/Balanced calls.
+The new tests cover:
+  Stationary thin alpha-tested coverage with changing foliage/sky depth.
+  Moving foliage over sky and finite-depth backgrounds, sampled along known
+  world trajectories to distinguish flicker from legitimate image motion.
+  Reprojection sign/scale and jitter; correct motion vs deliberately zero motion.
+  Bit-identical DLSS center with temporal enabled/disabled; correct alpha.
+  Eye isolation, scene reset, disable/re-enable, eye-specific invalidation,
+  exposure reset, resize and newly touched CS binding restoration.
+  Offscreen/NaN motion, standard/reversed depth, rapid closer-surface rejection,
+  exposed-background convergence and frame-rate-normalized decay.
+
+Synthetic results (relative to existing spatial AA):
+  Stationary foliage temporal variance ratio: 0.01165.
+  Stationary mean intensity: spatial 154.911 vs temporal 157.364 /255.
+  Moving foliage tracked variance ratio: 0.02657 (sky and finite background).
+  Moving mean intensity: spatial 155.401 vs temporal 155.096 /255.
+  Correct-MV moving-signal error: 0.00947 of deliberately zero-MV error.
+These are controlled patterns, not predictions of in-headset improvement.
+
+GPU medians, 5 rotated rounds of 24 warm stereo frames each,
+2114x2114 -> 3644x3644 per eye, K/Balanced, unchanged foliage motion helpers:
+                           Full-eye    Spatial foveated    Temporal foveated
+  Solid foreground          4.194 ms       2.930 ms             3.151 ms
+  Textured foliage/sky      4.756 ms       3.392 ms             3.579 ms
+Added cost about 0.19-0.22 ms; retained savings about 1.04-1.18 ms in these tests.
+Includes NGX, full foliage prep, crop-MV remap, temporal and compose passes.
+No in-game timing or subjective quality guarantee is made.
+
+Runtime SHA256
+B51862F5AC655FC41002B7AF3B3300F737B2F54C792F0A8BD81C83BE2E684D09
+Deployment receipt contains source commit, backups, active profile and protected
+asset hashes. No new companion or tree-shader deployment is required.
+
+Controls, with game/configurator closed:
+  Use-Foveated.cmd: sharp DLSS center and temporal periphery (deployed default).
+  Use-Spatial-Periphery.cmd: preceding improved center + spatial AA behavior.
+  Use-Full-Eye.cmd: full-eye DLSS using the same runtime.
+No headset diagnostic sequence or capture is requested.

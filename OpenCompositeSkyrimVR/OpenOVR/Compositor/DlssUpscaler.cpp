@@ -465,6 +465,7 @@ void DlssUpscaler::DestroyFeature(int eyeIdx)
 
 void DlssUpscaler::InvalidateHistory(int eyeIdx)
 {
+	m_foveation.InvalidateTemporal(eyeIdx);
 	if (eyeIdx >= 0 && eyeIdx < kHandleCount)
 		m_history[eyeIdx].Invalidate();
 }
@@ -526,6 +527,8 @@ bool DlssUpscaler::DispatchImpl(int eyeIdx, ID3D11DeviceContext* ctx, const Disp
 	}
 
 	const auto plan=dlss_foveation::MakePlan(params.renderWidth,params.renderHeight,params.outputWidth,params.outputHeight,params.foveation);
+    if(!plan.active || !params.foveation.peripheralTemporal || params.motionVectorsJittered)
+        m_foveation.DisableTemporal(eyeIdx);
 	auto featureParams=params;
 	featureParams.renderWidth=plan.rw;featureParams.renderHeight=plan.rh;
 	featureParams.outputWidth=plan.ow;featureParams.outputHeight=plan.oh;
@@ -615,6 +618,9 @@ bool DlssUpscaler::DispatchImpl(int eyeIdx, ID3D11DeviceContext* ctx, const Disp
 
 	// Resolve after eye cropping, so no high-resolution lookup can cross eyes.
 	// The input contract stays render-sized; only the SDK-facing scratch is larger.
+    // Retain undilated, per-eye render-grid motion for peripheral TAA. The
+    // subsequent output-resolution sky extension belongs to NGX alone.
+    ID3D11Texture2D* temporalMotion=mvIn;
 	float sdkScaleX=params.mvScaleX,sdkScaleY=params.mvScaleY;
 	if(params.resolveMotionAtOutputResolution) {
 	    if(!m_outputMotion.Resolve(m_device,ctx,mvIn,depthIn,params.renderWidth,params.renderHeight,
@@ -720,6 +726,13 @@ bool DlssUpscaler::DispatchImpl(int eyeIdx, ID3D11DeviceContext* ctx, const Disp
 		return false;
 	}
 
+    if(plan.active && params.foveation.peripheralTemporal && !params.motionVectorsJittered) {
+        if(!m_foveation.ResolvePeriphery(m_device,ctx,eyeIdx,plan,params.foveation,params.jitterX,params.jitterY,
+            colorIn,temporalMotion,depthIn,params.mvScaleX,params.mvScaleY,params.deltaTimeMs,m_lastReset[eyeIdx],params.depthInverted,params.preExposure)) {
+            static unsigned failures=0;
+            if(failures++<4)OOVR_LOGF("DLSS foveation: peripheral temporal unavailable eye=%d; using spatial periphery",eyeIdx);
+        }
+    }
 	if(plan.active && !m_foveation.Compose(m_device,ctx,eyeIdx,plan,params.foveation,params.jitterX,params.jitterY,colorIn,m_output[eyeIdx]))return false;
 	if(plan!=m_foveatedPlan[eyeIdx]) {
 	    OOVR_LOGF("DLSS foveation: eye=%d active=%d full=%ux%u->%ux%u cropOrigin=(%u,%u) crop=%ux%u->%ux%u center=%.3f feather=%.3f horizontal=%.3f",

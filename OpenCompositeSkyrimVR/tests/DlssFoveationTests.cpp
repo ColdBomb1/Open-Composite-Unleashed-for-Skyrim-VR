@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <chrono>
 #include <thread>
+#include <cstring>
 using Microsoft::WRL::ComPtr;
 using namespace dlss_foveation;
 static void Require(bool v,const char* msg){if(!v)throw std::runtime_error(msg);}
@@ -146,6 +147,156 @@ static double GpuTime(ID3D11Device* d,ID3D11DeviceContext* c,const std::function
     wait(disjoint.Get(),&data,sizeof(data));wait(begin.Get(),&a,sizeof(a));wait(end.Get(),&b,sizeof(b));
     Require(!data.Disjoint,"GPU clock disjoint");return double(b-a)*1000/data.Frequency;
 }
+static void TemporalTests(ID3D11Device* d,ID3D11DeviceContext* c){
+    Settings s;s.enabled=true;s.peripheralTemporal=true;auto p=MakePlan(192,112,332,194,s);
+    Resources temporal,spatial,wrongMotion;
+    std::vector<uint8_t> rgba(p.fullRW*p.fullRH*4,255),centerBytes(p.ow*p.oh*4,127);
+    std::vector<uint16_t> mv(p.fullRW*p.fullRH*2,0);std::vector<float> z(p.fullRW*p.fullRH,.85f);
+    auto color=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R8G8B8A8_UNORM,rgba.data(),p.fullRW*4);
+    auto center=Texture(d,p.ow,p.oh,DXGI_FORMAT_R8G8B8A8_UNORM,centerBytes.data(),p.ow*4);
+    auto motion=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R16G16_FLOAT,mv.data(),p.fullRW*4);
+    auto zeroMotion=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R16G16_FLOAT,mv.data(),p.fullRW*4);
+    auto depth=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R32_FLOAT,z.data(),p.fullRW*4);
+    auto upload=[&](){c->UpdateSubresource(color.Get(),0,nullptr,rgba.data(),p.fullRW*4,0);c->UpdateSubresource(depth.Get(),0,nullptr,z.data(),p.fullRW*4,0);};
+    auto resolve=[&](Resources& r,int eye,float jx,float jy,bool reset,ID3D11Texture2D* vectors,bool inverted=false){
+        Require(r.ResolvePeriphery(d,c,eye,p,s,jx,jy,color.Get(),vectors,depth.Get(),float(p.fullRW),float(p.fullRH),1000.f/90,reset,inverted),"temporal resolve failed");
+        Require(r.TemporalValid(eye),"missing peripheral history");
+        Require(r.Compose(d,c,eye,p,s,jx,jy,color.Get(),center.Get()),"temporal compose failed");
+        return Read(d,c,r.Output(eye));
+    };
+    // Thin alpha-tested coverage alternates between dark foliage and bright
+    // background as jitter changes, including alternating foreground/sky depth.
+    std::vector<double> sum[2],sq[2];for(unsigned k=0;k<2;++k){sum[k].resize(p.fullOW*4);sq[k].resize(p.fullOW*4);}
+    for(unsigned frame=0;frame<48;++frame){float jx,jy;DlssUpscaler::GetJitterOffset(&jx,&jy,frame%16,16);
+        for(unsigned y=0;y<p.fullRH;++y)for(unsigned x=0;x<p.fullRW;++x){auto i=y*p.fullRW+x;
+            bool leaf=std::sin((x+.5-jx)*.43*6.283185307)> .5;
+            rgba[i*4]=leaf?25:220;rgba[i*4+1]=50;rgba[i*4+2]=20;rgba[i*4+3]=173;z[i]=leaf?.85f:1.f;}
+        upload();auto accumulated=resolve(temporal,0,jx,jy,frame==0,motion.Get());
+        Require(spatial.Compose(d,c,0,p,s,jx,jy,color.Get(),center.Get()),"spatial reference compose");auto raw=Read(d,c,spatial.Output(0));
+        for(unsigned y=p.fullOH*4/10;y<p.fullOH*6/10;++y)for(unsigned x=p.fullOW*4/10;x<p.fullOW*6/10;++x)for(unsigned ch=0;ch<4;++ch){auto i=(y*p.fullOW+x)*4+ch;Require(accumulated[i]==raw[i],"temporal filter modified DLSS center");}
+        if(frame>=16)for(unsigned y=4;y<8;++y)for(unsigned x=8;x<p.fullOW-8;++x){size_t i=(y-4)*p.fullOW+x,at=(y*p.fullOW+x)*4;
+            for(unsigned k=0;k<2;++k){double value=k?accumulated[at]:raw[at];sum[k][i]+=value;sq[k][i]+=value*value;}
+            Require(accumulated[at+3]==173,"temporal depth leaked into opacity");
+        }
+    }
+    double variance[2]{},meanDelta=0,mean[2]{};unsigned n=0;
+    for(unsigned y=0;y<4;++y)for(unsigned x=8;x<p.fullOW-8;++x){auto i=y*p.fullOW+x;
+        for(unsigned k=0;k<2;++k){variance[k]+=sq[k][i]/32-std::pow(sum[k][i]/32,2);mean[k]+=sum[k][i]/32;}
+        meanDelta+=std::abs(sum[0][i]-sum[1][i])/32;++n;
+    }
+    std::cout<<"TEMPORAL stationary foliage variance ratio="<<variance[1]/variance[0]<<" mean pixel delta="<<meanDelta/n<<"/255 means="<<mean[0]/n<<","<<mean[1]/n<<"\n";
+    Require(variance[1]<variance[0]*.5,"temporal foliage coverage is not steadier than spatial AA");
+    Require(std::abs(mean[1]-mean[0])/n<5,"temporal filter biased mean foliage coverage");
+    // Independent eye colors and hard scene resets, with the same shared scratch
+    // input textures used in native stereo submission.
+    auto fill=[&](uint8_t red,uint8_t blue,float depthValue){for(size_t i=0;i<z.size();++i){rgba[i*4]=red;rgba[i*4+1]=50;rgba[i*4+2]=blue;rgba[i*4+3]=173;z[i]=depthValue;}upload();};
+    fill(20,220,.85f);auto right=resolve(temporal,1,0,0,true,motion.Get());
+    auto leftBefore=Read(d,c,temporal.Output(0));right=resolve(temporal,1,0,0,false,motion.Get());
+    Require(leftBefore==Read(d,c,temporal.Output(0)),"right temporal pass overwrote left output");
+    Require(right[4*8]<22&&right[4*8+2]>218,"right eye temporal history contains left color");
+    auto reset=resolve(temporal,0,0,0,true,motion.Get());Require(reset[4*8]<22&&reset[4*8+2]>218,"scene reset retained previous color");
+    fill(220,20,.1f);auto occlusion=resolve(temporal,0,0,0,false,motion.Get());
+    Require(occlusion[4*8]>185&&occlusion[4*8+2]<55,"major depth change retained excessive history");
+    temporal.DisableTemporal(0);Require(!temporal.TemporalValid(0),"disable retained validity");
+    auto reenable=resolve(temporal,0,0,0,false,motion.Get());Require(reenable[4*8]>218,"re-enable did not seed current color");
+    fill(20,220,.85f);temporal.InvalidateTemporal(0);reset=resolve(temporal,0,0,0,false,motion.Get());Require(reset[4*8]<22,"invalidated history reused");
+    // Large/offscreen and NaN motion must not clamp-wrap old image content.
+    for(auto value:{10.f,NAN}){for(size_t i=0;i<mv.size();++i)mv[i]=DirectX::PackedVector::XMConvertFloatToHalf(value);
+        c->UpdateSubresource(motion.Get(),0,nullptr,mv.data(),p.fullRW*4,0);fill(220,20,.85f);
+        auto rejected=resolve(temporal,0,0,0,false,motion.Get());Require(rejected[4*8]>218&&rejected[4*8+2]<22,"invalid/offscreen MV retained history");fill(20,220,.85f);resolve(temporal,0,0,0,true,zeroMotion.Get());
+    }
+    // A moving smooth signal isolates the MV sign/units and double-jitter errors.
+    for(unsigned i=0;i<p.fullRW*p.fullRH;++i){mv[i*2]=DirectX::PackedVector::XMConvertFloatToHalf(-.75f/p.fullRW);mv[i*2+1]=DirectX::PackedVector::XMConvertFloatToHalf(.25f/p.fullRH);}
+    c->UpdateSubresource(motion.Get(),0,nullptr,mv.data(),p.fullRW*4,0);
+    double correctError=0,wrongError=0;
+    for(unsigned frame=0;frame<32;++frame){float jx,jy;DlssUpscaler::GetJitterOffset(&jx,&jy,frame%16,16);
+        for(unsigned y=0;y<p.fullRH;++y)for(unsigned x=0;x<p.fullRW;++x){auto i=y*p.fullRW+x;
+            double phase=(x+.5-jx-frame*.75)*.04+(y+.5-jy+frame*.25)*.02;
+            rgba[i*4]=uint8_t(std::lround(128+80*std::sin(phase*6.283185307)));rgba[i*4+1]=50;rgba[i*4+2]=20;z[i]=.85f;}
+        upload();auto correct=resolve(temporal,0,jx,jy,frame==0,motion.Get());auto wrong=resolve(wrongMotion,0,jx,jy,frame==0,zeroMotion.Get());
+        if(frame>=16)for(unsigned y=5;y<9;++y)for(unsigned x=32;x<p.fullOW-32;++x){
+            double px=(x+.5)*p.fullRW/p.fullOW-frame*.75,py=(y+.5)*p.fullRH/p.fullOH+frame*.25;
+            double expected=128+80*std::sin((px*.04+py*.02)*6.283185307);auto at=(y*p.fullOW+x)*4;
+            correctError+=std::pow(correct[at]-expected,2);wrongError+=std::pow(wrong[at]-expected,2);
+        }
+    }
+    std::cout<<"TEMPORAL moving signal error ratio correct/zero-MV="<<correctError/wrongError<<"\n";
+    Require(correctError<wrongError*.35,"motion reprojection did not follow moving content");
+    // Moving subpixel coverage: sample along the known world-space trajectory
+    // so genuine image motion is not counted as flicker. Background has zero
+    // motion while foliage moves, exercising tight foreground MV selection.
+    auto sample=[&](const std::vector<uint8_t>& image,double x,double y){
+        int ix=int(std::floor(x)),iy=int(std::floor(y));double fx=x-ix,fy=y-iy;
+        auto at=[&](int xx,int yy){return double(image[(yy*p.fullOW+xx)*4]);};
+        return (at(ix,iy)*(1-fx)+at(ix+1,iy)*fx)*(1-fy)+(at(ix,iy+1)*(1-fx)+at(ix+1,iy+1)*fx)*fy;
+    };
+    for(bool sky:{true,false}){
+        double trackedSum[2][64]{},trackedSquared[2][64]{};
+        for(unsigned frame=0;frame<48;++frame){float jx,jy;DlssUpscaler::GetJitterOffset(&jx,&jy,frame%16,16);
+            for(unsigned y=0;y<p.fullRH;++y)for(unsigned x=0;x<p.fullRW;++x){auto i=y*p.fullRW+x;
+                bool leaf=std::sin((x+.5-jx-frame*.37)*.43*6.283185307)>.5;
+                rgba[i*4]=leaf?25:220;rgba[i*4+1]=50;rgba[i*4+2]=20;z[i]=leaf?.85f:(sky?1.f:.98f);
+                mv[i*2]=DirectX::PackedVector::XMConvertFloatToHalf(leaf?-.37f/p.fullRW:0);mv[i*2+1]=0;
+            }
+            upload();c->UpdateSubresource(motion.Get(),0,nullptr,mv.data(),p.fullRW*4,0);
+            auto a=resolve(temporal,0,jx,jy,frame==0,motion.Get());
+            Require(spatial.Compose(d,c,0,p,s,jx,jy,color.Get(),center.Get()),"moving foliage spatial reference");auto b=Read(d,c,spatial.Output(0));
+            if(frame>=16)for(unsigned i=0;i<64;++i){double x=(20+i*1.7+frame*.37)*p.fullOW/p.fullRW-.5;
+                double values[]{sample(b,x,9.5),sample(a,x,9.5)};
+                for(unsigned k=0;k<2;++k){trackedSum[k][i]+=values[k];trackedSquared[k][i]+=values[k]*values[k];}
+            }
+        }
+        double v[2]{},m[2]{};for(unsigned k=0;k<2;++k)for(unsigned i=0;i<64;++i){v[k]+=trackedSquared[k][i]/32-std::pow(trackedSum[k][i]/32,2);m[k]+=trackedSum[k][i]/32/64;}
+        std::cout<<"TEMPORAL moving foliage against "<<(sky?"sky":"finite background")<<" tracked variance ratio="<<v[1]/v[0]<<" means="<<m[0]<<","<<m[1]<<"\n";
+        Require(v[1]<v[0]*.5,"moving foliage did not become more stable");
+        Require(std::abs(m[1]-m[0])<10,"moving foliage coverage biased");
+    }
+    // Revealed background is deliberately allowed a soft wake, but it must
+    // converge and cannot leave persistent residue when foreground disappears.
+    fill(20,220,.1f);resolve(temporal,0,0,0,true,zeroMotion.Get());fill(220,20,1.f);
+    std::vector<uint8_t> cleared;for(int i=0;i<24;++i)cleared=resolve(temporal,0,0,0,false,zeroMotion.Get());
+    Require(cleared[4*8]>212&&cleared[4*8+2]<28,"revealed background failed to converge");
+    // Frame-rate-normalized blending preserves the same history half-life.
+    auto decay=[&](float dt,int frames){Resources r;fill(20,220,.85f);resolve(r,0,0,0,true,zeroMotion.Get());fill(220,20,.85f);
+        for(int i=0;i<frames;++i)Require(r.ResolvePeriphery(d,c,0,p,s,0,0,color.Get(),zeroMotion.Get(),depth.Get(),float(p.fullRW),float(p.fullRH),dt,false,false),"decay resolve");
+        Require(r.Compose(d,c,0,p,s,0,0,color.Get(),center.Get()),"decay compose");return Read(d,c,r.Output(0))[4*8];};
+    auto slow=decay(1000.f/45,6),fast=decay(1000.f/90,12);
+    Require(std::abs(int(slow)-int(fast))<3,"peripheral decay changes excessively with frame rate");
+    // Exposure change and crop geometry change must reseed even if NGX caller
+    // has not explicitly requested a scene reset.
+    fill(20,220,.85f);resolve(temporal,0,0,0,true,zeroMotion.Get());fill(220,20,.85f);
+    Require(temporal.ResolvePeriphery(d,c,0,p,s,0,0,color.Get(),zeroMotion.Get(),depth.Get(),float(p.fullRW),float(p.fullRH),11.1f,false,false,2.f),"exposure resolve");
+    Require(temporal.Compose(d,c,0,p,s,0,0,color.Get(),center.Get()),"exposure compose");Require(Read(d,c,temporal.Output(0))[4*8]>218,"exposure change retained history");
+    // Reversed-Z uses the same conservative surface-change rule.
+    fill(20,220,.15f);resolve(temporal,0,0,0,true,zeroMotion.Get(),true);
+    fill(220,20,.9f);auto reversed=resolve(temporal,0,0,0,false,zeroMotion.Get(),true);Require(reversed[4*8]>185,"reversed-Z disocclusion failed");
+    // New SRV/UAV slots must be restored just like the original compose slots.
+    ComPtr<ID3D11ShaderResourceView> savedDepth,savedColor;
+    Check(d->CreateShaderResourceView(depth.Get(),nullptr,&savedDepth));Check(d->CreateShaderResourceView(center.Get(),nullptr,&savedColor));
+    auto scratch=Texture(d,8,8,DXGI_FORMAT_R16G16B16A16_FLOAT,nullptr,0);ComPtr<ID3D11UnorderedAccessView> savedUav;
+    Check(d->CreateUnorderedAccessView(scratch.Get(),nullptr,&savedUav));
+    ID3D11ShaderResourceView* views[]{savedDepth.Get(),savedColor.Get()};auto* uav=savedUav.Get();
+    c->CSSetShaderResources(3,2,views);c->CSSetUnorderedAccessViews(2,1,&uav,nullptr);
+    resolve(temporal,0,0,0,true,zeroMotion.Get());
+    ID3D11ShaderResourceView* after[2]{};ID3D11UnorderedAccessView* afterUav=nullptr;
+    c->CSGetShaderResources(3,2,after);c->CSGetUnorderedAccessViews(2,1,&afterUav);
+    Require(after[0]==views[0]&&after[1]==views[1]&&afterUav==uav,"temporal CS bindings leaked");
+    for(auto* v:after)if(v)v->Release();if(afterUav)afterUav->Release();
+    ID3D11ShaderResourceView* empty[2]{};ID3D11UnorderedAccessView* noUav=nullptr;c->CSSetShaderResources(3,2,empty);c->CSSetUnorderedAccessViews(2,1,&noUav,nullptr);
+    // Resize the history allocation and seed a different color without an
+    // explicit reset. Neither the old dimensions nor old eye contents survive.
+    auto resizedPlan=MakePlan(128,96,256,192,s);std::vector<uint8_t> green(128*96*4,255);std::vector<float> smallDepth(128*96,.85f);std::vector<uint32_t> smallMv(128*96);
+    for(size_t i=0;i<128*96;++i){green[i*4]=20;green[i*4+1]=220;green[i*4+2]=20;}
+    auto smallColor=Texture(d,128,96,DXGI_FORMAT_R8G8B8A8_UNORM,green.data(),128*4);
+    auto smallZ=Texture(d,128,96,DXGI_FORMAT_R32_FLOAT,smallDepth.data(),128*4);
+    auto smallMotion=Texture(d,128,96,DXGI_FORMAT_R16G16_FLOAT,smallMv.data(),128*4);
+    std::vector<uint8_t> smallCentral(resizedPlan.ow*resizedPlan.oh*4,127);
+    auto smallCenter=Texture(d,resizedPlan.ow,resizedPlan.oh,DXGI_FORMAT_R8G8B8A8_UNORM,smallCentral.data(),resizedPlan.ow*4);
+    Require(temporal.ResolvePeriphery(d,c,0,resizedPlan,s,0,0,smallColor.Get(),smallMotion.Get(),smallZ.Get(),128,96,11.1f,false,false),"resized temporal resolve");
+    Require(temporal.Compose(d,c,0,resizedPlan,s,0,0,smallColor.Get(),smallCenter.Get()),"resized temporal compose");auto resized=Read(d,c,temporal.Output(0));
+    Require(resized[4*8]<22&&resized[4*8+1]>218,"resize reused old history");
+    std::cout<<"PASS peripheral temporal coverage, MV sign/scale, jitter, center isolation, stereo, alpha, reset/disable/invalidation, offscreen/NaN MV, depth rejection, revealed-background convergence, frame-rate decay and exposure reset\n";
+}
 static void MovingScene(ID3D11Device* d,ID3D11DeviceContext* c,bool moving){
     // Full-eye and cropped features see the same moving, jittered source. A
     // broad spatial ramp detects ignored subrect offsets/incorrect magnification;
@@ -188,10 +339,14 @@ static void MovingScene(ID3D11Device* d,ID3D11DeviceContext* c,bool moving){
     Require(newDetailError<oldDetailError*1.1,"cubic center worsened thin-line agreement with full-eye DLSS");
     std::cout<<"PASS "<<(moving?"moving":"stationary")<<" jittered NGX center alignment: RGB ramp meanAbs="<<mean<<" max="<<worst<<"/255 across "<<samples<<" channel samples; thin-line RMSE vs full-eye linear="<<std::sqrt(oldDetailError/detailSamples)<<" cubic="<<std::sqrt(newDetailError/detailSamples)<<", both eyes\n";
 }
-static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark){
+static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark,bool textured){
     const unsigned w=benchmark?2114:641,h=benchmark?2114:393,ow=benchmark?3644:1105,oh=benchmark?3644:677;
     std::vector<uint8_t> rgba(w*2*h*4);std::vector<uint32_t> mv(w*h);std::vector<float> depths(w*h,.85f);
     for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w*2;++x){auto* p=&rgba[(y*w*2+x)*4];p[0]=x<w?200:20;p[1]=50;p[2]=x<w?20:200;p[3]=255;}
+    if(textured)for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+        bool foreground=(x+y*3)%19<3||((x/13+y/17)%9==0);depths[y*w+x]=foreground?.95f:1.f;
+        for(unsigned eye=0;eye<2;++eye){auto* v=&rgba[(y*w*2+eye*w+x)*4];v[eye?2:0]=foreground?160:230;v[1]=uint8_t(35+(x*7+y*11)%60);}
+    }
     auto color=Texture(d,w*2,h,DXGI_FORMAT_R8G8B8A8_UNORM,rgba.data(),w*8);
     auto motion=Texture(d,w,h,DXGI_FORMAT_R16G16_FLOAT,mv.data(),w*4);
     auto depth=Texture(d,w,h,DXGI_FORMAT_R32_FLOAT,depths.data(),w*4);
@@ -200,8 +355,8 @@ static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark){
     p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.deltaTimeMs=11.1f;p.preExposure=1;p.mvScaleX=float(w);p.mvScaleY=float(h);
     p.resolveMotionAtOutputResolution=true;p.outputMotionSkyExtension=true;p.outputMotionSkyRadius=12;
     oovr_global_configuration.model=11;oovr_global_configuration.quality=1;oovr_global_configuration.mode=-1;
-    auto pair=[&](){for(int eye=0;eye<2;++eye){box.left=eye*w;box.right=(eye+1)*w;Require(u.Dispatch(eye,c,p),"SDK dispatch failed");Require(u.LastFoveationActive(eye)==p.foveation.enabled,"foveation unexpectedly fell back");}};
-    p.foveation.enabled=true;pair();Require(u.LastDispatchReset(0)&&u.LastDispatchReset(1),"first crop missing reset");
+    auto pair=[&](){for(int eye=0;eye<2;++eye){box.left=eye*w;box.right=(eye+1)*w;Require(u.Dispatch(eye,c,p),"SDK dispatch failed");Require(u.LastFoveationActive(eye)==p.foveation.enabled,"foveation unexpectedly fell back");Require(u.LastPeripheralTemporalActive(eye)==(p.foveation.enabled&&p.foveation.peripheralTemporal),"peripheral temporal unexpectedly fell back");}};
+    p.foveation.enabled=true;p.foveation.peripheralTemporal=true;pair();Require(u.LastDispatchReset(0)&&u.LastDispatchReset(1),"first crop missing reset");
     pair();Require(!u.LastDispatchReset(0)&&!u.LastDispatchReset(1),"crop history reset every frame");
     for(int eye=0;eye<2;++eye){auto data=Read(d,c,u.GetOutputDX11(eye));
         D3D11_TEXTURE2D_DESC td{};u.GetOutputDX11(eye)->GetDesc(&td);Require(td.Width==ow&&td.Height==oh,"public output is cropped");
@@ -209,6 +364,9 @@ static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark){
             auto* rgb=&data[pos*4];Require(eye==0?rgb[0]>150&&rgb[2]<65:rgb[2]>150&&rgb[0]<65,"stereo crop leaked color");}
     }
     if(!benchmark){
+        p.foveation.peripheralTemporal=false;pair();Require(!u.LastPeripheralTemporalActive(0),"temporal disable failed");
+        p.foveation.peripheralTemporal=true;pair();Require(u.LastPeripheralTemporalActive(0),"temporal re-enable failed");
+        u.InvalidateHistory(0);Require(!u.LastPeripheralTemporalActive(0)&&u.LastPeripheralTemporalActive(1),"eye-specific invalidation failed");pair();Require(u.LastDispatchReset(0),"invalidated frame did not reset");
         p.foveation.centerScale=.5f;pair();Require(u.LastDispatchReset(0),"crop resize retained history");pair();Require(!u.LastDispatchReset(0),"resized history not stable");
         p.foveation.enabled=false;pair();Require(u.LastDispatchReset(0),"full-eye transition missing reset");pair();Require(!u.LastDispatchReset(0),"full-eye history unstable");
         p.foveation.enabled=true;p.captureTemporalAFW=true;p.resolveMotionAtOutputResolution=false;p.outputMotionSkyExtension=false;
@@ -220,20 +378,20 @@ static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark){
     }else{
         auto measure=[&](bool enabled){p.foveation.enabled=enabled;for(int i=0;i<8;++i)pair();return GpuTime(d,c,[&](){for(int i=0;i<24;++i)pair();})/24;};
         // Rotate order and take medians to reduce warmup/clock drift bias.
-        std::array<double,5> times[3];
-        for(int round=0;round<5;++round)for(int k=0;k<3;++k){int mode=(round+k)%3;
-            p.foveation.sharpCenter=mode==2;p.foveation.peripheralAA=mode==2?.75f:0;
+        std::array<double,5> times[4];
+        for(int round=0;round<5;++round)for(int k=0;k<4;++k){int mode=(round+k)%4;
+            p.foveation.sharpCenter=mode>=2;p.foveation.peripheralAA=mode>=2?.75f:0;p.foveation.peripheralTemporal=mode==3;
             times[mode][round]=measure(mode!=0);
         }
         for(auto& t:times)std::sort(t.begin(),t.end());
         double full=times[0][2],original=times[1][2],foveated=times[2][2];auto crop=MakePlan(w,h,ow,oh,Settings{true});
-        std::cout<<"TIMING K/Balanced full stereo="<<full<<" ms original foveated="<<original<<" ms quality foveated="<<foveated<<" ms crop="<<crop.rw<<"x"<<crop.rh<<" -> "<<crop.ow<<"x"<<crop.oh<<" SDK pixel ratio="<<double(crop.ow)*crop.oh/(ow*oh)<<" (synthetic scene, includes full foliage prep, NGX, motion remap, compose)\n";
+        std::cout<<"TIMING K/Balanced full stereo="<<full<<" ms original foveated="<<original<<" ms quality foveated="<<foveated<<" ms peripheral temporal="<<times[3][2]<<" ms crop="<<crop.rw<<"x"<<crop.rh<<" -> "<<crop.ow<<"x"<<crop.oh<<" SDK pixel ratio="<<double(crop.ow)*crop.oh/(ow*oh)<<" (synthetic "<<(textured?"textured foliage/sky":"solid foreground")<<", includes full foliage prep, NGX, motion remap, compose)\n";
     }
 }
-int main(int argc,char**){try{
+int main(int argc,char** argv){try{
     Geometry();ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL fl;
     Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,nullptr,0,D3D11_SDK_VERSION,&d,&fl,&c));
-    ShaderTests(d.Get(),c.Get());QualityTests(d.Get(),c.Get());SdkTests(d.Get(),c.Get(),argc>1);if(argc==1){MovingScene(d.Get(),c.Get(),true);MovingScene(d.Get(),c.Get(),false);}
+    ShaderTests(d.Get(),c.Get());QualityTests(d.Get(),c.Get());TemporalTests(d.Get(),c.Get());SdkTests(d.Get(),c.Get(),argc>1,argc>1&&std::strcmp(argv[1],"--benchmark-textured")==0);if(argc==1){MovingScene(d.Get(),c.Get(),true);MovingScene(d.Get(),c.Get(),false);}
     ComPtr<ID3D11InfoQueue> queue;if(SUCCEEDED(d.As(&queue))){for(UINT64 i=0;i<queue->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T n=0;queue->GetMessage(i,nullptr,&n);std::vector<char> mem(n);auto* m=reinterpret_cast<D3D11_MESSAGE*>(mem.data());queue->GetMessage(i,m,&n);Require(m->Severity!=D3D11_MESSAGE_SEVERITY_ERROR&&m->Severity!=D3D11_MESSAGE_SEVERITY_CORRUPTION,m->pDescription);}}
     std::cout<<"PASS zero D3D11 debug errors\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

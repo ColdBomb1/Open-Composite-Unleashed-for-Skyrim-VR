@@ -435,6 +435,7 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(float, dlssFoveatedHorizontalScale);
         CFGOPT(bool, dlssFoveatedSharpCenter);
         CFGOPT(float, dlssFoveatedPeripheralAA);
+        CFGOPT(bool, dlssFoveatedPeripheralTemporal);
 		CFGOPT(bool, dlssLegacyInputDiagnostic);
 		CFGOPT(bool, dlssLegacySdkJitter);
 		CFGOPT(bool, dlssLegacyRemoveMotionJitter);

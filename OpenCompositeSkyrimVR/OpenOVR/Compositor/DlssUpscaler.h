@@ -81,6 +81,7 @@ public:
 	uint32_t LastFeatureFlags(int eye) const { return eye>=0 && eye<4 ? m_captureFeatureFlags[eye] : 0; }
 	int LastModel(int eye) const { return eye>=0 && eye<4 ? m_captureModel[eye] : 0; }
 	bool LastFoveationActive(int eye) const { return eye>=0 && eye<2 && m_foveatedActive[eye]; }
+    bool LastPeripheralTemporalActive(int eye) const { return LastFoveationActive(eye)&&m_foveation.TemporalValid(eye); }
 	dlss_foveation::Plan LastFoveationPlan(int eye) const { return eye>=0 && eye<4 ? m_foveatedPlan[eye] : dlss_foveation::Plan{}; }
 	// Scratch from the most recent successful high-motion dispatch; snapshot
 	// immediately, before evaluating the other eye. Never an eye history texture.
