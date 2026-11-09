@@ -1,5 +1,54 @@
 FSR head-rotation follow-up - 2026-11-09
 
+LATEST: HISTORY-WEIGHT TEST NEGATIVE; BYPASS CUSTOM MOTION PASS NEXT
+-----------------------------------------------------------------
+User reports possibly softer image, no static improvement with velocity factor
+zero. Restored factor 1.00. actorMV remains true. Baseline game INI SHA again
+48E751A2379E756C8CD2E0DD837D2B6E9780D2B1CADBE1AD52992F9A08402B54.
+Do not retain either rejected tuning trial.
+
+User reasonably challenges whether camera compensation is actually ruled out.
+It is NOT. Camera-only motion still uses our matrices, frame association and
+jitter subtraction. Analytic shader tests validate math for supplied inputs,
+not live association with the image. Neither prior test removes that whole path.
+
+Additional historical metadata check: all 32 frames, both eyes, latest 12
+NativeROI captures. Extract projection = currentVP * inverse(view); compare
+changes in (P02/2,-P12/2) with recorded raster jitter in render pixels. Largest
+error rounds to .0001 pixel per capture. previousVP equals the immediately
+preceding captured currentVP exactly for all adjacent pairs. That validates
+recorded DLSS intervals only, not the current FSR run or large head rotations.
+
+Direct bypass: fsr3CameraMV=false returns before BuildTemporalMotion creates or
+runs the custom shader. FSR receives native bridge motion and its per-eye region;
+cameraMVTex is null, therefore params.jitterCancellation=true automatically.
+The old fsr3JitterCancellation INI value does not override this automatic contract.
+Keep actorMV=true, velocityFactor=1, resolution/mip/sharpness unchanged. This
+retains native independently moving-object vectors and removes our matrix-based
+fallback, residual computation and explicit jitter subtraction from the MV path.
+It still shares submitted color/depth, raster-jitter metadata and engine-native
+vectors; a negative result does not rule out every pose/frame association issue.
+
+Added --fsr-camera-raw-test using real provider, raw jitter-containing FP16 motion
+and SDK cancellation. Four 48-frame streams, no reset after frame zero, required
+SDK flag present, zero D3D11 errors and no D3D12 errors reported. Results:
+                    corrected MV MSE       raw MV + SDK cancellation MSE
+ stationary            140.768                       141.731
+ rotation               41.680                        41.5163
+ translation            66.844                        69.7566
+ micro-rotation         49.1383                       49.6308
+Comparable synthetic behavior, not byte equivalence or a live fix claim.
+
+Prepare one normal head-turn comparison with this existing runtime, no capture.
+If static improves, investigate the custom pass and jitter association directly.
+If unchanged, custom compensation is less likely; shared frame/input alignment
+and presentation still need consideration. No more history tuning based solely
+on the synthetic smoothness metric. Restore-Normal-Motion.cmd restores the shared
+fsr3CameraMV switch before returning to the completed DLSS profile.
+
+EARLIER HISTORY-WEIGHT COMPARISON
+-------------------------------
+
 UPDATE AFTER CAMERA-ONLY TEST (13:15 - 13:16)
 -------------------------------------------
 User: NPC trails increased, head-turn static unchanged. Restored actorMV=true;

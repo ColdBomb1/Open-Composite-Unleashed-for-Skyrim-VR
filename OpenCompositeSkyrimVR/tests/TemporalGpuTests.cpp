@@ -473,6 +473,9 @@ try {
     if(argc==2 && std::string(argv[1])=="--fsr-camera-test") {
         FsrRotationTests(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
     }
+    if(argc==2 && std::string(argv[1])=="--fsr-camera-raw-test") {
+        FsrRotationTests(device.Get(),ctx.Get(),true);CheckDebugErrors(device.Get());return 0;
+    }
     if(argc==2 && std::string(argv[1])=="--output-motion-cost") {
         OutputMotionCost(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
     }

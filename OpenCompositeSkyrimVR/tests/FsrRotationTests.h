@@ -32,7 +32,7 @@ static void FsrZeroMaskTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
 }
 // Real provider experiment. Analytic plane, exact camera motion, no game capture.
 // Compare identical input streams; do not confuse screen motion with flicker.
-static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
+static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdkJitter=false) {
     constexpr unsigned w=320,h=180,ow=544,oh=306,frames=48;
     constexpr double focal=.87,plane=20,nearZ=.18564,farZ=5060;
     const double a=farZ/(farZ-nearZ),b=-nearZ*a;
@@ -59,10 +59,12 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
     staging.Format=DXGI_FORMAT_R8G8B8A8_UNORM;staging.Usage=D3D11_USAGE_STAGING;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> read;Check(dev->CreateTexture2D(&staging,nullptr,&read));
     for(unsigned movement=0;movement<4;++movement)for(float factor:{1.f,.5f,.1f,.05f,.02f,0.f}) {
+        if(sdkJitter&&factor!=1.f)continue;
         oovr_global_configuration.fsrVelocityFactor=factor;
         Fsr3Upscaler up;Require(up.Initialize(dev),"rotation FSR init");
         double squaredError=0,temporalError=0,meanError=0;uint64_t samples=0;
         std::vector<double> previousError(64);double previousAngle=0,previousTranslation=0;
+        float previousJitterX=0,previousJitterY=0;
         for(unsigned frame=0;frame<frames;++frame) {
             const double angle=movement==1?frame*.004:movement==3?.003*sin(frame*.19):0;
             const double translation=movement==2?frame*.10:0;
@@ -74,7 +76,9 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
                 const auto value=uint8_t(std::clamp(std::lround(signal(point.x,point.y)),0l,255l));
                 rgba[i*4]=rgba[i*4+1]=rgba[i*4+2]=value;rgba[i*4+3]=255;
                 z[i]=float(a+b/point.z);
-                mv[i]=uint32_t(MotionHalf(float(old.x-u)))|(uint32_t(MotionHalf(float(old.y-v)))<<16);
+                const double jitterX=sdkJitter?(previousJitterX-jx)/w:0;
+                const double jitterY=sdkJitter?(previousJitterY-jy)/h:0;
+                mv[i]=uint32_t(MotionHalf(float(old.x-u+jitterX)))|(uint32_t(MotionHalf(float(old.y-v+jitterY)))<<16);
             }
             ctx->UpdateSubresource(color.Get(),0,nullptr,rgba.data(),w*4,0);
             ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),w*4,0);
@@ -82,8 +86,10 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
             Fsr3Upscaler::DispatchParams p{};p.color=color.Get();p.depth=depth.Get();p.motionVectors=motion.Get();
             p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.jitterX=jx;p.jitterY=jy;
             p.deltaTimeMs=1000.f/90;p.cameraNear=nearZ;p.cameraFar=farZ;p.cameraFovY=2*atan(1/focal);p.viewToMeters=1;
+            p.jitterCancellation=sdkJitter;
             Require(up.Dispatch(0,ctx,p),"rotation FSR dispatch");
             Require(fsrTestRecorder.reset==(frame==0),"camera motion reset FSR history");
+            Require(bool(fsrTestRecorder.contextFlags&4)==sdkJitter,"Wrong motion jitter contract");
             ctx->CopyResource(read.Get(),up.GetOutputDX11(0));D3D11_MAPPED_SUBRESOURCE map{};
             Check(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
             auto pixel=[&](int x,int y){return double(static_cast<const uint8_t*>(map.pData)[y*map.RowPitch+x*4]);};
@@ -103,10 +109,11 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
                 previousError[i]=error;
             }
             ctx->Unmap(read.Get(),0);previousAngle=angle;previousTranslation=translation;
+            previousJitterX=jx;previousJitterY=jy;
         }
         up.Shutdown();
         std::cout<<"FSR_CAMERA scene="<<(movement==0?"stationary":movement==1?"rotation":movement==2?"translation":"micro_rotation")
-            <<" velocityFactor="<<factor<<" MSE="<<squaredError/samples<<" frameDifferenceMSE="<<temporalError/samples<<" bias="<<meanError/samples<<'\n';
+            <<" velocityFactor="<<factor<<" sdkJitter="<<sdkJitter<<" MSE="<<squaredError/samples<<" frameDifferenceMSE="<<temporalError/samples<<" bias="<<meanError/samples<<'\n';
     }
     oovr_global_configuration.fsrVelocityFactor=1;
 }
