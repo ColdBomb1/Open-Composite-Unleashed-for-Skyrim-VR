@@ -1,0 +1,59 @@
+FSR distant trunk/foliage sampling comparison - 2026-11-09
+========================================================
+User's second shader-owned-bias run: believes solid objects/terrain improved,
+possibly near CS. Strong static remains on trunks/foliage. Closer trunk is more
+solid, farther trunk introduces static. Keep shader ownership correction; do not
+claim a measured improvement magnitude or solved temporal correctness.
+
+14:16-14:18 run confirms both options activated. 128 MV probe samples, no zero,
+nonfinite or prepared->SDK copy exceptions. Archived in motion-pixel kit as
+run-1416.log and run-1416-cs.log. No new missing-vector evidence.
+
+Question: are thin-branch filters too strong?
+-------------------------------------------
+Custom DLSS motion dilation/sky extension and foveated peripheral filters belong
+to the DLSS branch, not native FSR. FSR currently has reactive base/edge/color=0,
+no supplied heuristic reactive mask, post-AA/BlueSkyDefender off, full eye.
+Its SDK has internal thin-feature/history heuristics, but those have not been
+measured or shown excessive by this evidence. Installed shared Lighting alpha
+test honors AlphaTestRefRS. Do not lower the cutoff or change the accepted DLSS
+shader merely because the distant foliage looks noisy in FSR.
+
+Concrete comparison
+-------------------
+Current shader bias is log2(.59)-1 = -1.76121, now applied once. Reviewed CS
+main-VR e9897918 GetRuntimeMipBiasMethodOffset returns0 for FSR, -1 for DLSS:
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling.cpp
+That FSR policy gives log2(.59) = -.76121. Older local CS sources differ; do not
+assert the exact installed CS binary's native policy from source alone.
+
+Try fsr3MipBiasOffset=0.00, retaining mipBiasEnabled=true and
+fsr3MipBiasViaShaders=true. This is still resolution-adjusted sampling, not mip
+bias off. Less-negative bias can reduce fine texture/normal/alpha sampling
+instability at distance, at a possible loss of fine distant detail. This is a
+sampling tradeoff experiment, not a demonstrated fix for geometry coverage or
+history rejection. Applies to all native FSR materials; not tree classification.
+No resolution, sharpness, motion, jitter, reactive or history changes.
+
+Turn fsr3MotionAudit=false for both comparison settings: required buffer evidence
+has been collected. No additional GPU diagnostic work needed for this visual
+comparison. Runtime binary unchanged; no shader, companion or provider changes.
+DLSS and AFW behavior preserved. Vortex saved profile left unchanged.
+
+Reversible selector: Select-FSR-Sampling-Comparison.ps1, CSBias or Detailed.
+Detailed restores offset=-1 with diagnostics still off; CSBias uses offset=0.
+Checks actual INI section, duplicate keys, process state, candidate runtime hash,
+baseline flags and atomic-write checksums. Saves the exact prior INI each switch.
+
+Next visual check: same distant trunk/foliage, slowly rotate head; compare
+stationary bark/branch detail, and confirm solid terrain remains good. No timing
+sequence or capture required. Keep the offset0 experiment only if stability
+gain warrants the detail tradeoff. User acceptance remains pending.
+
+Deployment: configuration-only comparison selected. Runtime remains
+2E8207656006FFA54404B2B78501ABD3202226E58FEE9D158461BA523EDDEF65.
+Game INI SHA256 DB1F23EE9AAA3D30B0DDAE6565434BDA591AB15D18D769DE276BACE7B94D2EB0.
+Exact diff verified: fsr3MipBiasOffset -1.00 -> 0.00; motionAudit true -> false.
+All seven protected files unchanged. Kit OCU-FSR-Sampling-20261109 contains
+before.ini, comparison.json, selector, FSR-CSBias.cmd and FSR-Detailed.cmd.
+No rebuild or GPU regression rerun needed for this configuration-only trial.
