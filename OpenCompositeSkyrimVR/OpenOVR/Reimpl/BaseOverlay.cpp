@@ -6,12 +6,15 @@
 // TODO: extract all laser code into a separate file for proper separation
 // of concerns — it's currently interleaved in BaseOverlay::Submit().
 #include "../Misc/Keyboard/VRMenuLaser.h"
+#include "../Misc/PointerState.h"
 #include <memory>
 #include "BaseSystem.h"
 #include "Compositor/compositor.h"
 #include "Drivers/Backend.h"
 #include "Misc/Config.h"
+#include "Misc/CableTracking.h"
 #include "Misc/ScopeGuard.h"
+#include "Misc/Input/InteractionProfile.h"
 #include "convert.h"
 #include "generated/static_bases.gen.h"
 #include <algorithm>
@@ -56,12 +59,6 @@ bool g_menuLaserConsumesTrigger[2] = { false, false };
 // immediately. The laser continues reading the unmasked state for drags.
 std::atomic<bool> g_menuLaserSuppressUntilRelease[2]{ false, false };
 
-// When true, the keyboard is being grab-moved. BaseSystem::GetControllerState() masks
-// thumbstick locomotion + action buttons on BOTH hands so the player doesn't walk/turn/
-// jump/act while repositioning the keyboard (matches PrismaVR's grab masking). The
-// keyboard reads GetUnmaskedControllerState() so its own depth/pinch sticks still work.
-bool g_kbGrabActive = false;
-
 bool g_menuLaserActive = false; // True while either menu laser hits the quad
 
 // [EXPERIMENTAL — DISABLED] Custom Windows message for laser→Scaleform injection
@@ -75,7 +72,7 @@ bool g_menuLaserActive = false; // True while either menu laser hits the quad
 #pragma pack(push, 1)
 struct OCMenuTransform {
 	static constexpr uint32_t MAGIC = 0x54434D4F; // 'OCMT'
-	static constexpr uint32_t VERSION = 5;
+	static constexpr uint32_t VERSION = 6;
 
 	uint32_t magic;
 	uint32_t version;
@@ -122,8 +119,11 @@ struct OCMenuTransform {
 	float    roomHmdPos[3];
 	float    roomHmdQuat[4];
 
+	// Reserved v6 ABI space. The removed MapMenu bridge used these fields;
+	// retain their layout so mixed-version shared-memory readers fail safely.
 	uint8_t  mapPointerValid;
-	float    mapPointerHitPos[3];
+	float    mapPointerDistanceMeters;
+	float    mapPointerReserved[2];
 
 	// v5: physical OpenXR hand that owns the published trigger edge.
 	// 0 = left, 1 = right, 0xFF = unavailable/legacy runtime.
@@ -333,7 +333,6 @@ static constexpr MenuQuadProfile kMenuProfiles[] = {
 	{ "MagicMenu", 0.86f, 0.73f, 0.89f, -0.14f, -0.42f, 20 },
 	{ "FavoritesMenu", 0.86f, 0.43f, 0.58f, -0.23f, -0.28f, 20 },
 	{ "CustomMenu", 0.86f, 1.17f, 0.64f, -0.11f, 0.00f, 20 },
-	{ "MapMenu", 0.86f, 1.16f, 0.75f, -0.14f, 0.00f, 20 },
 	{ "ContainerMenu", 0.86f, 0.73f, 0.89f, -0.14f, -0.42f, 20 },
 	{ "BarterMenu", 0.86f, 0.73f, 0.89f, -0.14f, -0.42f, 20 },
 	{ "GiftMenu", 0.86f, 0.73f, 0.89f, -0.14f, -0.42f, 20 },
@@ -367,6 +366,15 @@ static bool GetMenuProfile(const char* menuName, float& dist, float& w, float& h
 static std::unique_ptr<VRMenuLaser> menuLaser;
 // Independent from the calibrated menu renderer by design.
 static std::unique_ptr<VRMenuLaser> consoleLaser;
+static std::unique_ptr<VRMenuLaser> externalLaser;
+
+void ocu_pointer::ReleasePointerRenderer()
+{
+    externalLaser.reset();
+}
+
+#else
+void ocu_pointer::ReleasePointerRenderer() {}
 #endif // _WIN32
 
 // Reloadable keyboard shortcut settings (updated by file watcher)
@@ -446,6 +454,7 @@ struct ComboBinding {
 		uint64_t mask;        // digital button mask (0 if stick direction)
 		int stickAxis;        // 0=X, 1=Y (only when mask==0)
 		float stickThreshold; // +0.7 or -0.7 (only when mask==0)
+		bool frameOnly = false; // Extra IDs must not fire on another controller profile.
 	};
 
 	std::vector<BtnReq> buttons;
@@ -493,6 +502,7 @@ static HWND GetGameWindowLocal();
 // when the game window is unfocused, which it usually is in VR.
 static void SendComboKey(int scancode, bool up)
 {
+	if (ocu_cable::Shortcut(scancode, up)) return;
 	constexpr UINT WM_OC_KB_COMBO = WM_APP + 0x4F43; // same channel as keyboard/gestures
 	HWND hwnd = GetGameWindowLocal();
 	if (hwnd) {
@@ -519,6 +529,24 @@ static bool ParseComboButton(const std::string& token, ComboBinding::BtnReq& out
 	out.mask = 0;
 	out.stickAxis = 0;
 	out.stickThreshold = 0;
+	out.frameOnly = false;
+
+	// Independent Frame controls use the same IDs as the game controlmap.
+	struct FrameButton { const char* name; int hand; int id; };
+	static constexpr FrameButton frameButtons[] = {
+		{ "frame_dpad_left", 0, 5 }, { "frame_dpad_right", 0, 6 },
+		{ "frame_x", 1, 5 }, { "frame_y", 1, 6 },
+		{ "frame_l_bumper", 0, 3 }, { "frame_r_bumper", 1, 3 },
+		{ "frame_view", 0, 35 }, { "frame_menu", 1, 35 }
+	};
+	for (const auto& button : frameButtons) {
+		if (token == button.name) {
+			out.ctrl = button.hand;
+			out.mask = uint64_t{1} << button.id;
+			out.frameOnly = true;
+			return true;
+		}
+	}
 
 	// Face buttons
 	if (token == "a")            { out.ctrl = 1; out.mask = ButtonMaskFromId(k_EButton_A); return true; }
@@ -639,12 +667,20 @@ static void LoadCombos()
 
 static void ProcessCombos(BaseSystem* sys, const VRControllerState_t ctrlState[2], const bool ctrlValid[2])
 {
+	bool frameController[2] = {};
+	for (int hand = 0; hand < 2; ++hand) {
+		auto* device = BackendManager::Instance().GetDeviceByHand(
+		    hand == 0 ? ITrackedDevice::HAND_LEFT : ITrackedDevice::HAND_RIGHT);
+		const auto* profile = device ? device->GetInteractionProfile() : nullptr;
+		frameController[hand] = profile && profile->GetPath() == "/interaction_profiles/valve/frame_controller_valve";
+	}
 	for (auto& combo : s_combos) {
 		// Check if ALL required buttons are pressed
 		bool allPressed = true;
 		for (const auto& req : combo.buttons) {
 			int ci = req.ctrl;
 			if (!ctrlValid[ci]) { allPressed = false; break; }
+			if (req.frameOnly && !frameController[ci]) { allPressed = false; break; }
 
 			bool pressed = false;
 			if (req.mask != 0) {
@@ -681,7 +717,7 @@ static void ProcessCombos(BaseSystem* sys, const VRControllerState_t ctrlState[2
 			if (allPressed && !combo.firedThisPress) {
 				FireComboTap(combo);
 				combo.firedThisPress = true;
-				OOVR_LOGF("Combo fired (press): scancode 0x%02x", combo.scancode);
+				OOVR_DEBUG_LOGF("Combo fired (press): scancode 0x%02x", combo.scancode);
 			}
 			if (!allPressed)
 				combo.firedThisPress = false;
@@ -691,11 +727,11 @@ static void ProcessCombos(BaseSystem* sys, const VRControllerState_t ctrlState[2
 			if (allPressed && !combo.firedThisPress) {
 				SendComboKey(combo.scancode, false);
 				combo.firedThisPress = true;
-				OOVR_LOGF("Combo hold: scancode 0x%02x DOWN", combo.scancode);
+				OOVR_DEBUG_LOGF("Combo hold: scancode 0x%02x DOWN", combo.scancode);
 			} else if (!allPressed && combo.firedThisPress) {
 				SendComboKey(combo.scancode, true);
 				combo.firedThisPress = false;
-				OOVR_LOGF("Combo hold: scancode 0x%02x UP", combo.scancode);
+				OOVR_DEBUG_LOGF("Combo hold: scancode 0x%02x UP", combo.scancode);
 			}
 		} else if (combo.mode == "long_press") {
 			if (allPressed) {
@@ -705,7 +741,7 @@ static void ProcessCombos(BaseSystem* sys, const VRControllerState_t ctrlState[2
 					(GetTickCount64() - combo.holdStart) >= (ULONGLONG)combo.timingMs) {
 					FireComboTap(combo);
 					combo.firedThisPress = true;
-					OOVR_LOGF("Combo fired (long_press): scancode 0x%02x", combo.scancode);
+					OOVR_DEBUG_LOGF("Combo fired (long_press): scancode 0x%02x", combo.scancode);
 				}
 			} else {
 				combo.holdStart = 0;
@@ -730,7 +766,7 @@ static void ProcessCombos(BaseSystem* sys, const VRControllerState_t ctrlState[2
 				if (combo.tapCount >= requiredTaps) {
 					FireComboTap(combo);
 					combo.tapCount = 0;
-					OOVR_LOGF("Combo fired (%s): scancode 0x%02x", combo.mode.c_str(), combo.scancode);
+					OOVR_DEBUG_LOGF("Combo fired (%s): scancode 0x%02x", combo.mode.c_str(), combo.scancode);
 				}
 			}
 			// Expire stale taps
@@ -808,6 +844,7 @@ public:
 
 BaseOverlay::~BaseOverlay()
 {
+	ocu_pointer::ReleasePointerRenderer();
 	for (const auto& kv : overlays) {
 		if (kv.second) {
 			delete kv.second;
@@ -1035,7 +1072,7 @@ static void LoadGestures()
 	} while (FindNextFileW(find, &fd));
 	FindClose(find);
 
-	OOVR_LOGF("Gestures: loaded %zu gesture(s) from Gestures folder", s_defs.size());
+	OOVR_DEBUG_LOGF("Gestures: loaded %zu gesture(s) from Gestures folder", s_defs.size());
 	for (const auto& d : s_defs)
 		OOVR_LOGF("Gestures:   '%s' hold=%s action=%d key=0x%02X spell=%s/0x%X",
 		    d.name.c_str(), d.hold.c_str(), d.action, d.scancode,
@@ -1218,7 +1255,7 @@ static void FireGestureKey(int scancode, int vk)
 	if (vk) {
 		if (auto deliver = GetPrismaDeliverVKey()) {
 			deliver(vk);
-			OOVR_LOGF("Gesture key: also delivered vk 0x%02X directly to Prisma", vk);
+			OOVR_DEBUG_LOGF("Gesture key: also delivered vk 0x%02X directly to Prisma", vk);
 		}
 	}
 }
@@ -1383,7 +1420,7 @@ static const GestureDef* MatchCapture(const Capture& cap, const float arc[2], bo
 			continue;
 		score /= hands;
 		if (!quiet)
-			OOVR_LOGF("Gesture: candidate '%s' score %.2f", def.name.c_str(), score);
+			OOVR_DEBUG_LOGF("Gesture: candidate '%s' score %.2f", def.name.c_str(), score);
 		if (score > bestScore) {
 			bestScore = score;
 			best = &def;
@@ -1423,7 +1460,7 @@ static void Update(BaseSystem* sys, bool keyboardOpen)
 		static bool s_loggedKbPause = false;
 		if (keyboardOpen && !s_loggedKbPause) {
 			s_loggedKbPause = true;
-			OOVR_LOG("Gesture: paused while VR keyboard is open (close it to cast)");
+			OOVR_DEBUG_LOG("Gesture: paused while VR keyboard is open (close it to cast)");
 		}
 		if (!keyboardOpen)
 			s_loggedKbPause = false;
@@ -1470,7 +1507,7 @@ static void Update(BaseSystem* sys, bool keyboardOpen)
 				s_stopRequest.hand = s_streamHand;
 				PostMessageW(hwnd, WM_OC_KB_GESTURE, 6, (LPARAM)&s_stopRequest);
 			}
-			OOVR_LOGF("Gesture: stream ends (%s after %.1fs)",
+			OOVR_DEBUG_LOGF("Gesture: stream ends (%s after %.1fs)",
 			    timedOut ? "30s safety cap" : "burst done, trigger not held",
 			    (now - s_streamStartedAt) / 1000.0f);
 		}
@@ -1523,7 +1560,7 @@ static void Update(BaseSystem* sys, bool keyboardOpen)
 						static ULONGLONG s_lastGateLog = 0;
 						if (now - s_lastGateLog > 2000) {
 							s_lastGateLog = now;
-							OOVR_LOGF("Gesture: hold held but no hand raised (best %.2fm below arm height) — raise a hand to %.2fm above head to arm",
+							OOVR_DEBUG_LOGF("Gesture: hold held but no hand raised (best %.2fm below arm height) — raise a hand to %.2fm above head to arm",
 							    armY - bestY, oovr_global_configuration.KbGestureArmHeight());
 						}
 						continue; // hold held, but hands too low — stay disarmed
@@ -1562,7 +1599,7 @@ static void Update(BaseSystem* sys, bool keyboardOpen)
 				s_trailT0 = now;
 				s_capArc[0] = s_capArc[1] = 0;
 
-				OOVR_LOGF("Gesture: capture started (hold=%s, hand raised)", s_cap.hold.c_str());
+				OOVR_DEBUG_LOGF("Gesture: capture started (hold=%s, hand raised)", s_cap.hold.c_str());
 				break;
 			}
 		}
@@ -1624,11 +1661,11 @@ static void Update(BaseSystem* sys, bool keyboardOpen)
 		for (size_t i = 1; i < cap.path[h].size(); i++)
 			arc[h] += hypotf(cap.path[h][i].x - cap.path[h][i - 1].x, cap.path[h][i].y - cap.path[h][i - 1].y);
 
-	OOVR_LOGF("Gesture: capture ended (hold=%s) — left %.2fm/%zu pts, right %.2fm/%zu pts",
+	OOVR_DEBUG_LOGF("Gesture: capture ended (hold=%s) — left %.2fm/%zu pts, right %.2fm/%zu pts",
 	    cap.hold.c_str(), arc[0], cap.path[0].size(), arc[1], cap.path[1].size());
 
 	if ((arc[0] <= 0.12f || cap.path[0].size() < 8) && (arc[1] <= 0.12f || cap.path[1].size() < 8)) {
-		OOVR_LOG("Gesture: no deliberate drawing motion (need > 0.12m of hand travel) — ignored");
+		OOVR_DEBUG_LOG("Gesture: no deliberate drawing motion (need > 0.12m of hand travel) — ignored");
 		s_trailPhase = TrailPhase::Fade;
 		s_trailSuccess = false;
 		s_trailT0 = now;
@@ -1690,7 +1727,7 @@ static void Update(BaseSystem* sys, bool keyboardOpen)
 			}
 		}
 	} else if (best) {
-		OOVR_LOGF("Gesture: best candidate '%s' below threshold (%.2f < %.2f)",
+		OOVR_DEBUG_LOGF("Gesture: best candidate '%s' below threshold (%.2f < %.2f)",
 		    best->name.c_str(), bestScore, threshold);
 	}
 
@@ -1857,7 +1894,7 @@ static bool EnsureTrailResources()
 	s_trailLayer.subImage.imageArrayIndex = 0;
 	s_trailLayer.size.width = kTrailQuadSize;
 	s_trailLayer.size.height = kTrailQuadSize;
-	OOVR_LOG("Gesture trail: overlay swapchain created");
+	OOVR_DEBUG_LOG("Gesture trail: overlay swapchain created");
 	return true;
 }
 
@@ -2016,7 +2053,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				if (CompareFileTime(&fad.ftLastWriteTime, &lastShortcutWriteTime) != 0) {
 					lastShortcutWriteTime = fad.ftLastWriteTime;
 					if (ReloadShortcutSettings()) {
-						OOVR_LOGF("Shortcut settings reloaded: enabled=%d button=%s mode=%s timing=%d",
+						OOVR_DEBUG_LOGF("Shortcut settings reloaded: enabled=%d button=%s mode=%s timing=%d",
 							s_shortcutEnabled, s_shortcutButton.c_str(), s_shortcutMode.c_str(), s_shortcutTiming);
 					}
 					LoadCombos();
@@ -2164,7 +2201,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 								if ((wantUp && dy >= 0.8f) || (!wantUp && dy <= -0.8f)) {
 									activate = true;
 									swipeFired[h] = true;
-									OOVR_LOGF("Keyboard shortcut: trackpad swipe %s (hand=%d dy=%.2f)",
+									OOVR_DEBUG_LOGF("Keyboard shortcut: trackpad swipe %s (hand=%d dy=%.2f)",
 									    wantUp ? "up" : "down", h, dy);
 								}
 							}
@@ -2184,12 +2221,12 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 								clearCtx->ClearState();
 								clearCtx->Flush();
 								clearCtx->Release();
-								OOVR_LOG("[KB-DIAG] ClearState()+Flush() before shortcut keyboard");
+								OOVR_DEBUG_LOG("[KB-DIAG] ClearState()+Flush() before shortcut keyboard");
 							}
 						}
 					}
 					ID3D11Device* kbDev = BaseCompositor::dxcomp ? BaseCompositor::dxcomp->GetDevice() : nullptr;
-					OOVR_LOGF("[KB-DIAG] shortcut: dxcomp=0x%llX GetDevice()=0x%llX",
+					OOVR_DEBUG_LOGF("[KB-DIAG] shortcut: dxcomp=0x%llX GetDevice()=0x%llX",
 					    (unsigned long long)(uintptr_t)BaseCompositor::dxcomp,
 					    (unsigned long long)(uintptr_t)kbDev);
 					if (kbDev && reinterpret_cast<uintptr_t>(kbDev) > 0xFFFF) {
@@ -2252,7 +2289,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 			if (hMod)
 				gameBase = (uintptr_t)hMod;
 			if (gameBase)
-				OOVR_LOGF("TextInput auto-detect: SkyrimVR.exe base = 0x%llX", (unsigned long long)gameBase);
+				OOVR_DEBUG_LOGF("TextInput auto-detect: SkyrimVR.exe base = 0x%llX", (unsigned long long)gameBase);
 			else
 				OOVR_LOG("TextInput auto-detect: SkyrimVR.exe not found, disabled");
 		}
@@ -2276,7 +2313,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 
 			// Transition: text input just became active — auto-open keyboard
 			if (textInputActive && !textInputWasActive && !keyboard) {
-				OOVR_LOGF("TextInput auto-detect: textEntryCount=%d, opening VR keyboard", textEntryCount);
+				OOVR_DEBUG_LOGF("TextInput auto-detect: textEntryCount=%d, opening VR keyboard", textEntryCount);
 				// Clear any dirty D3D11 pipeline state left by overlay rendering (PrismaUI etc.)
 				{
 					ID3D11Device* clearDev2 = BaseCompositor::dxcomp->GetDevice();
@@ -2287,7 +2324,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 							clearCtx2->ClearState();
 							clearCtx2->Flush();
 							clearCtx2->Release();
-							OOVR_LOG("[KB-DIAG] ClearState()+Flush() before auto-detect keyboard");
+							OOVR_DEBUG_LOG("[KB-DIAG] ClearState()+Flush() before auto-detect keyboard");
 						}
 					}
 				}
@@ -2298,7 +2335,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 					}
 				};
 				ID3D11Device* kbDev2 = BaseCompositor::dxcomp->GetDevice();
-				OOVR_LOGF("[KB-DIAG] auto-detect: dxcomp=0x%llX GetDevice()=0x%llX",
+				OOVR_DEBUG_LOGF("[KB-DIAG] auto-detect: dxcomp=0x%llX GetDevice()=0x%llX",
 				    (unsigned long long)(uintptr_t)BaseCompositor::dxcomp,
 				    (unsigned long long)(uintptr_t)kbDev2);
 				if (kbDev2 && reinterpret_cast<uintptr_t>(kbDev2) > 0xFFFF) {
@@ -2322,7 +2359,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 
 			// Transition: text input ended while we auto-opened — close keyboard
 			if (!textInputActive && textInputWasActive && keyboard && autoOpenedKeyboard) {
-				OOVR_LOG("TextInput auto-detect: text input ended, closing VR keyboard");
+				OOVR_DEBUG_LOG("TextInput auto-detect: text input ended, closing VR keyboard");
 				HideKeyboard();
 				autoOpenedKeyboard = false;
 			}
@@ -2345,11 +2382,16 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 	}
 #endif
 
+    {
+        std::lock_guard<std::mutex> lock(pendingKeyboardMutex);
+        ocu_pointer::GetPointerState().SetBlockedHands(
+            (keyboard || pendingKeyboardRequest) ? 3u : 0u, ocu_pointer::PointerClockTicks());
+    }
 	if (keyboard) {
 		const auto& kbLayers = keyboard->Update();
 
 		if (keyboard->IsClosed()) {
-			OOVR_LOG("Keyboard closed, destroying before layer submission");
+			OOVR_DEBUG_LOG("Keyboard closed, destroying before layer submission");
 			HideKeyboard();
 			g_kbLaserConsumesTrigger[0] = false;
 			g_kbLaserConsumesTrigger[1] = false;
@@ -2385,7 +2427,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 			if (!consoleLaser && laserDev && reinterpret_cast<uintptr_t>(laserDev) > 0xFFFF) {
 				consoleLaser = std::make_unique<VRMenuLaser>(laserDev);
 				consoleLaser->SetShowDebugQuad(false);
-				OOVR_LOG("Console world lasers created (two-hand, Havok hit feedback)");
+				OOVR_DEBUG_LOG("Console world lasers created (two-hand, Havok hit feedback)");
 			}
 
 			if (consoleLaser) {
@@ -2434,8 +2476,10 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 						s_pConsoleLaser->rayDirection[side][0] = direction.x;
 						s_pConsoleLaser->rayDirection[side][1] = direction.y;
 						s_pConsoleLaser->rayDirection[side][2] = direction.z;
-						if (consoleLaser->IsTriggerPressed(side))
+						if (consoleLaser->IsTriggerPressed(side)) {
+                            ocu_pointer::GetPointerState().CaptureNativeHand(side);
 							s_pConsoleLaser->triggerPressSequence[side]++;
+                        }
 					}
 					MemoryBarrier();
 					InterlockedIncrement(reinterpret_cast<volatile LONG*>(
@@ -2447,7 +2491,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 			g_consoleLaserConsumesTrigger[0] = ownsConsoleInput;
 			g_consoleLaserConsumesTrigger[1] = ownsConsoleInput;
 			if (!s_consoleWasOpen)
-				OOVR_LOG("Console world-laser mode entered; native console trigger selection masked");
+				OOVR_DEBUG_LOG("Console world-laser mode entered; native console trigger selection masked");
 			s_consoleWasOpen = true;
 		} else {
 			g_consoleLaserConsumesTrigger[0] = false;
@@ -2465,7 +2509,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 			}
 			if (consoleLaser) {
 				consoleLaser.reset();
-				OOVR_LOG("Console world lasers destroyed");
+				OOVR_DEBUG_LOG("Console world lasers destroyed");
 			}
 			s_consoleWasOpen = false;
 		}
@@ -2530,7 +2574,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 	static float s_mqMouseScaleX = 1.0f;  // UV scale multiplier for X
 	static float s_mqMouseScaleY = 1.0f;  // UV scale multiplier for Y
 	// Quad mode flags — controlled from Menu Quad Calibrator app
-	static bool  s_mqShowCalibQuad = true;  // Show the movable green calibration quad
+	static bool  s_mqShowCalibQuad = false; // Calibration grids require an explicit opt-in
 	static bool  s_mqShowProfileQuad = false; // Show pink profile quads (analysis mode)
 	static bool  s_mqShowSfCursor = false; // Tell SKSE to make Scaleform cursor visible
 	// (s_mqShowProfileQuad_prev and s_mqForceProfileReload removed —
@@ -2606,7 +2650,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 							else if (sscanf(line, "show_sf_cursor=%d", &iv) == 1) s_mqShowSfCursor = (iv != 0);
 						}
 						fclose(mf);
-						OOVR_LOGF("Menu quad settings: dist=%.3f wScale=%.3f hScale=%.3f yOff=%.3f xOff=%.3f yawDeg=%.1f pitchDeg=%.1f rollDeg=%.1f opacity=%d debug=%d headLock=%d",
+						OOVR_DEBUG_LOGF("Menu quad settings: dist=%.3f wScale=%.3f hScale=%.3f yOff=%.3f xOff=%.3f yawDeg=%.1f pitchDeg=%.1f rollDeg=%.1f opacity=%d debug=%d headLock=%d",
 						    s_mqDist, s_mqWidthScale, s_mqHeightScale, s_mqYOffset, s_mqXOffset,
 						    s_mqYawOffset * 180.0f / 3.14159265f, s_mqPitchOffset * 180.0f / 3.14159265f, s_mqRollOffset * 180.0f / 3.14159265f,
 						    s_mqOpacity, s_mqShowDebug ? 1 : 0, s_mqHeadLocked ? 1 : 0);
@@ -2622,6 +2666,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 #ifdef _WIN32
 	{
 		bool menuActive = false;
+		bool menuSignalActive = false;
 		static HWND cachedHwnd = nullptr;
 		if (!cachedHwnd || !IsWindow(cachedHwnd)) {
 			cachedHwnd = FindWindowW(L"Skyrim Special Edition", nullptr);
@@ -2629,7 +2674,8 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				cachedHwnd = FindWindowW(nullptr, L"Skyrim VR");
 		}
 		if (cachedHwnd)
-			menuActive = (intptr_t)GetPropW(cachedHwnd, L"OC_MENU_ACTIVE") != 0;
+			menuSignalActive = (intptr_t)GetPropW(cachedHwnd, L"OC_MENU_ACTIVE") != 0;
+		menuActive = menuSignalActive;
 
 		// Master gate — laser stays fully dormant unless enable_laser=1
 		const bool menuLaserMasterEnabled = s_mqEnableLaser &&
@@ -2653,19 +2699,43 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 		// down after ~15 frames without one (tolerates transient seqlock
 		// read misses mid-menu).
 		static int s_noMenuNameFrames = 0;
-		if (menuActive && !alwaysShow) {
+		static bool s_mapNativeOnlyLatched = false;
+		bool mapNativeOnly = false;
+		if (menuActive) {
 			OpenSharedMemory();
 			OCMenuTransform mxGate = {};
 			bool readOk = ReadMenuTransform(mxGate);
 			bool named = readOk && mxGate.menuName[0] != '\0';
+			if (!menuSignalActive) {
+				s_mapNativeOnlyLatched = false;
+			} else if (named) {
+				s_mapNativeOnlyLatched = strcmp(mxGate.menuName, "MapMenu") == 0;
+			}
+			mapNativeOnly = menuSignalActive && s_mapNativeOnlyLatched;
+
+			// MapMenu is only a lifecycle-name sentinel here. Keep any existing
+			// flat-menu laser allocation idle and never enter its renderer, publish
+			// pointer input, or submit a compositor layer while Skyrim owns the map.
+			if (mapNativeOnly) {
+				g_menuLaserActive = false;
+				for (int side = 0; side < 2; ++side) {
+					g_menuLaserConsumesTrigger[side] = false;
+					g_menuLaserSuppressUntilRelease[side].store(false, std::memory_order_release);
+				}
+				if (s_pTransform) {
+					s_pTransform->laserActive = 0;
+					s_pTransform->laserHand = 0xFF;
+					s_pTransform->laserTriggerHeld = 0;
+				}
+			}
+
+			if (!alwaysShow && !mapNativeOnly) {
 			// Pump present (v2 bridge) but refusing to export a plane = the SKSE
 			// side is deliberately dormant (StatsMenu-on-top-of-TweenMenu left a
 			// stale fallback quad floating in Sovngarde, 2026-07-25). Never show
 			// the fallback in that state: delay creation until the first valid
 			// plane, and tear down if the export starves mid-menu. Transient
 			// seqlock read misses reset nothing (readOk=false = no information).
-			bool pumpPresent = readOk && mxGate.version >= 2;
-			bool planeLive = pumpPresent && mxGate.uiPlaneValid;
 			if (named)
 				s_noMenuNameFrames = 0;
 			else if (readOk)
@@ -2676,9 +2746,10 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 			} else if (s_noMenuNameFrames > 15) {
 				menuActive = false; // menu closed — tear down
 			}
+			}
 		}
 
-		if (menuActive) {
+		if (menuActive && !mapNativeOnly) {
 			OOVR_LOG_ONCE("MCM menu detected active via OC_MENU_ACTIVE property");
 
 			// Try to open shared memory from SKSE plugin (once)
@@ -2700,7 +2771,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				XrSpaceLocation openHead = { XR_TYPE_SPACE_LOCATION };
 				xrLocateSpace(xr_gbl->viewSpace, xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace),
 				    xr_gbl->nextPredictedFrameTime, &openHead);
-				OOVR_LOGF("CAL MENU-OPEN head(%.4f, %.4f, %.4f) orient(%.4f, %.4f, %.4f, %.4f)",
+				OOVR_DEBUG_LOGF("CAL MENU-OPEN head(%.4f, %.4f, %.4f) orient(%.4f, %.4f, %.4f, %.4f)",
 				    openHead.pose.position.x,
 				    openHead.pose.position.y,
 				    openHead.pose.position.z,
@@ -2714,7 +2785,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				// the laser interaction area matches the Scaleform extent.
 				OCMenuTransform mxOpen = {};
 				bool readOk = ReadMenuTransform(mxOpen);
-				OOVR_LOGF("MENU-OPEN: ReadMenuTransform=%s menuName='%s'",
+				OOVR_DEBUG_LOGF("MENU-OPEN: ReadMenuTransform=%s menuName='%s'",
 				    readOk ? "OK" : "FAIL", readOk ? mxOpen.menuName : "(n/a)");
 				if (readOk && mxOpen.menuName[0] != '\0') {
 					float pDist, pW, pH, pYOff, pXOff;
@@ -2740,7 +2811,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 					if (nameChanged) {
 						strncpy(s_lastMenuName, mxCheck.menuName, sizeof(s_lastMenuName) - 1);
 						s_lastMenuName[sizeof(s_lastMenuName) - 1] = '\0';
-						OOVR_LOGF("Menu changed to '%s' — applying hardcoded profile", s_lastMenuName);
+						OOVR_DEBUG_LOGF("Menu changed to '%s' — applying hardcoded profile", s_lastMenuName);
 
 						// Apply hardcoded profile for the new menu.
 						// Always applies — quad automatically resizes per menu.
@@ -2890,7 +2961,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 									};
 									q = quatMul(roomToStage, q);
 									if (s_planeAdoptLogsLeft > 0) {
-										OOVR_LOGF("Menu plane Room->Stage: roomPlane=(%.3f,%.3f,%.3f) roomHmd=(%.3f,%.3f,%.3f) stageHmd=(%.3f,%.3f,%.3f) yawDelta=%.2fdeg mapped=(%.3f,%.3f,%.3f)",
+										OOVR_DEBUG_LOGF("Menu plane Room->Stage: roomPlane=(%.3f,%.3f,%.3f) roomHmd=(%.3f,%.3f,%.3f) stageHmd=(%.3f,%.3f,%.3f) yawDelta=%.2fdeg mapped=(%.3f,%.3f,%.3f)",
 										    rawRoomPlane.x, rawRoomPlane.y, rawRoomPlane.z,
 										    roomHmd.x, roomHmd.y, roomHmd.z, headPos.x, headPos.y, headPos.z,
 										    yawDelta * 180.0f / 3.14159265f, p.x, p.y, p.z);
@@ -2916,7 +2987,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 								q = qf;
 								rotate_vector_by_quaternion({ 0, 0, 1 }, q, faceN);
 								if (s_planeAdoptLogsLeft > 0)
-									OOVR_LOG("Menu laser: shared plane faced AWAY from viewer — flipped 180");
+									OOVR_DEBUG_LOG("Menu laser: shared plane faced AWAY from viewer — flipped 180");
 							}
 							// Nudge 2cm toward the viewer so the quad never z-fights the
 							// menu surface the game draws at this exact plane.
@@ -2944,7 +3015,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 							quadSize = { mxPlane.uiPlaneWidth * ps, mxPlane.uiPlaneHeight * ps };
 							if (s_planeAdoptLogsLeft > 0) {
 								s_planeAdoptLogsLeft--;
-								OOVR_LOGF("Menu laser: using game uiNode plane pos(%.3f,%.3f,%.3f) quat(%.3f,%.3f,%.3f,%.3f) size %.3fx%.3fm",
+								OOVR_DEBUG_LOGF("Menu laser: using game uiNode plane pos(%.3f,%.3f,%.3f) quat(%.3f,%.3f,%.3f,%.3f) size %.3fx%.3fm",
 								    p.x, p.y, p.z, q.x, q.y, q.z, q.w, quadSize.width, quadSize.height);
 							}
 						} else {
@@ -2974,10 +3045,10 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				// failures measurable: head, rendered quad, and their relative vector
 				// are captured in the same OpenXR reference space every two seconds.
 				static ULONGLONG s_nextMenuTrackLog = 0;
-				ULONGLONG trackNow = GetTickCount64();
-				if (s_mqShowDebug && trackNow >= s_nextMenuTrackLog) {
+				ULONGLONG trackNow = oovr_debug_logging_enabled() ? GetTickCount64() : 0;
+				if (oovr_debug_logging_enabled() && s_mqShowDebug && trackNow >= s_nextMenuTrackLog) {
 					s_nextMenuTrackLog = trackNow + 2000;
-					OOVR_LOGF("MENU TRACK LIVE menu=%s space=%d head=(%.4f,%.4f,%.4f) quad=(%.4f,%.4f,%.4f) rel=(%.4f,%.4f,%.4f) size=(%.4f,%.4f)",
+					OOVR_DEBUG_LOGF("MENU TRACK LIVE menu=%s space=%d head=(%.4f,%.4f,%.4f) quad=(%.4f,%.4f,%.4f) rel=(%.4f,%.4f,%.4f) size=(%.4f,%.4f)",
 					    s_lastMenuName, (int)GetUnsafeBaseSystem()->currentSpace,
 					    headPos.x, headPos.y, headPos.z,
 					    quadPose.position.x, quadPose.position.y, quadPose.position.z,
@@ -3042,7 +3113,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 						    s_mqWidthScale, s_mqHeightScale,
 						    s_mqDist, s_mqXOffset, s_mqYOffset);
 						fclose(fbf);
-						OOVR_LOGF("Feedback: menu=%s head(%.3f,%.3f,%.3f) yaw=%.1f quad(%.3f,%.3f,%.3f)",
+						OOVR_DEBUG_LOGF("Feedback: menu=%s head(%.3f,%.3f,%.3f) yaw=%.1f quad(%.3f,%.3f,%.3f)",
 						    menuNameStr,
 						    s_mqAnchorHeadPos.x, s_mqAnchorHeadPos.y, s_mqAnchorHeadPos.z,
 						    headYawDeg,
@@ -3050,16 +3121,6 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 					}
 				}
 
-				// MapMenu keeps Skyrim's native pointer INPUT but replaces only its
-				// faint red geometry with our beam. Other special 3D menus remain
-				// completely suppressed (Sovngarde protection).
-				bool mapVisualOnly = strcmp(s_lastMenuName, "MapMenu") == 0;
-				menuLaser->SetMapVisualMode(mapVisualOnly);
-				// MapMenu draws no OpenXR beam or dot. Its native UIPointerGeo is the
-				// only visual with authoritative terrain/icon depth and is recolored by
-				// the SKSE bridge. This also prevents a bad RoomNode endpoint from ever
-				// producing the vertical white shaft seen in live testing.
-				menuLaser->SetMapVisualHit(false, {});
 				bool hardSuppressLaser = (strcmp(s_lastMenuName, "StatsMenu") == 0)
 				    || (strcmp(s_lastMenuName, "Loading Menu") == 0)
 				    || (strcmp(s_lastMenuName, "Main Menu") == 0)
@@ -3068,15 +3129,22 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				const bool physicalBookPending = physicalBookMode && !liveSharedPlaneAdopted;
 				const bool suppressLaser = hardSuppressLaser || physicalBookPending;
 
-				// Pointer ownership: the hand that last pulled trigger on the
-				// quad owns the beam (native VR feel — one laser, no 2D cursor).
-				// The other hand still tracks invisibly so it can claim the
-				// pointer with a click. Default owner: right hand.
+				// Both hands render a menu beam, but Skyrim/Scaleform still has one
+				// cursor. Meaningful on-quad movement or a click transfers that cursor,
+				// while both beams remain visually identical. Default owner: right hand.
 				static int s_activeLaserHand = 1;
-				if (mapVisualOnly)
-					s_activeLaserHand = 1; // Skyrim's native map pointer is right-hand owned.
-				menuLaser->SetRenderHand(0, s_activeLaserHand == 0);
-				menuLaser->SetRenderHand(1, s_activeLaserHand == 1);
+				static bool s_authorityAnchorValid[2] = {};
+				static float s_authorityAnchorU[2] = {};
+				static float s_authorityAnchorV[2] = {};
+				static char s_authorityMenu[64] = {};
+				if (strcmp(s_authorityMenu, s_lastMenuName) != 0) {
+					s_authorityAnchorValid[0] = false;
+					s_authorityAnchorValid[1] = false;
+					snprintf(s_authorityMenu, sizeof(s_authorityMenu), "%s", s_lastMenuName);
+				}
+				menuLaser->SetActiveHand(s_activeLaserHand);
+				menuLaser->SetRenderHand(0, true);
+				menuLaser->SetRenderHand(1, true);
 
 				bool kbHit[2] = { g_kbLaserConsumesTrigger[0], g_kbLaserConsumesTrigger[1] };
 				if (!hardSuppressLaser) {
@@ -3089,27 +3157,92 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 					}
 				}
 
-				// Hand switch: a trigger press while pointing at the quad claims
-				// the pointer (takes effect this frame for input, next frame for
-				// the beam visual — imperceptible).
-				for (int side = 0; !suppressLaser && !mapVisualOnly && side < 2; side++) {
+				// Pointer authority follows the hand the user is actually aiming with.
+				// Measure motion from a per-hand anchor instead of comparing consecutive
+				// samples so slow deliberate movement eventually crosses the dead zone.
+				// This prevents normal tracking noise from making two stationary hands
+				// fight over Skyrim's single menu arrow.
+				const bool ownerLocked = menuLaser->IsTriggerDown(s_activeLaserHand) ||
+				    menuLaser->IsTriggerReleased(s_activeLaserHand);
+				constexpr float kAuthorityMotionThreshold = 0.008f; // normalized quad units (~16 px at 2K)
+				constexpr float kAuthorityMotionThresholdSq =
+				    kAuthorityMotionThreshold * kAuthorityMotionThreshold;
+				bool meaningfulMotion[2] = {};
+				float motionDistanceSq[2] = {};
+				for (int side = 0; side < 2; ++side) {
+					if (suppressLaser || !menuLaser->IsHit(side)) {
+						s_authorityAnchorValid[side] = false;
+						continue;
+					}
+
+					const float u = menuLaser->GetHitU(side);
+					const float v = menuLaser->GetHitV(side);
+					if (!s_authorityAnchorValid[side]) {
+						s_authorityAnchorU[side] = u;
+						s_authorityAnchorV[side] = v;
+						s_authorityAnchorValid[side] = true;
+						continue;
+					}
+
+					const float du = u - s_authorityAnchorU[side];
+					const float dv = v - s_authorityAnchorV[side];
+					motionDistanceSq[side] = du * du + dv * dv;
+					meaningfulMotion[side] = motionDistanceSq[side] >= kAuthorityMotionThresholdSq;
+				}
+
+				// A click is always an explicit ownership request. Preserve the trigger
+				// mask even if another hand currently owns a drag, but do not transfer
+				// the cursor until that drag's release edge has reached the SKSE bridge.
+				int clickedHand = -1;
+				for (int side = 0; !suppressLaser && side < 2; side++) {
 					if (menuLaser->IsHit(side) && menuLaser->IsTriggerPressed(side)) {
+                        ocu_pointer::GetPointerState().CaptureNativeHand(side);
 						g_menuLaserSuppressUntilRelease[side].store(
 						    true, std::memory_order_release);
-						if (side != s_activeLaserHand)
-							s_activeLaserHand = side;
+						clickedHand = side;
 					}
 				}
 
-				// MapMenu is visual-only: never claim or mask its native input.
-				// For flat menus, own the physical trigger only while the beam is
+				int authorityCandidate = -1;
+				if (!ownerLocked && !suppressLaser) {
+					if (clickedHand >= 0) {
+						authorityCandidate = clickedHand;
+					} else if (!menuLaser->IsHit(s_activeLaserHand) &&
+					    menuLaser->IsHit(1 - s_activeLaserHand)) {
+						// Do not strand the arrow on a hand that has left the quad.
+						authorityCandidate = 1 - s_activeLaserHand;
+					} else if (meaningfulMotion[0] || meaningfulMotion[1]) {
+						if (meaningfulMotion[0] && meaningfulMotion[1])
+							authorityCandidate = motionDistanceSq[1] > motionDistanceSq[0] ? 1 : 0;
+						else
+							authorityCandidate = meaningfulMotion[0] ? 0 : 1;
+					}
+				}
+
+				const bool authorityEvent = authorityCandidate >= 0;
+				if (authorityEvent)
+					s_activeLaserHand = authorityCandidate;
+
+				// Consume every threshold crossing, including motion rejected during a
+				// drag. Reset both anchors after a real authority event so stale movement
+				// from the other hand cannot steal the cursor on the following frame.
+				for (int side = 0; side < 2; ++side) {
+					if ((authorityEvent || meaningfulMotion[side]) && menuLaser->IsHit(side)) {
+						s_authorityAnchorU[side] = menuLaser->GetHitU(side);
+						s_authorityAnchorV[side] = menuLaser->GetHitV(side);
+						s_authorityAnchorValid[side] = true;
+					}
+				}
+				menuLaser->SetActiveHand(s_activeLaserHand);
+
+				// Own the physical trigger only while the beam is
 				// ON the quad, plus a short grace window after it leaves. The
 				// grace covers the one-frame off-quad transition where Skyrim
 				// could otherwise see the same trigger our Scaleform bridge
 				// handled and activate the newly opened row underneath it. Off
 				// the quad past the grace, the full legacy menu bindings
 				// (trigger included) belong to the game again.
-				g_menuLaserActive = !suppressLaser && !mapVisualOnly &&
+				g_menuLaserActive = !suppressLaser &&
 				    (menuLaser->IsHit(0) || menuLaser->IsHit(1));
 				static ULONGLONG s_lastQuadHitMs[2] = {};
 				constexpr ULONGLONG kTriggerGraceMs = 250;
@@ -3118,7 +3251,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 						s_lastQuadHitMs[side] = GetTickCount64();
 					const bool recentHit = s_lastQuadHitMs[side] != 0
 					    && GetTickCount64() - s_lastQuadHitMs[side] <= kTriggerGraceMs;
-					g_menuLaserConsumesTrigger[side] = !suppressLaser && !mapVisualOnly &&
+					g_menuLaserConsumesTrigger[side] = !suppressLaser &&
 					    !kbHit[side] && menuLaser->IsRayValid(side) && recentHit;
 				}
 
@@ -3133,19 +3266,19 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				static ULONGLONG s_adjustLastSave = 0;
 
 				// Left thumbstick click toggles local adjustment mode
-				if (!mapVisualOnly && menuLaser->IsThumbstickPressed(0)) {
+				if (menuLaser->IsThumbstickPressed(0)) {
 					s_adjustModeLocal = !s_adjustModeLocal;
-					OOVR_LOGF("Menu quad adjustment mode: %s", s_adjustModeLocal ? "ON" : "OFF");
+					OOVR_DEBUG_LOGF("Menu quad adjustment mode: %s", s_adjustModeLocal ? "ON" : "OFF");
 				}
 
 				// Active if either local toggle OR ini toggle is on
-				bool s_adjustMode = !mapVisualOnly && (s_adjustModeLocal || s_mqThumbstickAdjust);
+				bool s_adjustMode = s_adjustModeLocal || s_mqThumbstickAdjust;
 
 				// X button cycles right-stick parameter
 				if (s_adjustMode && menuLaser->IsXButtonPressed(0)) {
 					s_rightStickParam = (s_rightStickParam + 1) % 3;
 					const char* names[] = { "Width", "Height", "Opacity" };
-					OOVR_LOGF("Right stick adjusts: %s", names[s_rightStickParam]);
+					OOVR_DEBUG_LOGF("Right stick adjusts: %s", names[s_rightStickParam]);
 				}
 
 				// Explicit four-click mouse calibration. The LEFT controller's X
@@ -3160,19 +3293,19 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				static char s_mouseCalMenu[64] = {};
 				static float s_mouseCalTargetU[2] = {};
 				static float s_mouseCalTargetV[2] = {};
-				if (!mapVisualOnly && !s_adjustMode && menuLaser->IsXButtonPressed(0)) {
+				if (!s_adjustMode && menuLaser->IsXButtonPressed(0)) {
 					if (strcmp(s_mouseCalMenu, s_lastMenuName) != 0) {
 						s_mouseCalStep = 0;
 						snprintf(s_mouseCalMenu, sizeof(s_mouseCalMenu), "%s", s_lastMenuName);
 						s_activeLaserHand = 1;
-						OOVR_LOGF("MOUSE CAL: new menu '%s'; sequence reset, RIGHT TARGET expected", s_lastMenuName);
+						OOVR_DEBUG_LOGF("MOUSE CAL: new menu '%s'; sequence reset, RIGHT TARGET expected", s_lastMenuName);
 					}
 
 					const int calSide = (s_mouseCalStep < 2) ? 1 : 0;
 					const bool targetStep = ((s_mouseCalStep & 1) == 0);
 					const char* handName = calSide == 0 ? "LEFT" : "RIGHT";
 					if (suppressLaser || !menuLaser->IsHit(calSide)) {
-						OOVR_LOGF("MOUSE CAL %d/4 %s %s: X IGNORED -- that laser is not hitting the menu quad",
+						OOVR_DEBUG_LOGF("MOUSE CAL %d/4 %s %s: X IGNORED -- that laser is not hitting the menu quad",
 						    s_mouseCalStep + 1, handName, targetStep ? "TARGET" : "MOUSE");
 					} else {
 						const float rawU = menuLaser->GetHitU(calSide);
@@ -3185,7 +3318,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 						if (targetStep) {
 							s_mouseCalTargetU[calSide] = rawU;
 							s_mouseCalTargetV[calSide] = rawV;
-							OOVR_LOGF("MOUSE CAL %d/4 %s TARGET CAPTURED: menu=%s raw=(%.6f,%.6f) adjusted=(%.6f,%.6f) t=%.4f rayO=(%.4f,%.4f,%.4f) rayD=(%.4f,%.4f,%.4f)",
+							OOVR_DEBUG_LOGF("MOUSE CAL %d/4 %s TARGET CAPTURED: menu=%s raw=(%.6f,%.6f) adjusted=(%.6f,%.6f) t=%.4f rayO=(%.4f,%.4f,%.4f) rayD=(%.4f,%.4f,%.4f)",
 							    s_mouseCalStep + 1, handName, s_lastMenuName, rawU, rawV, adjU, adjV,
 							    menuLaser->GetHitT(calSide), rayO.x, rayO.y, rayO.z, rayD.x, rayD.y, rayD.z);
 						} else {
@@ -3197,7 +3330,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 							// errors instead of incorrectly baking them into an offset.
 							const float proposedOffsetX = s_mqMouseOffsetX - deltaU;
 							const float proposedOffsetY = s_mqMouseOffsetY - deltaV;
-							OOVR_LOGF("MOUSE CAL %d/4 %s MOUSE CAPTURED: menu=%s raw=(%.6f,%.6f) adjusted=(%.6f,%.6f) target=(%.6f,%.6f) visualDelta=(%+.6f,%+.6f) pixels2048=(%+.1f,%+.1f) REVERSE_OFFSETS=(%.6f,%.6f) current=(%.6f,%.6f)",
+							OOVR_DEBUG_LOGF("MOUSE CAL %d/4 %s MOUSE CAPTURED: menu=%s raw=(%.6f,%.6f) adjusted=(%.6f,%.6f) target=(%.6f,%.6f) visualDelta=(%+.6f,%+.6f) pixels2048=(%+.1f,%+.1f) REVERSE_OFFSETS=(%.6f,%.6f) current=(%.6f,%.6f)",
 							    s_mouseCalStep + 1, handName, s_lastMenuName, rawU, rawV, adjU, adjV,
 							    s_mouseCalTargetU[calSide], s_mouseCalTargetV[calSide], deltaU, deltaV,
 							    deltaU * 2048.0f, deltaV * 2048.0f, proposedOffsetX, proposedOffsetY,
@@ -3207,11 +3340,11 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 						s_mouseCalStep++;
 						if (s_mouseCalStep == 2) {
 							s_activeLaserHand = 0;
-							OOVR_LOG("MOUSE CAL: RIGHT pair complete; visible laser switched to LEFT -- LEFT TARGET expected");
+							OOVR_DEBUG_LOG("MOUSE CAL: RIGHT pair complete; visible laser switched to LEFT -- LEFT TARGET expected");
 						} else if (s_mouseCalStep >= 4) {
 							s_mouseCalStep = 0;
 							s_activeLaserHand = 1;
-							OOVR_LOG("MOUSE CAL: BOTH HANDS complete; sequence reset and visible laser switched to RIGHT");
+							OOVR_DEBUG_LOG("MOUSE CAL: BOTH HANDS complete; sequence reset and visible laser switched to RIGHT");
 						}
 					}
 				}
@@ -3309,13 +3442,13 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 				// The plugin drives the game's own MenuCursor and mouse button
 				// events through BSInputEventQueue on the game thread. No window
 				// messages, no Scaleform, on either side. Only the owning hand
-				// (last to click) feeds the pointer.
+				// (last meaningfully moved or clicked on the quad) feeds the pointer.
 				if (s_pTransform) {
 					bool wroteHit = false;
 					int side = s_activeLaserHand;
 					s_pTransform->laserHand = static_cast<uint8_t>(side);
 					s_pTransform->laserTriggerHeld = menuLaser->IsTriggerDown(side) ? 1 : 0;
-					if (!suppressLaser && !mapVisualOnly && menuLaser->IsHit(side)) {
+					if (!suppressLaser && menuLaser->IsHit(side)) {
 						// Calibration trims retained (default identity)
 						float adjU = physicalBookMode ? menuLaser->GetHitU(side) :
 						    menuLaser->GetHitU(side) * s_mqMouseScaleX + s_mqMouseOffsetX;
@@ -3333,7 +3466,7 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 					// A held drag can leave the quad before the trigger comes up. Publish
 					// that owning-hand release even without a current hit so SKSE can
 					// always close the exact interaction that received DOWN.
-					if (!suppressLaser && !mapVisualOnly && menuLaser->IsTriggerReleased(side))
+					if (!suppressLaser && menuLaser->IsTriggerReleased(side))
 						s_pTransform->laserReleaseSeq++;
 					if (!wroteHit)
 						s_pTransform->laserActive = 0;
@@ -3341,10 +3474,10 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 					s_pTransform->laserFrameSeq++;
 				}
 			}
-		} else {
+		} else if (!menuActive) {
 			// Menu closed — destroy laser system, unlock profile
 			if (menuLaser) {
-				OOVR_LOG("Menu laser: destroyed (menu-active flag went false)");
+				OOVR_DEBUG_LOG("Menu laser: destroyed (menu-active flag went false)");
 				menuLaser.reset();
 			}
 			g_menuLaserActive = false;
@@ -3361,6 +3494,31 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
 	}
 #endif // _WIN32 (menu laser system)
 #endif // Menu laser system v2
+
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+    {
+        std::uint32_t captured = 0;
+        for (int side = 0; side < 2; ++side)
+            if (g_menuLaserSuppressUntilRelease[side].load(std::memory_order_acquire) ||
+                (consoleLaser && consoleLaser->IsTriggerDown(side) && g_consoleLaserConsumesTrigger[side]))
+                captured |= 1u << side;
+        ocu_pointer::GetPointerState().SetNativeCapturedHands(captured);
+        static std::uint64_t externalSession = 0;
+        const auto pointer = ocu_pointer::GetPointerState().ReadPresentation(ocu_pointer::PointerClockTicks());
+        if (externalSession != pointer.snapshot.sessionId) {
+            externalLaser.reset();
+            externalSession = pointer.snapshot.sessionId;
+        }
+        if (pointer.snapshot.ownedHands && BaseCompositor::dxcomp) {
+            if (!externalLaser) {
+                externalLaser = std::make_unique<VRMenuLaser>(BaseCompositor::dxcomp->GetDevice());
+                externalLaser->SetShowDebugQuad(false);
+            }
+            for (auto* layer : externalLaser->UpdateExternal(xr_gbl->nextPredictedFrameTime, pointer))
+                layerHeaders.push_back(layer);
+        }
+    }
+#endif
 
 	if (!oovr_global_configuration.EnableLayers()) {
 		goto done;
@@ -3472,6 +3630,18 @@ EVROverlayError BaseOverlay::CreateOverlay(const char* pchOverlayKey, const char
 		{ 0.0f, 0.0f, -0.65f } };
 
 	return VROverlayError_None;
+}
+EVROverlayError BaseOverlay::CreateSubviewOverlay(VROverlayHandle_t parentOverlayHandle,
+    const char* pchSubviewOverlayKey, const char* pchSubviewOverlayName,
+    VROverlayHandle_t* pSubviewOverlayHandle)
+{
+	(void)parentOverlayHandle;
+	(void)pchSubviewOverlayKey;
+	(void)pchSubviewOverlayName;
+	if (pSubviewOverlayHandle)
+		*pSubviewOverlayHandle = vr::k_ulOverlayHandleInvalid;
+	OOVR_LOG_ONCE("IVROverlay_028: subview overlays are not supported; returning RequestFailed");
+	return VROverlayError_RequestFailed;
 }
 EVROverlayError BaseOverlay::DestroyOverlay(VROverlayHandle_t ulOverlayHandle)
 {
@@ -3920,6 +4090,14 @@ EVROverlayError BaseOverlay::SetOverlayTransformProjection(VROverlayHandle_t ulO
 {
 	STUBBED();
 }
+EVROverlayError BaseOverlay::SetSubviewPosition(VROverlayHandle_t ulOverlayHandle, float fX, float fY)
+{
+	(void)ulOverlayHandle;
+	(void)fX;
+	(void)fY;
+	OOVR_LOG_ONCE("IVROverlay_028: subview positioning is not supported; returning RequestFailed");
+	return VROverlayError_RequestFailed;
+}
 EVROverlayError BaseOverlay::ShowOverlay(VROverlayHandle_t ulOverlayHandle)
 {
 	USEH();
@@ -4357,7 +4535,29 @@ EVROverlayError BaseOverlay::GetOverlayTextureSize(VROverlayHandle_t ulOverlayHa
 }
 EVROverlayError BaseOverlay::CreateDashboardOverlay(const char* pchOverlayKey, const char* pchOverlayFriendlyName, VROverlayHandle_t* pMainHandle, VROverlayHandle_t* pThumbnailHandle)
 {
-	STUBBED();
+	// ReShade 6 builds from before its OpenComposite detection fix request the
+	// current IVROverlay interface and create a SteamVR dashboard overlay during
+	// effect-runtime initialization. OCU has no SteamVR dashboard to display it
+	// on, but aborting (or returning an error) prevents ReShade effects from
+	// initializing at all. Give the client one ordinary, hidden overlay as a
+	// compatibility handle and omit the thumbnail. Since the overlay is never
+	// shown, this allocates no OpenXR swapchain or composition layer.
+	if (pMainHandle)
+		*pMainHandle = vr::k_ulOverlayHandleInvalid;
+	if (pThumbnailHandle)
+		*pThumbnailHandle = vr::k_ulOverlayHandleInvalid;
+
+	if (!pchOverlayKey || !pMainHandle)
+		return VROverlayError_InvalidParameter;
+
+	const EVROverlayError result = CreateOverlay(
+	    pchOverlayKey,
+	    pchOverlayFriendlyName ? pchOverlayFriendlyName : pchOverlayKey,
+	    pMainHandle);
+	if (result == VROverlayError_None) {
+		OOVR_LOG_ONCE("SteamVR dashboard overlays are unavailable under OCU; created a hidden compatibility overlay");
+	}
+	return result;
 }
 bool BaseOverlay::IsDashboardVisible()
 {
@@ -4408,8 +4608,10 @@ EVROverlayError BaseOverlay::ShowKeyboardWithDispatch(EGamepadTextInputMode eInp
 	{
 		std::lock_guard<std::mutex> lock(pendingKeyboardMutex);
 		alreadyPending = pendingKeyboardRequest != nullptr;
-		if (!alreadyPending)
+		if (!alreadyPending) {
+            ocu_pointer::GetPointerState().SetBlockedHands(3u, ocu_pointer::PointerClockTicks());
 			pendingKeyboardRequest = std::move(queuedRequest);
+        }
 	}
 
 	if (alreadyPending) {
@@ -4446,7 +4648,7 @@ EVROverlayError BaseOverlay::ShowKeyboardWithDispatch(EGamepadTextInputMode eInp
 				clearCtx3->ClearState();
 				clearCtx3->Flush();
 				clearCtx3->Release();
-				OOVR_LOG("[KB-DIAG] ClearState()+Flush() before ShowKeyboard");
+				OOVR_DEBUG_LOG("[KB-DIAG] ClearState()+Flush() before ShowKeyboard");
 			}
 		}
 	}
@@ -4509,7 +4711,7 @@ void BaseOverlay::ProcessPendingOverlayDestroys()
 		// VRKeyboard destruction releases its swapchain and D3D resources. This is
 		// now guaranteed to run on the same thread as VRKeyboard::Update().
 		if (keyboard && keyboardOwner == overlay) {
-			OOVR_LOGF("Closing keyboard with owner '%s' on compositor thread (tid=%lu)",
+			OOVR_DEBUG_LOGF("Closing keyboard with owner '%s' on compositor thread (tid=%lu)",
 			    overlay->key.c_str(), (unsigned long)GetCurrentThreadId());
 			HideKeyboard();
 		} else if (keyboardOwner == overlay) {
@@ -4526,7 +4728,7 @@ void BaseOverlay::ProcessPendingOverlayDestroys()
 			std::lock_guard<std::mutex> lock(pendingOverlayDestroyMutex);
 			if (!validOverlays.count(overlay))
 				continue;
-			OOVR_LOGF("Destroying overlay on compositor thread: key='%s' overlay=0x%llX",
+			OOVR_DEBUG_LOGF("Destroying overlay on compositor thread: key='%s' overlay=0x%llX",
 			    overlay->key.c_str(), (unsigned long long)(uintptr_t)overlay);
 			overlays.erase(overlay->key);
 			validOverlays.erase(overlay);
@@ -4576,7 +4778,7 @@ void BaseOverlay::ProcessPendingKeyboardRequest()
 		    (VRKeyboard::EGamepadTextInputMode)request->inputMode);
 		keyboard->contents(VRKeyboard::CHAR_CONV.from_bytes(request->existingText));
 		keyboardOwner = request->owner;
-		OOVR_LOGF("Queued keyboard created on compositor thread (tid=%lu owner=0x%llX)",
+		OOVR_DEBUG_LOGF("Queued keyboard created on compositor thread (tid=%lu owner=0x%llX)",
 		    (unsigned long)GetCurrentThreadId(),
 		    (unsigned long long)(uintptr_t)keyboardOwner);
 	} catch (const std::exception& e) {
@@ -4669,16 +4871,16 @@ void BaseOverlay::HideKeyboard()
 {
 	// First, if the keyboard is currently open, cache its contents
 	if (keyboard) {
-		OOVR_LOGF("HideKeyboard: caching contents (%zu chars)", keyboard->contents().size());
+		OOVR_DEBUG_LOGF("HideKeyboard: caching contents (%zu chars)", keyboard->contents().size());
 		keyboardCache = VRKeyboard::CHAR_CONV.to_bytes(keyboard->contents());
 	} else {
-		OOVR_LOG("HideKeyboard: keyboard already null");
+		OOVR_DEBUG_LOG("HideKeyboard: keyboard already null");
 	}
 
 	// Check device pointer health before and after destruction
 	{
 		ID3D11Device* preDestroyDev = BaseCompositor::dxcomp ? BaseCompositor::dxcomp->GetDevice() : nullptr;
-		OOVR_LOGF("[KB-DIAG] HideKeyboard BEFORE destroy: dxcomp=0x%llX GetDevice()=0x%llX",
+		OOVR_DEBUG_LOGF("[KB-DIAG] HideKeyboard BEFORE destroy: dxcomp=0x%llX GetDevice()=0x%llX",
 		    (unsigned long long)(uintptr_t)BaseCompositor::dxcomp,
 		    (unsigned long long)(uintptr_t)preDestroyDev);
 	}
@@ -4686,14 +4888,19 @@ void BaseOverlay::HideKeyboard()
 	// Delete the keyboard instance
 	keyboard.reset();
 	keyboardOwner = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(pendingKeyboardMutex);
+        ocu_pointer::GetPointerState().SetBlockedHands(
+            pendingKeyboardRequest ? 3u : 0u, ocu_pointer::PointerClockTicks());
+    }
 
 	{
 		ID3D11Device* postDestroyDev = BaseCompositor::dxcomp ? BaseCompositor::dxcomp->GetDevice() : nullptr;
-		OOVR_LOGF("[KB-DIAG] HideKeyboard AFTER destroy: dxcomp=0x%llX GetDevice()=0x%llX",
+		OOVR_DEBUG_LOGF("[KB-DIAG] HideKeyboard AFTER destroy: dxcomp=0x%llX GetDevice()=0x%llX",
 		    (unsigned long long)(uintptr_t)BaseCompositor::dxcomp,
 		    (unsigned long long)(uintptr_t)postDestroyDev);
 	}
-	OOVR_LOG("HideKeyboard: keyboard instance destroyed");
+	OOVR_DEBUG_LOG("HideKeyboard: keyboard instance destroyed");
 }
 void BaseOverlay::SetKeyboardTransformAbsolute(ETrackingUniverseOrigin eTrackingOrigin, const HmdMatrix34_t* pmatTrackingOriginToKeyboardTransform)
 {

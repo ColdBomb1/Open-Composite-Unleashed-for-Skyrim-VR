@@ -17,7 +17,14 @@
 #include "Misc/Input/InputData.h"
 #include "Misc/Input/InteractionProfile.h"
 #include "Misc/Input/LegacyControllerActions.h"
+#include "Misc/Input/IndexGripSettings.h"
+#include "Misc/Input/IndexGripBindings.h"
+#include "Misc/Input/LocomotionCalibrationGesture.h"
+#include "Misc/BodyTrackerBindings.h"
+#include "Misc/BodyTrackerRoles.h"
 #include "Misc/smooth_input.h"
+#include "../../DrvOpenXR/DapaCaptureControl.h"
+#include "../../DrvOpenXR/InputSessionRecovery.h"
 
 typedef vr::EVRSkeletalTrackingLevel OOVR_EVRSkeletalTrackingLevel;
 
@@ -336,6 +343,14 @@ public: // INTERNAL FUNCTIONS
 	// Camera-fed feet should yield to VRIK's normal leg animation while
 	// artificial locomotion is active. Physical HTCX trackers are untouched.
 	bool ShouldReleaseNetworkFeetForLocomotion() const;
+	struct ExternalMovement {
+		float x = 0, y = 0;
+		bool ownsAxis = false, allowSynthetic = false, treadmillSelected = false;
+	};
+	ExternalMovement ReadExternalMovement(float physicalX, float physicalY) const;
+	bool treadmillTouchPrevious = false;
+	bool treadmillTouchChanged = false;
+	uint64_t treadmillTouchSync = ~uint64_t{0};
 
 	/**
 	 * Bind all the inputs to the current OpenXR session. This must be called after swapping the session to keep
@@ -347,10 +362,13 @@ public: // INTERNAL FUNCTIONS
 	// must be destroyed and recreated for the replacement session.
 	void PrepareForSessionShutdown();
 
-	// Read the standard OpenXR combined-eye pose in VIEW space. Failure means
-	// callers must use their existing fixed fallback; this never mutates image,
-	// render-scale, controller, or ASW state.
-	bool SampleEyeGazeDirection(XrTime displayTime, XrVector3f& direction, XrTime& sampleTime);
+	// Return the standard OpenXR combined-eye direction in VIEW space and both
+	// eye poses in that same space. The compositor uses each eye orientation and
+	// asymmetric FOV to produce the two display-space foveation centers.
+	// Failure leaves eye-tracked VRS unavailable; Fixed remains independent.
+	// This never mutates image, render-scale, controller, or DAPA state.
+	bool SampleEyeGazeDirection(XrTime displayTime, XrVector3f& gazeDirection,
+	    XrPosef eyeViewPoses[2], XrTime& sampleTime);
 
 	/**
 	 * Similar to setting the manifest, but doesn't actually load one. Equivalent to passing in a blank manifest.
@@ -369,6 +387,11 @@ public: // INTERNAL FUNCTIONS
 	 * Currently, it updates the OpenXR stuff if the game is running in legacy mode.
 	 */
 	void InternalUpdate();
+	void UpdateDapaCaptureGesture(bool focused);
+	void UpdateTreadmillCalibrationGesture(bool focused);
+	OcuLocomotionCalibrationGesture treadmillCalibrationGesture;
+	DapaCaptureControl::GripLatch dapaCaptureGrip;
+	DapaCaptureControl::FeedbackPulses dapaCaptureFeedback;
 
 	/**
 	 * Called to implement BaseSystem::GetControllerState. The documentation for that reads:
@@ -377,6 +400,9 @@ public: // INTERNAL FUNCTIONS
 	 * is invalid.
 	 */
 	bool GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* controllerState);
+
+	/** Sample focused physical trigger actions without advancing legacy input smoothing. */
+	bool SamplePhysicalTrigger(vr::TrackedDeviceIndex_t device, bool& digital, float& analog);
 
 	void TriggerLegacyHapticPulse(vr::TrackedDeviceIndex_t controllerDeviceIndex, uint64_t durationNanos, float amplitude = -1.0f);
 
@@ -391,6 +417,7 @@ public: // INTERNAL FUNCTIONS
 	 * XR_NULL_HANDLE when body trackers are unavailable or not yet created.
 	 */
 	void GetTrackerSpace(int role, XrSpace& space);
+	uint64_t GetTrackerSpaceGeneration() const { return bodyTrackerSpaceGeneration; }
 
 	// Called by XrBackend when it exposes a body tracker device, so haptic
 	// pulses aimed at that device index can find the role's output action.
@@ -402,7 +429,15 @@ public: // INTERNAL FUNCTIONS
 	void TriggerBodyTrackerHapticPulse(vr::TrackedDeviceIndex_t deviceIndex, uint64_t durationNanos);
 
 	bool AreActionsLoaded();
+	bool AreActionsAttachedToSession(XrSession session) const
+	{
+		return session != XR_NULL_HANDLE && attachedSession == session;
+	}
 	bool IsRestartingSession();
+	bool HasFocusedActionSync(XrSession session) const
+	{
+		return AreActionsAttachedToSession(session) && runtimeSyncFocus.Confirmed(session, InputNowMs());
+	}
 
 	/**
 	 * Get a number that increments each time xrSyncActions is called. Can be used to check if a cached input value
@@ -714,6 +749,9 @@ private:
 	uint64_t syncSerial = 0;
 
 	bool hasLoadedActions = false;
+	XrSession attachedSession = XR_NULL_HANDLE;
+	OcuInputSession::SyncFocus runtimeSyncFocus;
+	void TraceActionSync(XrSession syncedSession, XrResult result, bool legacy);
 	std::string loadedActionsPath;
 	bool usingLegacyInput = false;
 	Registry<ActionSet> actionSets;
@@ -731,6 +769,12 @@ private:
 	XrActionSet legacyInputsSet = XR_NULL_HANDLE;
 	XrAction eyeGazeAction = XR_NULL_HANDLE; // owned by legacyInputsSet
 	XrSpace eyeGazeSpace = XR_NULL_HANDLE;   // owned by the current session
+	XrPosef eyeGazeViewPoses[2] = {
+		{ { 0, 0, 0, 1 }, { 0, 0, 0 } },
+		{ { 0, 0, 0, 1 }, { 0, 0, 0 } }
+	};
+	bool eyeGazeViewPosesValid = false;
+	bool eyeGazeLiveReported = false;
 	void CreateEyeGazeAction();
 	void CreateEyeGazeSpace();
 	void DestroyEyeGazeSpace();
@@ -739,9 +783,11 @@ private:
 	// Body tracker pose actions (XR_HTCX_vive_tracker_interaction), one per
 	// role in OCU_TRACKER_ROLES; only ini-enabled roles get created. Live in
 	// legacyInputsSet so they attach and sync with zero extra lifecycle work.
-	XrAction bodyTrackerActions[14] = {};
-	XrSpace bodyTrackerSpaces[14] = {};
-	XrAction bodyTrackerHaptics[14] = {}; // vibration outputs; null if runtime rejected them
+	XrAction bodyTrackerActions[OCU_TRACKER_ROLE_COUNT] = {};
+	XrSpace bodyTrackerSpaces[OCU_TRACKER_ROLE_COUNT] = {};
+	XrAction bodyTrackerHaptics[OCU_TRACKER_ROLE_COUNT] = {}; // vibration outputs; null if runtime rejected them
+	OcuBodyTrackerBindings bodyTrackerBindings;
+	uint64_t bodyTrackerSpaceGeneration = 0;
 	std::map<vr::TrackedDeviceIndex_t, int> bodyTrackerDeviceRoles; // OpenVR device index -> role
 	void CreateBodyTrackerActions();
 	void CreateBodyTrackerSpaces();
@@ -781,6 +827,9 @@ private:
 	static int DeviceIndexToHandId(vr::TrackedDeviceIndex_t idx);
 
 	LegacyControllerActions legacyControllers[2] = {};
+    ocu_index_grip::HoldState indexGripHolds[2];
+    bool indexGripRuntimeThresholds = false;
+    XrResult SuggestBindingsWithIndexGrip(const std::string& profile, const XrInteractionProfileSuggestedBinding& suggestion);
 
 	// From https://github.com/ValveSoftware/openvr/wiki/Hand-Skeleton
 	// Used as indexes into the skeleton output data

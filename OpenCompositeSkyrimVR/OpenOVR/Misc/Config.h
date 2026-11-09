@@ -1,8 +1,15 @@
 #pragma once
 #include "../Compositor/AFWPerformanceCompare.h"
 
+#include "Input/IndexGripSettings.h"
+#include "CableTracking.h"
+#include "FoveationProfiles.h"
+#include "FoveationRates.h"
+#include "FoveationGeometrySettings.h"
+
 class Config {
 public:
+	const ocu_cable::Settings& CableTracking() const { return cableTracking; }
 	Config();
 	~Config();
 
@@ -20,6 +27,7 @@ public:
 	const std::string& LogLevel() const { return logLevel; }
 	inline bool EnableLayers() const { return enableLayers; }
 	inline bool DX10Mode() const { return dx10Mode; }
+	inline bool PreserveControllerProfileOnSleep() const { return preserveControllerProfileOnSleep; }
 	inline bool EnableAppRequestedCubemap() const { return enableAppRequestedCubemap; }
 	inline bool EnableHiddenMeshFix() const { return enableHiddenMeshFix; }
 	inline bool InvertUsingShaders() const { return invertUsingShaders; }
@@ -85,7 +93,10 @@ public:
 	inline float TriggerMax() const { return triggerMax; }
 	float HapticStrength() { return hapticStrength; }
 	inline bool DisableTrackPad() { return disableTrackPad; }
+	inline unsigned IndexTrackpadCustomRegions() const { return indexTrackpadCustomRegions >= 0 && indexTrackpadCustomRegions <= 15 ? static_cast<unsigned>(indexTrackpadCustomRegions) : 0u; }
 	inline bool EnableControllerSmoothing() { return enableControllerSmoothing; }
+	bool IndexGripCustom() const { return indexGripCustom; }
+    ocu_index_grip::Thresholds IndexGripThresholds() const { return ocu_index_grip::Normalize(indexGripGrabThreshold, indexGripReleaseThreshold); }
 	inline bool EnableVRIKKnucklesTrackPadSupport() { return enableVRIKKnucklesTrackPadSupport; }
 	std::string KeyboardText() { return keyboardText; }
 
@@ -112,10 +123,16 @@ public:
 	int KbPressVolume() const { return kbPressVolume; }
 	int KbHapticStrength() const { return kbHapticStrength; }
 	const std::string& KbTheme() const { return kbTheme; }
+	const std::string& KbFont() const { return kbFont; }
+	const std::string& KbLayout() const { return kbLayout; }
 	bool BodyTrackersEnabled() const { return bodyTrackersEnabled; }
 	const std::string& BodyTrackerRoles() const { return bodyTrackerRoles; }
 	bool NetworkTrackersEnabled() const { return networkTrackersEnabled; }
 	int NetworkTrackerPort() const { return networkTrackerPort; }
+	bool TreadmillEnabled() const { return treadmillEnabled; }
+	bool TreadmillControllerCalibration() const { return treadmillControllerCalibration; }
+	int TreadmillPort() const { return treadmillPort; }
+	float TreadmillFullSpeed() const { return treadmillFullSpeed; }
 	bool CameraLegCalibrationEnabled() const { return cameraLegCalibrationEnabled; }
 	bool MenuLaserEnabled() const { return menuLaserEnabled; }
 	bool EnableLaserSmoothing() const { return enableLaserSmoothing; }
@@ -137,7 +154,6 @@ public:
 	float PosSmoothBeta() { return posSmoothBeta; }
 	float RotSmoothBeta() { return rotSmoothBeta; }
 
-	inline bool EnableGpuTiming() const { return enableGpuTiming; }
 	inline bool SwapThumbsticks() const { return swapThumbsticks; }
 
 	inline bool DlaaEnabled() const { return dlaaEnabled; }
@@ -214,25 +230,26 @@ public:
 	inline bool ActorMV() const { return actorMV; }
 
 	// OCU ASW — Asynchronous SpaceWarp
-	inline bool ASWEnabled() const { return aswEnabled && !afwRenderIsolation && !afwSourceCanvasTest; }
-	inline bool ASWForceCustom() const { return aswForceCustom; } // Deprecated: ASW always uses OCU PC-side legacy/simple modes
-	inline float ASWWarpStrength() const { return aswWarpStrength; }
-	inline float ASWRotationScale() const { return aswRotationScale; }
-	inline float ASWTranslationScale() const { return aswTranslationScale; }
-	inline float ASWLocoScale() const { return aswLocoScale; }
+	inline bool EnableGpuTiming() const { return enableGpuTiming; }
 	inline float ASWFPControllerScale() const { return aswFPControllerScale; }
-	inline float ASWDepthScale() const { return aswDepthScale; }
-	inline float ASWEdgeFadeWidth() const { return aswEdgeFadeWidth; }
-	inline float ASWNearFadeDepth() const { return aswNearFadeDepth; }
 	inline float ASWMVConfidence() const { return aswMVConfidence; }
 	inline float ASWMVPixelScale() const { return aswMVPixelScale; }
-	inline int ASWDebugMode() const { return aswDebugMode; }
 	inline bool ASWCaptureEnabled() const { return aswCaptureEnabled; }
 	inline bool ASWConcurrentFrameThread() const { return aswConcurrentFrameThread; }
 	inline bool ASWSpeculativeTrackingLead() const { return aswSpeculativeTrackingLead; }
 	inline bool ASWBufferEnabled() const { return aswBufferEnabled; }
 	inline bool ASWUpscalerReset() const { return aswUpscalerReset; }
 	inline bool ASWUpscalerReactiveMask() const { return aswUpscalerReactiveMask; }
+	inline bool ASWEnabled() const { return aswEnabled && !afwRenderIsolation && !afwSourceCanvasTest; }
+	inline bool ASWForceCustom() const { return aswForceCustom; } // Deprecated: ASW always uses OCU PC-side legacy/simple modes
+	inline float ASWWarpStrength() const { return aswWarpStrength; }
+	inline float ASWRotationScale() const { return aswRotationScale; }
+	inline float ASWTranslationScale() const { return aswTranslationScale; }
+	inline float ASWLocoScale() const { return aswLocoScale; }
+	inline float ASWDepthScale() const { return aswDepthScale; }
+	inline float ASWEdgeFadeWidth() const { return aswEdgeFadeWidth; }
+	inline float ASWNearFadeDepth() const { return aswNearFadeDepth; }
+	inline int ASWDebugMode() const { return aswDebugMode; }
 	inline float ASWEndSpikeMs() const { return aswEndSpikeMs; }
 	inline bool ASWAutoNative() const { return aswAutoNative; }
 	inline float ASWAutoEngageFps() const { return aswAutoEngageFps; }
@@ -268,40 +285,74 @@ public:
 	inline float Fsr3MipBiasOffset() const { return fsr3MipBiasOffset; }
 	inline bool Fsr3MipBiasViaShaders() const { return fsr3MipBiasViaShaders; }
 
-	// NVIDIA VRS foveated rendering. The legacy vrsEnabled key now means the
+	// Cross-vendor foveated rendering. The legacy vrsEnabled key now means the
 	// explicit fixed-center mode; Auto eye tracking is an independent mode.
 	inline bool VrsEnabled() const { return vrsEnabled; }
 	inline bool VrsFixedEnabled() const { return vrsEnabled; }
 	inline bool VrsEyeTracked() const { return vrsEyeTracked; }
+	float VrsEyeHorizontalScale() const { return ocu_foveation::HorizontalScale(vrsEyeHorizontalScale); }
+	float VrsEyeHorizontalOffset() const { return ocu_foveation::CenterOffset(vrsEyeHorizontalOffset); }
+	float VrsEyeVerticalOffset() const { return ocu_foveation::CenterOffset(vrsEyeVerticalOffset); }
+	bool VrsEyePeripheralMask() const { return vrsEyePeripheralMask; }
+	bool VrsEyeMiddleBlackout() const { return vrsEyeMiddleBlackout; }
+	bool VrsEyeOuterBlackout() const { return vrsEyeOuterBlackout; }
+	bool VrsEyeAnyBlackout() const { return vrsEyePeripheralMask || vrsEyeMiddleBlackout || vrsEyeOuterBlackout; }
+	bool VrsEyeBlackoutCull() const { return vrsEyeBlackoutCull; }
+	float VrsEyePeripheralMaskRadius(float middle) const
+	{ return ocu_foveation::PeripheralMaskRadius(vrsEyePeripheralMaskRadius, middle); }
+	inline bool FoveationDebugRings() const { return foveationDebugRings; }
 	inline bool VrsAnyEnabled() const { return vrsEnabled || vrsEyeTracked; }
-	inline float VrsInnerRadius() const { return vrsInnerRadius; }
-	inline float VrsMidRadius() const { return vrsMidRadius; }
-	inline float VrsOuterRadius() const { return vrsOuterRadius; }
+	inline const std::string& FoveatedBackend() const { return foveatedBackend; }
+	inline ocu_foveation::Radii FoveationRadii(bool eyeTracked) const {
+		return ocu_foveation::Resolve(eyeTracked, vrsInnerRadius, vrsMidRadius,
+		    vrsFixedInnerRadius, vrsFixedMidRadius, vrsEyeInnerRadius, vrsEyeMidRadius);
+	}
+	inline bool VrsCompatibilityMode() const { return vrsCompatibilityMode; }
+	inline bool VrsEyeCompatibilityMode() const {
+		return vrsEyeCompatibilityExplicit ? vrsEyeCompatibilityMode :
+		    (vrsCompatibilityExplicit || vrsEyeLegacyProfile ? vrsCompatibilityMode : vrsEyeCompatibilityMode);
+	}
+	inline bool VrsEyeCustomRates() const {
+		return vrsEyeCustomRatesExplicit || !vrsEyeLegacyProfile ? vrsEyeCustomRates : false;
+	}
+	inline ocu_foveation::RingRates FoveationRates(bool eyeTracked) const {
+		// New profiles use the Performance preset. A partial older profile must
+		// keep the former values for any ring rates it did not specify.
+		const auto requested = vrsEyeLegacyProfile ?
+		    ocu_foveation::RingRates{ocu_foveation::ParseRate(vrsEyeInnerRate),
+		        ocu_foveation::ParseRate(vrsEyeMidRate), ocu_foveation::ParseRate(vrsEyeOuterRate)} :
+		    ocu_foveation::RingRates{ocu_foveation::Rate::X1x1, ocu_foveation::Rate::X2x2, ocu_foveation::Rate::X4x2};
+		return ocu_foveation::ResolveRates(eyeTracked, VrsEyeCustomRates(), eyeTracked ? VrsEyeCompatibilityMode() : vrsCompatibilityMode, vrsFavorHorizontal,
+		    requested);
+	}
 	inline bool VrsFavorHorizontal() const { return vrsFavorHorizontal; }
 
 	// ASW tuning variables — public for hot-reload from ini file watcher
 	float aswWarpStrength = 1.0f;  // 0.0 = no warp (static copy), 1.0 = full correction
-	float aswRotationScale = 0.0f; // 0.0 = no rotation correction, 1.0 = full
-	float aswTranslationScale = 1.0f; // 0.0 = no translation correction, 1.0 = full
-	float aswLocoScale = 1.0f;     // locomotion correction scale (0=off, 1=full). Multiplied by timingRatio (~0.5).
-	float aswFPControllerScale = 0.63f; // FP hand/weapon controller delta scale (0=off, 0.63=tuned, 1=raw)
+	float aswRotationScale = 1.0f; // stick-turn correction: 0.0 = off, 1.0 = full
+	float aswTranslationScale = 0.0f; // optional HMD translation; default baseline uses actor locomotion only
+	float aswLocoScale = 1.0f;     // actor locomotion prediction to the synthetic display time (0=off, 1=full)
 	float aswDepthScale = 1.0f;    // multiplier on linearized depth (parallax intensity)
 	float aswEdgeFadeWidth = 3.0f;   // depth-edge fade threshold (depth ratio units)
 	float aswNearFadeDepth = 0.0f;   // parallax fades to 0 below this depth (meters); 0 = disabled
-	float aswMVConfidence = 1.5f;    // MV extrapolation scale: 1.5 = correct for N-1 warping (1.5 periods from cache to display). 0 = off.
-	float aswMVPixelScale = 1.0f;    // overall MV magnitude multiplier (1.0 = identity)
 	float aswEndSpikeMs = 12.0f;     // warp xrEndFrame above this (ms) = compositor backpressure → skip injection briefly; 0 = off
 	bool aswAutoNative = false;      // default: inject whenever enabled (1.1.0-familiar). true = opt-in auto mode: native when fast, engage only in the help band
 	float aswAutoEngageFps = 50.0f;  // auto mode engages only when natural fps falls below this; releases ~10fps above it
 	int aswDebugMode = 0;            // 0=normal, 1=depth viz, 2=linearized depth, 3=MV magnitude, 50=black warp frame, 56=stationary NPC dest-depth reject, 57=stationary NPC path overview
+
+	// Keyboard theme — public for hot-reload from the keyboard's ini file watcher
+	std::string kbTheme = "parchment"; // parchment | modern_* | skyui | dwemer | sovngarde
+	std::string kbFont = "theme";       // theme | ubuntu | parchment | medieval | ocu_nordic | ocu_unease | cyrodiil
+	std::string kbLayout = "auto";      // auto, embedded, or a .kb filename beside openvr_api.dll
+
+	float aswFPControllerScale = 0.63f; // FP hand/weapon controller delta scale (0=off, 0.63=tuned, 1=raw)
+	float aswMVConfidence = 1.5f;    // MV extrapolation scale: 1.5 = correct for N-1 warping (1.5 periods from cache to display). 0 = off.
+	float aswMVPixelScale = 1.0f;    // overall MV magnitude multiplier (1.0 = identity)
 	bool aswCaptureEnabled = false;  // true = capture warp diagnostics (color/depth/MV/CB) to TestWarp folder
 	bool aswForceLegacy = false;     // Deprecated: Alpha legacy ASW is now the default when aswExperimentalMode=false
 	bool aswExperimentalMode = false; // true = experimental ASW: single-pass parallax + game MV residual correction + depth-based FP mask + frame-N disocclusion fallback
-
-	// Keyboard theme — public for hot-reload from the keyboard's ini file watcher
-	std::string kbTheme = "parchment"; // parchment | skyui | dwemer | sovngarde
-
 private:
+	ocu_cable::Settings cableTracking;
 	static int ini_handler(
 	    void* user, const char* section,
 	    const char* name, const char* value,
@@ -325,6 +376,7 @@ private:
 	bool enableLayers = true;
 
 	bool dx10Mode = false;
+	bool preserveControllerProfileOnSleep = true;
 	bool enableAppRequestedCubemap = true;
 	bool enableHiddenMeshFix = true;
 	bool invertUsingShaders = false;
@@ -402,8 +454,12 @@ private:
 	float triggerMax = 1.0f;        // raw trigger value at which output = 1.0 (for worn controllers)
 	float hapticStrength = 0.1f;
 	bool disableTrackPad = false;
+	int indexTrackpadCustomRegions = 0;
 	bool enableControllerSmoothing = false;
 	bool enableVRIKKnucklesTrackPadSupport = false;
+    bool indexGripCustom = false;
+    float indexGripGrabThreshold = 0.50f;
+    float indexGripReleaseThreshold = 0.25f;
 	bool swapThumbsticks = false; // Swap stick values and Axis0 touch; keep press/click physical
 	float posSmoothMinCutoff = 1.25;
 	float posSmoothBeta = 20;
@@ -411,8 +467,6 @@ private:
 	float rotSmoothBeta = 0.2;
 	std::string keyboardText = "";
 	std::string controllerModel = "hands";
-	bool enableGpuTiming = true;
-
 	bool dlaaEnabled = false;
 	float dlaaLambda = 3.0f;        // edge detection sensitivity (1.0-6.0)
 	float dlaaEpsilon = 0.1f;       // luminance threshold offset (0.01-0.50)
@@ -458,13 +512,15 @@ private:
 	bool actorMV = true;               // Use native total vectors; false omits independent object motion
 
 	// OCU ASW — PC-side Asynchronous SpaceWarp (experimental)
-	bool aswEnabled = false;
+
+	bool enableGpuTiming = true;
 	bool aswForceCustom = false;           // Deprecated: ASW always uses OCU PC-side legacy/simple modes
 	bool aswConcurrentFrameThread = false; // If true, dedicated XR thread owns wait/begin/end in buffered mode
 	bool aswSpeculativeTrackingLead = false; // Diagnostic default: prefer begun-slot sync over speculative +1 period lead
 	bool aswBufferEnabled = false;           // false = Alpha-style inline ASW; true = experimental split-frame warp scheduling
 	bool aswUpscalerReset = false;           // If true, reset DLSS/FSR warp-upscale temporal history each ASW frame
 	bool aswUpscalerReactiveMask = true;     // If true, bias ASW warp-upscale history at warped depth/color edges
+	bool aswEnabled = false;
 	// NOTE: aswWarpStrength, aswRotationScale, aswTranslationScale, aswDepthScale
 	// are declared in the public section above for hot-reload access
 
@@ -504,12 +560,37 @@ private:
 	// mip bias themselves. Opt in to avoid adding it again through sampler state.
 	bool fsr3MipBiasViaShaders = false;
 
-	// NVIDIA VRS foveated rendering
+	// Cross-vendor foveated rendering
 	bool vrsEnabled = false;   // explicit fixed-center mode (legacy key name)
 	bool vrsEyeTracked = true; // Auto gaze only; no implicit fixed fallback
-	float vrsInnerRadius = 0.60f;
-	float vrsMidRadius = 0.80f;
-	float vrsOuterRadius = 1.00f;
+	float vrsEyeHorizontalScale = 1.f;
+	float vrsEyeHorizontalOffset = 0.f;
+	float vrsEyeVerticalOffset = 0.f;
+	bool vrsEyePeripheralMask = false;
+	bool vrsEyeMiddleBlackout = false;
+	bool vrsEyeOuterBlackout = false;
+	bool vrsEyeBlackoutCull = false;
+	float vrsEyePeripheralMaskRadius = 1.f;
+	bool foveationDebugRings = false;
+	std::string foveatedBackend = "auto"; // auto, vrs (NVIDIA), rdm, or effects (renderer integration only)
+	float vrsInnerRadius = -1.0f; // legacy explicit values migrate to both profiles
+	float vrsMidRadius = -1.0f;
+	float vrsFixedInnerRadius = -1.0f;
+	float vrsFixedMidRadius = -1.0f;
+	float vrsEyeInnerRadius = -1.0f;
+	float vrsEyeMidRadius = -1.0f;
+	bool vrsEyeCustomRates = true;
+	bool vrsEyeCustomRatesExplicit = false;
+	bool vrsEyeLegacyProfile = false; // tuned older profiles retain their original RDM sampling arrangement
+	bool vrsEyeCompatibilityMode = false;
+	bool vrsEyeCompatibilityExplicit = false;
+	// Legacy missing-key fallbacks; untouched profiles resolve Performance above.
+	std::string vrsEyeInnerRate = "1x1";
+	std::string vrsEyeMidRate = "2x1";
+	std::string vrsEyeOuterRate = "2x2";
+	bool vrsCompatibilityMode = true; // cap coarse shading at 2x1/1x2 for Skyrim shader safety
+	bool vrsCompatibilityExplicit = false; // explicit legacy cap still applies to an unspecified eye cap
+	float vrsOuterRadius = 1.00f; // legacy no-op; retained only to parse older INIs quietly
 	bool vrsFavorHorizontal = true;
 
 	// DLSS 4 Super Resolution (NVIDIA only, native DX11 NGX)
@@ -572,6 +653,10 @@ private:
 	// Off by default: opening a UDP port should be a user choice.
 	bool networkTrackersEnabled = false;
 	int networkTrackerPort = 9000; // the de-facto default OSC tracker port
+	bool treadmillEnabled = false;
+	bool treadmillControllerCalibration = true;
+	int treadmillPort = 9020; // loopback OSC locomotion, independent of body trackers
+	float treadmillFullSpeed = 3.0f; // metres per second mapped to full stick
 	bool cameraLegCalibrationEnabled = false; // dev-only: arm live camera-foot trim controls
 	bool menuLaserEnabled = true; // laser menu pointing; false = classic gamepad-only menus
 	bool enableLaserSmoothing = true; // ray-only smoothing for OCU menu and keyboard lasers

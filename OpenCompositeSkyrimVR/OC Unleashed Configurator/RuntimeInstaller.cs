@@ -52,7 +52,8 @@ namespace OpenCompositeConfigurator
         private static bool IsCopyIfMissingOnly(string relPath)
         {
             string name = Path.GetFileName(relPath);
-            if (string.Equals(name, "opencomposite.ini", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(name, "opencomposite.ini", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "menu_quad_settings.ini", StringComparison.OrdinalIgnoreCase))
                 return true;
             return relPath.StartsWith("Gestures" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
         }
@@ -153,6 +154,57 @@ namespace OpenCompositeConfigurator
             catch (Exception ex)
             {
                 return "Runtime check failed: " + ex.Message;
+            }
+        }
+
+        // Studio always writes into the OCU mod's root payload. MO2 deploys
+        // that payload through Root Builder; Vortex/manual installs need the
+        // normal runtime synchronizer and then a narrow merge of only the two
+        // keyboard-selection keys into the live game-root INI.
+        public static string RunKeyboardDeploymentCheck(IWin32Window owner, string exeDir)
+        {
+            string runtimeStatus = RunStartupCheck(owner, exeDir);
+            try
+            {
+                if (IsRunningUnderMo2() || LooksLikeMo2ModFolder(exeDir))
+                    return runtimeStatus;
+
+                string payloadDir = Path.Combine(exeDir, "root");
+                string payloadLayout = Path.Combine(payloadDir, "OCUKeyboard.kb");
+                if (!File.Exists(payloadLayout))
+                    return runtimeStatus;
+
+                string gameDir = FindGameDir(owner, exeDir);
+                if (string.IsNullOrEmpty(gameDir))
+                    return runtimeStatus;
+                if (Process.GetProcessesByName("SkyrimVR").Length > 0)
+                    return runtimeStatus;
+
+                string[] keyboardFiles = Directory.EnumerateFiles(payloadDir, "OCUKeyboard*", SearchOption.TopDirectoryOnly)
+                    .ToArray();
+                bool completelyDeployed = keyboardFiles.Length > 0 && keyboardFiles.All(source =>
+                {
+                    string target = Path.Combine(gameDir, Path.GetFileName(source));
+                    return File.Exists(target) && FilesIdentical(source, target);
+                });
+                if (!completelyDeployed)
+                    return runtimeStatus;
+
+                string payloadIniPath = Path.Combine(payloadDir, "opencomposite.ini");
+                string gameIniPath = Path.Combine(gameDir, "opencomposite.ini");
+                var payloadIni = new IniFile();
+                payloadIni.Load(payloadIniPath);
+                var gameIni = new IniFile();
+                gameIni.Load(gameIniPath);
+                gameIni.Set("keyboard", "layout", payloadIni.Get("keyboard", "layout", "auto"));
+                gameIni.Set("keyboard", "design", payloadIni.Get("keyboard", "design", "keyboard-studio"));
+                gameIni.Save(gameIniPath);
+
+                return runtimeStatus + " | Keyboard and artwork ready in Skyrim VR root";
+            }
+            catch (Exception ex)
+            {
+                return runtimeStatus + " | Keyboard deployment check failed: " + ex.Message;
             }
         }
 
@@ -391,10 +443,24 @@ namespace OpenCompositeConfigurator
             int applied = 0;
             foreach (var (src, dst) in plan)
             {
+                bool copyIfMissing = IsCopyIfMissingOnly(Path.GetRelativePath(gameDir, dst));
+                // Settings saved while the confirmation dialog is open remain authoritative.
+                if (copyIfMissing && File.Exists(dst))
+                    continue;
                 string? dir = Path.GetDirectoryName(dst);
                 if (!string.IsNullOrEmpty(dir))
                     Directory.CreateDirectory(dir);
-                File.Copy(src, dst, overwrite: true);
+                try
+                {
+                    File.Copy(src, dst, overwrite: !copyIfMissing);
+                }
+                catch (IOException error) when (copyIfMissing &&
+                    (error.HResult == unchecked((int)0x80070050)
+                    || error.HResult == unchecked((int)0x800700B7)))
+                {
+                    // Another writer created this user file after the existence check.
+                    continue;
+                }
                 applied++;
             }
             return applied;

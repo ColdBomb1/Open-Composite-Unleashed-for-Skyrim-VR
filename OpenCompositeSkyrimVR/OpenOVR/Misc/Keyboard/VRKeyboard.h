@@ -16,6 +16,7 @@
 #include "SudoFontMeta.h"
 
 struct KbThemeDef; // Selectable keyboard theme (palette + font + background), table in VRKeyboard.cpp
+class LaserTextureAtlas;
 
 class VRKeyboard {
 public:
@@ -86,10 +87,50 @@ private:
 	// Active theme (font + background + palette); reloaded when the ini theme changes
 	const KbThemeDef* theme = nullptr;
 	std::string loadedThemeName;
+	std::string loadedFontName;
+	std::string loadedLayoutName;
 
 	// Theme background texture (pre-scaled to texWidth x texHeight, RGBA)
 	std::vector<uint8_t> parchmentBg;
 	unsigned int parchmentW = 0, parchmentH = 0;
+	struct DecodedKeyboardArtwork {
+		std::vector<uint8_t> pixels;
+		unsigned int width = 0;
+		unsigned int height = 0;
+		std::vector<uint8_t> glowPixels;
+		unsigned int glowWidth = 0;
+		unsigned int glowHeight = 0;
+		int glowX = 0;
+		int glowY = 0;
+		KeyboardLayout::ImageLayer placement;
+		bool prepared = false;
+	};
+	DecodedKeyboardArtwork customKeyboardBg;
+	std::vector<DecodedKeyboardArtwork> customKeyboardSprites;
+	DecodedKeyboardArtwork customControlArrow;
+	DecodedKeyboardArtwork customConsoleInputBg;
+	DecodedKeyboardArtwork customModeVrArtwork;
+	DecodedKeyboardArtwork customModePcArtwork;
+	DecodedKeyboardArtwork customLockWorldArtwork;
+	DecodedKeyboardArtwork customLockHeadArtwork;
+	// Reused CPU surfaces. Breathing effects redraw while the keyboard is open;
+	// retaining these buffers avoids allocating several megabytes every tick.
+	std::vector<uint32_t> keyboardRenderBuffer;
+	std::vector<uint32_t> consoleRenderBuffer;
+	uint64_t lastAnimationRefreshMs = 0;
+	uint64_t lastSlowRefreshLogMs = 0;
+	struct PlateGlowMask {
+		int plateWidth = 0;
+		int plateHeight = 0;
+		int plateRadius = 0;
+		int glowRadius = 0;
+		int width = 0;
+		int height = 0;
+		std::vector<uint8_t> coverage;
+	};
+	// Geometry is shared by almost every key. Cache the expanded rounded glow
+	// band instead of rebuilding it ring-by-ring on every breathing frame.
+	std::vector<PlateGlowMask> plateGlowMasks;
 
 	// These use the OpenVR eye constants
 	float lastInputTime[2] = { 0, 0 };
@@ -102,8 +143,8 @@ private:
 	bool sendInputOnly = false; // true when opened via controller shortcut (no text buffer)
 
 	// PC MODE keys stay down until the same controller's trigger is released.
-	// Retaining the layout id also keeps the pressed visual latched if the
-	// laser drifts onto another key while the trigger is held.
+	// Ctrl is a sticky, one-shot modifier: tap Ctrl, tap the shortcut key, then
+	// both keys release in the correct order. Tapping Ctrl again cancels it.
 	struct HeldPCKey {
 		uint16_t vk = 0;
 		int keyId = -1;
@@ -111,8 +152,17 @@ private:
 		bool scanOnly = false;
 	};
 	HeldPCKey heldPCKeys[2];
+	bool ctrlLatched = false;
+	bool ctrlSentToPC = false;
+	int ctrlLatchSide = -1;
+	bool releaseCtrlAfterHeldPCKey[2] = { false, false };
 	void PressHeldPCKey(int side, int keyId, uint16_t vk, bool shift, bool scanOnly);
+	void PressControlKey(int side, int keyId, uint16_t vk);
 	void ReleaseHeldPCKey(int side);
+	void ToggleCtrlLatch(int side);
+	void ReleaseCtrlLatch();
+	void PasteConsoleClipboard();
+	bool HandleConsoleShortcut(wchar_t ch);
 	void ReleaseAllHeldPCKeys();
 
 	// Grab bar — trigger on the top strip to grab and reposition the keyboard
@@ -137,10 +187,14 @@ private:
 	bool headLocked = false; // true = head-locked (viewSpace), false = world-anchored (floorSpace)
 	XrVector3f headWorldPos = {}; // Head position in world/view space, updated each frame
 
-	// Target dot composition layers (controller 0, controller 1, headset)
-	// One identical white-dot texture is shared by controller and headset layers.
-	XrSwapchain targetDotChain = XR_NULL_HANDLE;
+	// Menu, console, and keyboard laser sprites share one immutable atlas.
+	std::shared_ptr<LaserTextureAtlas> laserAtlas;
+
+	// Target dot composition layers (controller 0, controller 1, headset).
 	XrCompositionLayerQuad targetDotLayer[3] = {};
+	// Live keyboard cursors use their own quads backed by the same tiny dot
+	// texture. Cursor motion must not dirty and upload the 1024x560 keyboard.
+	XrCompositionLayerQuad cursorDotLayer[2] = {};
 
 	// Laser pointer data
 	bool laserActive[2] = { false, false };
@@ -149,11 +203,7 @@ private:
 	XrVector3f laserOrigin[2] = {};
 	XrVector3f laserHitPoint[2] = {};
 
-	// Laser beam composition layers (one per hand, idle/clicked variants).
-	// Both textures are built up front so press feedback never uploads during a
-	// VR frame. State 0 = warm white; state 1 = electric blue.
-	// Idle/clicked textures are shared by both hand layers.
-	XrSwapchain laserChain[2] = {};
+	// Laser beam composition layers (one per hand, atlas-selected idle/clicked).
 	XrCompositionLayerQuad laserLayer[2] = {};
 
 	// All layers returned by Update (keyboard + laser beams)
@@ -167,6 +217,7 @@ private:
 	// Console INPUT overlay — floating panel above keyboard showing typed text
 	bool consoleActive = false;
 	bool consoleDirty = true;
+	std::wstring consoleStatus;
 	XrSwapchain consoleChain = XR_NULL_HANDLE;
 	std::vector<XrSwapchainImageD3D11KHR> consoleSwapImages;
 	static constexpr uint32_t consoleTexWidth = 1024;
@@ -174,6 +225,8 @@ private:
 	XrCompositionLayerQuad consoleLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
 
 	void LoadThemeAssets();
+	void LoadKeyboardLayout();
+	void LoadKeyboardArtwork();
 	void Refresh();
 	void RefreshConsole();
 

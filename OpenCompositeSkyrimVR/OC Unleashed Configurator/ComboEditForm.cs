@@ -41,9 +41,9 @@ namespace OpenCompositeConfigurator
             };
         }
 
-        public string GetDisplaySummary(Dictionary<string, int> keyScancodes)
+        public string GetDisplaySummary(Dictionary<string, int> keyScancodes, string controllerModel = "touch")
         {
-            string buttons = string.Join(" + ", ButtonString.Split('+').Select(FormatButton));
+            string buttons = string.Join(" + ", ButtonString.Split('+').Select(b => FormatButton(b, controllerModel)));
             string modeStr = Mode switch
             {
                 "press" => "Press",
@@ -54,11 +54,11 @@ namespace OpenCompositeConfigurator
                 "long_press" => "Long Press",
                 _ => Mode
             };
-            string keyName = keyScancodes.FirstOrDefault(kv => kv.Value == Scancode).Key ?? $"0x{Scancode:x2}";
+            string keyName = Scancode == 0x7f01 ? "Cable tracker: Show" : Scancode == 0x7f02 ? "Cable tracker: Reset zero" : keyScancodes.FirstOrDefault(kv => kv.Value == Scancode).Key ?? $"0x{Scancode:x2}";
             return $"{buttons}  \u2192  {modeStr}  \u2192  {keyName}";
         }
 
-        private static string FormatButton(string b)
+        private static string FormatButton(string b, string controllerModel)
         {
             return b.Trim() switch
             {
@@ -76,10 +76,18 @@ namespace OpenCompositeConfigurator
                 "right_grip" => "R Grip",
                 "left_trigger" => "L Trigger",
                 "right_trigger" => "R Trigger",
-                "x" => "X",
-                "y" => "Y",
+                "x" => controllerModel == "frame" ? "D-pad Down" : "X",
+                "y" => controllerModel == "frame" ? "D-pad Up" : "Y",
                 "a" => "A",
                 "b" => "B",
+                "frame_dpad_left" => "D-pad Left",
+                "frame_dpad_right" => "D-pad Right",
+                "frame_x" => "R X",
+                "frame_y" => "R Y",
+                "frame_l_bumper" => "L Bumper",
+                "frame_r_bumper" => "R Bumper",
+                "frame_view" => "View",
+                "frame_menu" => "Menu",
                 _ => b.Trim()
             };
         }
@@ -158,10 +166,23 @@ namespace OpenCompositeConfigurator
             { "right_stick_right", ("\u25B6",   new PointF(0.713f + 0.045f, 0.147f), true) },
         };
 
+        private static readonly Dictionary<string, string> Psvr2DisplayNames = new()
+        {
+            ["x"] = "Square",
+            ["y"] = "Triangle",
+            ["a"] = "Cross",
+            ["b"] = "Circle",
+            ["left_trigger"] = "L2",
+            ["left_grip"] = "L1",
+            ["right_trigger"] = "R2",
+            ["right_grip"] = "R1",
+        };
+
         // Set by MainForm before opening so this popup mirrors the controller
         // model chosen on the Bindings tab (photo + calibrated dot positions).
         public static string ControllerModelKey = "touch";
         public static Dictionary<string, PointF>? ModelPositionOverrides;
+        public static Dictionary<string, (string display, PointF pos, bool isStickDir)>? ModelExtraButtons;
 
         // Instance copy of the layout, with model overrides applied
         private readonly Dictionary<string, (string display, PointF pos, bool isStickDir)> _buttons;
@@ -170,9 +191,15 @@ namespace OpenCompositeConfigurator
 
         public ComboEditForm(Dictionary<string, int> keyScancodes, ComboEntry? existing = null)
         {
-            _keyScancodes = keyScancodes;
+            _keyScancodes = new Dictionary<string, int>(keyScancodes) {
+                ["Cable tracker: Show"] = 0x7f01,
+                ["Cable tracker: Reset zero"] = 0x7f02
+            };
 
             _buttons = ComboButtons.ToDictionary(kv => kv.Key, kv => kv.Value);
+            if (ControllerModelKey == "frame" && ModelExtraButtons != null)
+                foreach (var entry in ModelExtraButtons)
+                    _buttons[entry.Key] = entry.Value;
             if (ModelPositionOverrides != null)
             {
                 foreach (var kv in ModelPositionOverrides)
@@ -181,21 +208,38 @@ namespace OpenCompositeConfigurator
                         _buttons[kv.Key] = (entry.display, kv.Value, entry.isStickDir);
                 }
             }
+            if (ControllerModelKey == "psvr2")
+            {
+                foreach (var kv in Psvr2DisplayNames)
+                {
+                    if (_buttons.TryGetValue(kv.Key, out var entry))
+                        _buttons[kv.Key] = (kv.Value, entry.pos, entry.isStickDir);
+                }
+            }
 
+            if (ControllerModelKey == "frame") {
+                var down = _buttons["x"]; _buttons["x"] = ("D-pad Down", down.pos, down.isStickDir);
+                var up = _buttons["y"]; _buttons["y"] = ("D-pad Up", up.pos, up.isStickDir);
+            }
             LoadControllerImage();
             InitializeUI();
-            ModernUiTheme.Apply(this);
+            ModernUiTheme.Apply(this, windowBands: false);
 
             if (existing != null)
                 LoadExisting(existing);
+            DpiLayout.Popup(this);
         }
 
         private void LoadControllerImage()
         {
             var assembly = Assembly.GetExecutingAssembly();
-            string resource = ControllerModelKey == "knuckles"
-                ? "OpenCompositeConfigurator.Resources.knuckles.png"
-                : "OpenCompositeConfigurator.Resources.controllers.png";
+            string resource = ControllerModelKey switch
+            {
+                "knuckles" => "OpenCompositeConfigurator.Resources.knuckles.png",
+                "psvr2" => "OpenCompositeConfigurator.Resources.psvr2_sense.png",
+                "frame" => "OpenCompositeConfigurator.Resources.frame.png",
+                _ => "OpenCompositeConfigurator.Resources.controllers.png",
+            };
             using var stream = assembly.GetManifestResourceStream(resource);
             if (stream != null)
                 _controllerImage = Image.FromStream(stream);
@@ -334,7 +378,7 @@ namespace OpenCompositeConfigurator
 
             _lblKeyHint = new Label
             {
-                Text = "Skyrim reads this as a keyboard press",
+                Text = "Keyboard key or OCU cable-tracker action",
                 Location = new Point(leftMargin + 350, y + 3),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(130, 130, 130),
@@ -492,9 +536,10 @@ namespace OpenCompositeConfigurator
                 }
                 else
                 {
-                    // Regular buttons: circles. Knuckles face buttons are half
-                    // size (tight cluster); grips and triggers stay full size.
-                    float r = ControllerModelKey == "knuckles" && !IsFullSizeKey(kvp.Key) ? 7f : 14f;
+                    // Regular buttons: circles. Knuckles/PSVR2 face buttons are
+                    // compact; grips and triggers stay full size.
+                    bool compact = ControllerModelKey is "knuckles" or "psvr2";
+                    float r = compact && !IsFullSizeKey(kvp.Key) ? 7f : 14f;
 
                     // Ghost circle (always visible)
                     using (var ghostPen = new Pen(Color.FromArgb(50, 255, 255, 255), 1.5f))
@@ -523,7 +568,8 @@ namespace OpenCompositeConfigurator
                 // Label on hover or selection (non-directional buttons only)
                 if ((isHovered || isSelected) && !isDir)
                 {
-                    float lr = ControllerModelKey == "knuckles" && !IsFullSizeKey(kvp.Key) ? 7f : 14f;
+                    bool compact = ControllerModelKey is "knuckles" or "psvr2";
+                    float lr = compact && !IsFullSizeKey(kvp.Key) ? 7f : 14f;
                     using var font = new Font("Segoe UI", 7f, FontStyle.Bold);
                     using var textBrush = new SolidBrush(Color.White);
                     var sf = new StringFormat { Alignment = StringAlignment.Center };
@@ -538,7 +584,8 @@ namespace OpenCompositeConfigurator
             float closestDist = float.MaxValue;
             foreach (var kvp in _buttons)
             {
-                float hitRadius = ControllerModelKey == "knuckles" && !IsFullSizeKey(kvp.Key)
+                bool compact = ControllerModelKey is "knuckles" or "psvr2";
+                float hitRadius = compact && !IsFullSizeKey(kvp.Key)
                     ? (kvp.Value.isStickDir ? 0.018f : 0.026f)
                     : (kvp.Value.isStickDir ? 0.025f : 0.04f);
                 float dx = fx - kvp.Value.pos.X;
@@ -663,8 +710,12 @@ namespace OpenCompositeConfigurator
                 "right_grip" => 9, "right_trigger" => 10, "right_stick" => 11,
                 "right_stick_up" => 12, "right_stick_down" => 13, "right_stick_left" => 14, "right_stick_right" => 15,
                 "a" => 16, "b" => 17,
+                "frame_dpad_left" => 7, "frame_dpad_right" => 8,
+                "frame_l_bumper" => 1, "frame_view" => 8,
+                "frame_x" => 16, "frame_y" => 17,
+                "frame_r_bumper" => 10, "frame_menu" => 17,
                 _ => 18
-            });
+            }).ThenBy(b => b, StringComparer.Ordinal);
 
             Result = new ComboEntry
             {

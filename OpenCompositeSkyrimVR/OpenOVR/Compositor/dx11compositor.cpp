@@ -48,9 +48,40 @@
 #include "AFWNativeImageSpace.h"
 #include "AFWNativeRuntimeContract.h"
 #include "VRSGaze.h"
+#include "VRSSceneScope.h"
+#include "VRSShaderGuard.h"
+#include "VRSAlphaCoverageScope.h"
+#include "DepthExtract.h"
+#include "RDMRenderDiagnostics.h"
+#include "FoveationBlackoutRenderer.h"
+#include "MenuLayerRenderer.h"
+#include "SkyrimMenuTargets.h"
+#include "PublishedBridge.h"
+
+// Shared by the eye compositors; prepared before either eye can omit scene work.
+static FoveationBlackoutRenderer s_blackoutRenderer;
+static bool s_blackoutPresentationFailed = false;
+static MenuLayerRenderer s_menuLayerRenderer;
+// The scheduler may run after the game closes a popup but before this captured
+// stereo frame has left the compositor. Keep that frame out of DAPA as well.
+static std::atomic<bool> s_menuLayerFrameActive{false};
+static bool s_menuLayerPresentationFailed = false;
+static bool s_menuJitterPaused = false;
+static std::uint64_t s_menuFrameId = 0;
+struct MenuSubmittedEye {
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+	D3D11_TEXTURE2D_DESC desc{};
+	D3D11_BOX region{};
+	UINT outputWidth = 0, outputHeight = 0;
+};
+static MenuSubmittedEye s_menuSubmitted[2];
+static unsigned s_menuSubmittedMask = 0;
+static Microsoft::WRL::ComPtr<ID3D11Texture2D> s_menuAdmittedTexture;
+static UINT s_menuRenderWidth = 0, s_menuRenderHeight = 0;
 
 
 #include "../Misc/Config.h"
+#include "../Misc/EffectFoveationState.h"
 #include "../Misc/MipBiasHook.h"
 #include "TemporalProjection.h"
 #include "TemporalMotion.h"
@@ -155,11 +186,12 @@ static bool CompileOrLoadCached(
 #endif
 
 #include "../../DrvOpenXR/ASWProvider.h"
+#include "../../DrvOpenXR/DapaProvider.h"
 #include "../../DrvOpenXR/SpaceWarpProvider.h"
+#include "../../DrvOpenXR/DapaMaskBridge.h"
 
 #include <MinHook.h>
 
-// (Controller poses now routed through ASWProvider::SetControllerPos/GetControllerPos)
 
 // Resolve the submitted eye region from OpenVR's normalized texture bounds.
 // A non-null bounds pointer only means that a region was supplied; it does not
@@ -292,22 +324,24 @@ struct OCRenderTargetBridge {
 	uint32_t fpStencilDrawCount;       // Number of FP draw calls this frame (diagnostic)
 	uint32_t fpStencilDrawCountTotal;  // Cumulative FP draws (diagnostic)
 
-	// Pre-FP depth snapshot — depth buffer state before first-person geometry renders.
-	// OC compares this against post-FP depth: where depth got closer → FP pixel.
-	uint64_t preFPDepthTexture;        // ID3D11Texture2D* (R24G8_TYPELESS, same size as main DS)
+	// Player-mask texture and its independent producer/consumer lease.
+	uint64_t preFPDepthTexture;        // ID3D11Texture2D* (R32_FLOAT, same size as scene depth)
 	uint8_t  preFPDepthCaptured;       // 1 = valid capture for current frame
-	uint8_t  _padPreFP[7];
+	uint8_t  _padPreFP[3];             // [0] = mask protocol; immutable after bridge publication
+	uint32_t maskAccessGate;
 
 	// FP geometry pointers — BSGeometry* addresses for positively-identified FP draws.
 	// OC reads their worldBound LIVE at WarpFrame time (no stale data).
 	uint64_t fpGeomPointers[16];       // Up to 16 BSGeometry* pointers
 	uint32_t fpGeomCount;              // Number of valid pointers
-	uint32_t _padGeom[3];              // Alignment to 16 bytes
+	uint32_t maskFrameGeneration;
+	uint32_t maskConflictSerial;
+	uint32_t maskFrameConflictBaseline;
 
 	// FP draw replay — pointer to heap-allocated FPReplayData (same process, read by OC).
 	uint64_t fpReplayDataPtr;          // FPReplayData* (cast to uint64_t)
 
-	// Menu state — ASW skips MV corrections when a menu is open.
+	// Menu state — DAPA suspends synthetic frames while a gameplay menu is open.
 	uint8_t  isMenuOpen;               // 1 = a gameplay menu is open, 0 = gameplay
 	uint8_t  isConsoleOpen;            // 1 = the game console menu is open (VR keyboard overlay sync)
 	uint8_t  _padMenu[6];              // alignment
@@ -325,10 +359,24 @@ static_assert(sizeof(OCRenderTargetBridge) == 720);
 static_assert(offsetof(OCRenderTargetBridge, publishSequence) % alignof(uint32_t) == 0);
 static_assert(offsetof(OCRenderTargetBridge, resourceReaders) % alignof(uint32_t) == 0);
 static_assert(offsetof(OCRenderTargetBridge, afwControlSequence) % alignof(uint32_t) == 0);
+static_assert(offsetof(OCRenderTargetBridge, maskAccessGate) == 540);
+static_assert(offsetof(OCRenderTargetBridge, maskFrameGeneration) == 676);
+static_assert(offsetof(OCRenderTargetBridge, maskConflictSerial) == 680);
+static_assert(offsetof(OCRenderTargetBridge, maskFrameConflictBaseline) == 684);
 
-static HANDLE s_hBridgeMap = nullptr;
-static OCRenderTargetBridge* s_pBridge = nullptr;
-static bool s_bridgeTried = false;
+static PublishedBridge<OCRenderTargetBridge> s_pBridge;
+static uint32_t s_dapaMaskCacheFrame = 0;
+static uint32_t s_dapaMaskCacheConflicts = 0;
+
+bool OCBridge_DapaMaskCacheValid()
+{
+	// Revalidate immediately before claiming a synthetic slot. A producer may
+	// have reported a missed draw after the right-eye copy finished.
+	DapaMaskBridge::Access<OCRenderTargetBridge> mask(
+	    s_pBridge.Get(), DapaMaskBridge::AccessMode::Read);
+	return mask.Clean() && mask.Frame() == s_dapaMaskCacheFrame &&
+	    mask.ConflictSerial() == s_dapaMaskCacheConflicts;
+}
 
 static void OpenRenderTargetBridge();
 
@@ -349,50 +397,72 @@ int OCBridge_ConsoleState()
 // Read-only menu signal from the same bridge CSX/ASW already share. VRS uses
 // it only as a safety gate: menus render at full shading rate. No bridge image,
 // dimension, renderScale, depth, or motion-vector field is read or modified.
+static bool OCBridge_CachedFoveationMenuPaused()
+{
+	// The view lives for the runtime's lifetime. Draw hooks only read the
+	// published flags; never open a mapping or query the game from a draw.
+	const auto* bridge = s_pBridge.Get();
+	return bridge && (bridge->isMenuOpen || bridge->isMainMenu ||
+	    bridge->isLoadingScreen || bridge->isConsoleOpen);
+}
+
 static int OCBridge_MenuState()
 {
 	OpenRenderTargetBridge();
 	if (!s_pBridge)
 		return -1;
-	return s_pBridge->isMenuOpen ? 1 : 0;
+	return OCBridge_CachedFoveationMenuPaused() ? 1 : 0;
+}
+
+bool OCBridge_DapaMenuPaused()
+{
+	OpenRenderTargetBridge();
+	return s_menuLayerFrameActive.load(std::memory_order_acquire) ||
+	    (s_pBridge && (s_pBridge->isMenuOpen != 0 ||
+	    s_pBridge->isLoadingScreen != 0 || s_pBridge->isMainMenu != 0));
+}
+
+// Input eligibility is independent of render-resource readiness. Unknown menu
+// state must not be treated as permission to synthesize locomotion.
+int OCBridge_LocomotionState()
+{
+	OpenRenderTargetBridge();
+	if (!s_pBridge) return -1;
+	return s_pBridge->isMenuOpen || s_pBridge->isMainMenu ||
+	    s_pBridge->isLoadingScreen || s_pBridge->isConsoleOpen ? 1 : 0;
 }
 static void OpenRenderTargetBridge()
 {
-	if (s_pBridge)
-		return;
+	s_pBridge.Connect([]() -> OCRenderTargetBridge* {
+		const HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE,
+		    L"Local\\OpenCompositeRenderTargets");
+		if (!mapping) return nullptr;
 
-	// Retry every ~2 seconds (assuming ~90fps, every 180 frames)
-	static int retryCounter = 0;
-	if (s_bridgeTried && (++retryCounter % 180) != 0)
-		return;
-	s_bridgeTried = true;
+		auto* view = static_cast<OCRenderTargetBridge*>(
+		    MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(OCRenderTargetBridge)));
+		if (!view) {
+			CloseHandle(mapping);
+			return nullptr;
+		}
 
-	s_hBridgeMap = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE,
-	    L"Local\\OpenCompositeRenderTargets");
-	if (!s_hBridgeMap)
-		return;
+		// The writer can still be initializing its header when the named mapping
+		// first appears. Keep this view private until validation is complete.
+		// Resource fields retain the existing v2 publish protocol below.
+		if (view->magic != OCRenderTargetBridge::MAGIC ||
+		    view->version != OCRenderTargetBridge::VERSION ||
+		    view->byteSize < sizeof(OCRenderTargetBridge)) {
+			OOVR_LOG("RT Bridge: Invalid magic/version/size — shared memory not ready or incompatible SKSE plugin");
+			UnmapViewOfFile(view);
+			CloseHandle(mapping);
+			return nullptr;
+		}
 
-	s_pBridge = static_cast<OCRenderTargetBridge*>(
-	    MapViewOfFile(s_hBridgeMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(OCRenderTargetBridge)));
-	if (!s_pBridge) {
-		CloseHandle(s_hBridgeMap);
-		s_hBridgeMap = nullptr;
-		return;
-	}
-
-	// The header is immutable after creation; resource fields use the v2 publish protocol below.
-	if (s_pBridge->magic != OCRenderTargetBridge::MAGIC ||
-	    s_pBridge->version != OCRenderTargetBridge::VERSION ||
-	    s_pBridge->byteSize < sizeof(OCRenderTargetBridge)) {
-		OOVR_LOG("RT Bridge: Invalid magic/version/size — wrong SKSE plugin version?");
-		UnmapViewOfFile(s_pBridge);
-		s_pBridge = nullptr;
-		CloseHandle(s_hBridgeMap);
-		s_hBridgeMap = nullptr;
-		return;
-	}
-
-	OOVR_LOG("RT Bridge: Connected to SKSE shared memory");
+		// The mapped view retains the mapping object after its handle closes.
+		// Keep the successful view alive for every input/render reader.
+		CloseHandle(mapping);
+		OOVR_LOG("RT Bridge: Connected to SKSE shared memory");
+		return view;
+	});
 }
 
 static uint32_t s_afwMaskNativeEyeBits = 0;
@@ -1246,6 +1316,108 @@ static ID3D11ShaderResourceView* s_depthBridgeSRV = nullptr; // SRV on bridge de
 static ID3D11Texture2D* s_depthBridgeSRVTex = nullptr; // Cached: which tex the SRV was created for
 static uint32_t s_depthR32FWidth = 0;
 static uint32_t s_depthR32FHeight = 0;
+// Scene-target hooks used by fixed and eye-tracked foveation.
+static bool s_renderTargetHooksInstalled = false;
+static bool s_renderTargetHooksUsable = false;
+// VRS is armed at WaitGetPoses, but only bound while Skyrim's actual stereo
+// scene target is current. This prevents an atlas-sized resource from leaking
+// into shadow, reflection, UI, and other differently sized render passes.
+static VRSManager* s_vrsHookManager = nullptr;
+static RDMRenderScope* s_densityMaskHookManager = nullptr;
+static ID3D11Texture2D* s_vrsSceneTarget = nullptr; // observed game resource; not owned
+static ID3D11DeviceContext* s_sceneHookContext = nullptr;
+static ocu_vrs_scope::SceneScope s_vrsSceneScope;
+static VRSAlphaCoverageScope s_vrsAlphaCoverageScope;
+static std::uint32_t s_vrsSceneBindings = 0;
+static bool s_vrsSceneEligible = false;
+static std::uint32_t s_vrsProtectedBindings = 0;
+static std::uint32_t s_vrsCoarseBindings = 0;
+static std::uint32_t s_vrsUnclassifiedBindings = 0;
+static std::uint32_t s_vrsTerrainDepthBindings = 0;
+static void ResetVRSInputGeometry();
+static bool s_vrsFrameArmed = false;
+static bool s_vrsHookApplied = false;
+static bool s_vrsPatternReady = false;
+static void SyncVRSForShaderState(ID3D11DeviceContext* ctx)
+{
+	if (!s_vrsHookManager || ctx != s_sceneHookContext) return;
+	const auto reasons = ocu_vrs_guard::CurrentReasons(ctx);
+	const auto coarseHazards = ocu_vrs_guard::CurrentCoarseHazards(ctx);
+	const bool alphaCoverage = s_vrsAlphaCoverageScope.ProtectsCurrentDraw(ctx);
+	const bool scene = s_vrsFrameArmed && s_vrsSceneEligible;
+	const auto* viewports = ocu_vrs_guard::CurrentViewports(ctx);
+	const bool viewportReady = scene && viewports &&
+	    s_vrsHookManager->UpdateActiveViewports(viewports->count, viewports->values);
+	const bool shouldApply = scene && viewportReady && reasons == ocu_vrs_guard::Compatible &&
+	    coarseHazards == ocu_vrs_guard::CoarseCompatible && !alphaCoverage;
+	if (scene && (reasons || coarseHazards || alphaCoverage)) {
+		++s_vrsProtectedBindings;
+		if ((reasons & ocu_vrs_guard::Unclassified) || (coarseHazards & ocu_vrs_guard::CoarseUnclassified))
+			++s_vrsUnclassifiedBindings;
+		if (coarseHazards & ocu_vrs_guard::RasterDepthTextureLoad) ++s_vrsTerrainDepthBindings;
+	}
+	if (shouldApply && !s_vrsHookApplied)
+		s_vrsHookApplied = s_vrsHookManager->ApplyStereo();
+	else if (!shouldApply && s_vrsHookApplied) {
+		s_vrsHookManager->Disable();
+		s_vrsHookApplied = false;
+	}
+	if (shouldApply && s_vrsHookApplied) ++s_vrsCoarseBindings;
+}
+
+static void SyncVRSForRenderTargets(ID3D11DeviceContext* ctx, UINT numViews,
+    ID3D11RenderTargetView* const* ppRTVs, ID3D11DepthStencilView* dsv)
+{
+	if (!s_vrsHookManager || ctx != s_sceneHookContext) return;
+	s_vrsSceneEligible = s_vrsFrameArmed && s_vrsSceneScope.Matches(ctx, numViews, ppRTVs, dsv);
+	if (s_vrsSceneEligible) ++s_vrsSceneBindings;
+	SyncVRSForShaderState(ctx);
+}
+
+static void VRSShaderStateChanged(ID3D11DeviceContext* ctx, bool targetsChanged)
+{
+	if (!s_vrsHookManager || ctx != s_sceneHookContext) return;
+	s_vrsAlphaCoverageScope.ShaderStateChanged(ctx, targetsChanged);
+	if (!targetsChanged) {
+		SyncVRSForShaderState(ctx);
+		return;
+	}
+	// ClearState, command-list playback and context-state swaps can bypass the
+	// individual target/shader setters and can change driver extension state.
+	if (s_vrsHookApplied) s_vrsHookManager->Disable();
+	s_vrsHookApplied = false;
+	ID3D11RenderTargetView* views[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+	Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
+	ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, views, &depth);
+	SyncVRSForRenderTargets(ctx, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, views, depth.Get());
+	for (auto* view : views) if (view) view->Release();
+}
+
+static void DisarmSceneVRS()
+{
+	RDMRenderScope::SetDrawBoundaryCallback(nullptr, nullptr);
+	if (s_vrsHookManager && s_vrsHookApplied)
+		s_vrsHookManager->Disable();
+	s_vrsFrameArmed = false;
+	s_vrsAlphaCoverageScope.EndFrame();
+	s_vrsHookApplied = false;
+	s_vrsSceneScope.Reset();
+	s_vrsSceneEligible = false;
+	ocu_vrs_guard::UnwatchContext(s_sceneHookContext);
+	if (s_densityMaskHookManager)
+		s_densityMaskHookManager->EndFrame();
+	s_densityMaskHookManager = nullptr;
+}
+
+static void CheckFoveationMenuBeforeDraw(ID3D11DeviceContext* ctx)
+{
+	if (ctx != s_sceneHookContext || !OCBridge_CachedFoveationMenuPaused()) return;
+	// Stay disarmed for the remainder of this frame, even if the popup closes
+	// again. The next BeginVRSGameFrame chooses a fresh gameplay profile.
+	DisarmSceneVRS();
+	ocu_effect_foveation::Clear();
+	s_vrsPatternReady = false;
+}
 static ID3D11ShaderResourceView* s_preFPDepthSRV = nullptr; // SRV on bridge preFPDepth (separate from main depth SRV)
 static ID3D11Texture2D* s_preFPDepthSRVTex = nullptr;
 
@@ -1792,6 +1964,7 @@ static void UpdateAFWRasterScopeForTarget(ID3D11DeviceContext* ctx, bool isMainD
 static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
     ID3D11DeviceContext* ctx, UINT numViews, ID3D11RenderTargetView* const* ppRTVs, ID3D11DepthStencilView* pDSV)
 {
+	if (!s_fpRTUAVCall) RDMRenderScope::NotifyBeforeDepthStateBoundary(ctx);
 	// Invalidate the previous target classification on EVERY binding, including
 	// the diagnostic early return. A new frame/target cannot inherit a UI lease.
 	s_uiProducerBound=false;
@@ -1944,6 +2117,10 @@ static void STDMETHODCALLTYPE Hook_OMSetRenderTargets(
 	// The RTUAV wrapper calls its own original.
 	if (!s_fpRTUAVCall)
 		s_origOMSetRT(ctx, numViews, ppRTVs, pDSV);
+	if (!s_fpRTUAVCall && ctx == s_sceneHookContext) {
+		SyncVRSForRenderTargets(ctx, numViews, ppRTVs, pDSV);
+		RDMRenderScope::NotifyTargets(ctx);
+	}
 
 	const bool stereoUI=s_pBridge && isMainDS && s_uiHistoryMode &&
 	    s_uiGrantSequence.load(std::memory_order_acquire)==s_pBridge->afwControlSequence &&
@@ -2611,14 +2788,14 @@ static bool ExtractFPDepthMask(ID3D11DeviceContext* context,
 	return true;
 }
 
-static void InstallFPDepthHook(ID3D11Device* device)
+static bool InstallSceneTargetHooks(ID3D11Device* device)
 {
-	if (s_fpHooked) return;
+	if (s_renderTargetHooksInstalled) return s_renderTargetHooksUsable;
 	InstallAFWRasterHooks(device);
 
 	ID3D11DeviceContext* ctx = nullptr;
 	device->GetImmediateContext(&ctx);
-	if (!ctx) return;
+	if (!ctx) return false;
 
 	auto vtable = *reinterpret_cast<void***>(ctx);
 
@@ -2626,13 +2803,14 @@ static void InstallFPDepthHook(ID3D11Device* device)
 	if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) {
 		OOVR_LOGF("FPDepth: MH_Initialize failed (%d)", (int)st);
 		ctx->Release();
-		return;
+		return false;
 	}
 
 	// Hook OMSetRenderTargets (vtable slot 33)
 	st = MH_CreateHook(vtable[33], (void*)&Hook_OMSetRenderTargets, (void**)&s_origOMSetRT);
 	if (st == MH_OK) st = MH_EnableHook(vtable[33]);
 	const bool rtReady=st==MH_OK;
+	const bool omRTHookOk = st == MH_OK;
 	if (st != MH_OK) {
 		OOVR_LOGF("FPDepth: OMSetRenderTargets hook failed (%d)", (int)st);
 	} else {
@@ -2650,6 +2828,7 @@ static void InstallFPDepthHook(ID3D11Device* device)
 		    ID3D11RenderTargetView* const* ppRTVs, ID3D11DepthStencilView* pDSV,
 		    UINT uavStart, UINT numUAVs, ID3D11UnorderedAccessView* const* ppUAVs, const UINT* pInitial)
 		{
+			RDMRenderScope::NotifyBeforeDepthStateBoundary(ctx);
 			if(numRTVs==D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
 				// The sentinel does not unbind color/depth. Classify the actual
 				// retained targets so a UAV-only update cannot lose the UI lease.
@@ -2657,6 +2836,7 @@ static void InstallFPDepthHook(ID3D11Device* device)
 				ID3D11RenderTargetView* retained[8]{};ID3D11DepthStencilView* depth=nullptr;
 				ctx->OMGetRenderTargets(8,retained,&depth);
 				s_fpRTUAVCall=true;Hook_OMSetRenderTargets(ctx,8,retained,depth);s_fpRTUAVCall=false;
+				if(ctx==s_sceneHookContext) { SyncVRSForRenderTargets(ctx,8,retained,depth); RDMRenderScope::NotifyTargets(ctx); }
 				for(auto* view:retained)if(view)view->Release();if(depth)depth->Release();
 				return;
 			}
@@ -2664,19 +2844,30 @@ static void InstallFPDepthHook(ID3D11Device* device)
 			Hook_OMSetRenderTargets(ctx, numRTVs, ppRTVs, pDSV);
 			s_fpRTUAVCall = false;
 			s_origOMSetRTUAV(ctx, numRTVs, ppRTVs, pDSV, uavStart, numUAVs, ppUAVs, pInitial);
+			if (ctx != s_sceneHookContext) return;
+			ocu_vrs_scope::WithRenderTargets(ctx, numRTVs, ppRTVs, pDSV,
+			    [ctx](UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth) {
+				    SyncVRSForRenderTargets(ctx, count, views, depth);
+				    RDMRenderScope::NotifyTargets(ctx);
+			    });
 		}
 	};
 	st = MH_CreateHook(vtable[34], (void*)&RTUAVHook::Hook, (void**)&s_origOMSetRTUAV);
 	if (st == MH_OK) st = MH_EnableHook(vtable[34]);
 	s_fpBindingsContext=ctx;s_fpBindingsReady=rtReady&&st==MH_OK;
+	const bool omRTUAVHookOk = st == MH_OK;
 	if (st != MH_OK) {
 		OOVR_LOGF("FPDepth: OMSetRTAndUAV hook failed (%d)", (int)st);
 	} else {
 		OOVR_LOGF("FPDepth: OMSetRTAndUAV hooked at %p", vtable[34]);
 	}
 
-	s_fpHooked = true;
+	s_renderTargetHooksInstalled = true;
+	s_renderTargetHooksUsable = omRTHookOk && omRTUAVHookOk;
+    if (s_renderTargetHooksUsable)
+        RDMRenderScope::RegisterTargetObserver(vtable[33], vtable[34]);
 	ctx->Release();
+    return s_renderTargetHooksUsable;
 }
 
 // ── Stencil extraction resources ──
@@ -2978,7 +3169,7 @@ static bool EnsureDepthExtractResources(ID3D11Device* device, uint32_t depthW, u
 	// Compile CS once
 	if (!s_depthExtractCS) {
 		ID3DBlob* blob = nullptr;
-		if (!CompileOrLoadCached(s_depthExtractHLSL, sizeof(s_depthExtractHLSL) - 1,
+		if (!CompileOrLoadCached(afw_depth_extract::Shader, sizeof(afw_depth_extract::Shader) - 1,
 		        "CS_DepthExtract", "cs_5_0", 0, &blob))
 			return false;
 		HRESULT hr = device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &s_depthExtractCS);
@@ -3101,6 +3292,8 @@ static bool ExtractDepthToR32F(ID3D11DeviceContext* context, ID3D11ShaderResourc
         && afw_depth_extract::Run(context, s_depthExtractCS, depthSRV,
             s_depthR32FUAV, s_depthExtractBounds, bounds);
 }
+
+static void InstallFPDepthHook(ID3D11Device* device) { InstallSceneTargetHooks(device); }
 
 static bool SafeGetTextureDesc(ID3D11Texture2D* tex,D3D11_TEXTURE2D_DESC* desc);
 static std::array<std::unique_ptr<afw_submitted_color::StageTrace>,2> s_submittedStages;
@@ -3915,6 +4108,8 @@ static bool ExtractStencilToR8(ID3D11DeviceContext* context, ID3D11Device* devic
 }
 
 // ── Reactive mask generation ──
+
+
 
 static bool EnsureReactiveMaskResources(ID3D11Device* device, uint32_t w, uint32_t h)
 {
@@ -6164,6 +6359,8 @@ DX11Compositor::DX11Compositor(ID3D11Texture2D* initial)
 {
 	initial->GetDevice(&device);
 	device->GetImmediateContext(&context);
+	OOVR_LOGF("Foveation shader guard v1: game-device shader capture %s",
+	    ocu_vrs_guard::InstallShaderCapture(device) ? "installed" : "unavailable");
 	UpdateMipBiasForUpscaler(context);
 
 	// Shaders for inverting copy
@@ -6314,6 +6511,16 @@ DX11Compositor::~DX11Compositor()
 {
 	// [KB-DIAG] Log which compositor is being destroyed and check proximity to dxcomp
 	bool iAmDxcomp = (BaseCompositor::dxcomp == this);
+	if (iAmDxcomp) {
+		RDMRenderScope::SetDrawInterceptor(nullptr, nullptr);
+		s_menuLayerRenderer.ResetFrame(true);
+		s_menuLayerFrameActive.store(false, std::memory_order_release);
+		s_menuLayerPresentationFailed = false;
+		s_menuJitterPaused = false;
+		s_menuSubmitted[0] = {}; s_menuSubmitted[1] = {};
+		s_menuSubmittedMask = 0;
+		s_menuAdmittedTexture.Reset();
+	}
 	ID3D11Device* preDtorDev = nullptr;
 	if (BaseCompositor::dxcomp && !iAmDxcomp) {
 		preDtorDev = BaseCompositor::dxcomp->GetDevice();
@@ -6397,7 +6604,20 @@ DX11Compositor::~DX11Compositor()
 	// VRS cleanup: only the dxcomp compositor should call Shutdown (which calls Disable).
 	// Non-dxcomp compositors must NOT call Disable() or it will turn off VRS mid-frame.
 	if (iAmDxcomp) {
+		if (s_vrsHookManager == &vrsManager) {
+			DisarmSceneVRS();
+			s_vrsHookManager = nullptr;
+			s_vrsSceneTarget = nullptr;
+		}
+		if (s_densityMaskHookManager == &densityMaskManager) {
+			DisarmSceneVRS();
+			s_densityMaskHookManager = nullptr;
+			s_vrsSceneTarget = nullptr;
+		}
 		vrsManager.Shutdown();
+		densityMaskManager.Shutdown();
+		s_sceneHookContext = nullptr;
+		ResetVRSInputGeometry();
 	}
 
 #ifdef OC_HAS_FSR3
@@ -6434,6 +6654,10 @@ DX11Compositor::~DX11Compositor()
 		OOVR_LOG("ASW: Shutting down (dxcomp destroyed — VR session restart)");
 		delete g_aswProvider;
 		g_aswProvider = nullptr;
+	}
+	if (iAmDxcomp && g_dapaProvider) {
+		delete g_dapaProvider;
+		g_dapaProvider = nullptr;
 	}
 
 	context->Release();
@@ -6781,6 +7005,8 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
 
 // VRS + FSR radius matching: these statics are set by the outer Invoke (with eye param)
 // and read by the inner Invoke (FSR code) to pass per-eye projection centers to shaders.
+static float s_vrsOpticalX[2] = { 0.5f, 0.5f };
+static float s_vrsOpticalY[2] = { 0.5f, 0.5f };
 static float s_vrsProjX[2] = { 0.5f, 0.5f };
 static float s_vrsProjY[2] = { 0.5f, 0.5f };
 static float s_vrsTanL[2] = {};
@@ -6789,10 +7015,593 @@ static float s_vrsTanU[2] = {};
 static float s_vrsTanD[2] = {};
 static ocu_vrs_gaze::Center s_vrsSmoothedGaze[2];
 static bool s_vrsHasSmoothedGaze = false;
-static int s_vrsEyeW = 0, s_vrsEyeH = 0;
+static std::int64_t s_vrsLastGazeQpc = 0;
+static int s_vrsRenderWidth[2] = {};
+static int s_vrsRenderHeight[2] = {};
+static Microsoft::WRL::ComPtr<ID3D11Texture2D> s_vrsRenderTexture[2];
+static VRSManager::EyeRegion s_vrsEyeRegion[2];
+static std::uint8_t s_vrsGeometryMask = 0;
 static bool s_vrsInitialFrameDone = false;
-static bool s_vrsPatternReady = false;
+static std::uint32_t s_vrsGazeDiagnosticCounter = 0;
 static int s_currentEyeIdx = 0;
+
+static void ResetVRSInputGeometry()
+{
+	s_vrsRenderTexture[0].Reset();
+	s_vrsRenderTexture[1].Reset();
+	s_vrsGeometryMask = 0;
+}
+
+static bool OCUMenusUseTemporalUpscaling()
+{
+	// AFW and native foveated DLSS already own their per-eye UI boundary.
+	// Never let two draw interceptors suppress or composite the same menu.
+	if (oovr_global_configuration.AFWEnabled() || NativePeripheralTemporalRequested()) return false;
+	return Fsr3TemporalRequested() ||
+	    (oovr_global_configuration.DlssEnabled() &&
+	     (oovr_global_configuration.FsrRenderScale() < .99f || oovr_global_configuration.DlssPreset() == 4));
+}
+
+static ocu_menu::CanSeparateFn s_canSeparateMenu = nullptr;
+static bool s_menuSeparationBlockedThisFrame = true;
+
+static bool CaptureSeparatedMenuDraw(ID3D11DeviceContext* ctx, void (*draw)(void*), void* token)
+{
+	// A physical menu may open after frame admission. Flush already captured
+	// pixels before allowing its native draw; do not resume capture mid-frame.
+	if (s_menuSeparationBlockedThisFrame || !s_canSeparateMenu || !s_canSeparateMenu()) {
+		s_menuSeparationBlockedThisFrame = true;
+		s_menuLayerRenderer.BeforeClear(ctx, nullptr);
+		return false;
+	}
+	if (!OCBridge_CachedFoveationMenuPaused() && !s_menuLayerRenderer.HasLayer()) return false;
+	const bool captured = s_menuLayerRenderer.Capture(ctx, draw, token);
+	if (captured) {
+		s_menuLayerFrameActive.store(true, std::memory_order_release);
+		static bool reported = false;
+		if (!reported) {
+			reported = true;
+			OOVR_LOG("Menu separation v1: first projected/HUD menu draw captured for post-upscale composition");
+		}
+	}
+	return captured;
+}
+
+static void PreserveSeparatedMenuCopy(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src, bool whole)
+{
+	s_menuLayerRenderer.BeforeCopy(ctx, dst, src, whole);
+}
+
+static void PreserveSeparatedMenuResource(ID3D11DeviceContext* ctx, ID3D11Resource* resource)
+{
+	s_menuLayerRenderer.BeforeClear(ctx, resource);
+}
+
+static void BeginSeparatedMenuFrame(ID3D11Device* device, ID3D11DeviceContext* context, bool menuOpen,
+    const std::vector<ID3D11RenderTargetView*>& outputs)
+{
+	RDMRenderScope::SetDrawInterceptor(nullptr, nullptr);
+	const auto previousStats = s_menuLayerRenderer.Stats();
+	if (oovr_global_configuration.DebugLogging() && previousStats.candidates) {
+		static ULONGLONG lastReport = 0;
+		const auto now = GetTickCount64();
+		if (now - lastReport >= 5000) {
+			lastReport = now;
+			OOVR_LOGF("Menu separation: candidates=%u captured=%u restored=%u retained=%d lastRejection=%s",
+			    previousStats.candidates, previousStats.captures, previousStats.restores,
+			    s_menuLayerRenderer.HasLayer(), previousStats.lastRejection);
+		}
+	}
+	auto module = menuOpen && OCUMenusUseTemporalUpscaling() ? GetModuleHandleW(L"OpenCompositeInput.dll") : nullptr;
+	s_canSeparateMenu = module ? reinterpret_cast<ocu_menu::CanSeparateFn>(
+		GetProcAddress(module, ocu_menu::CanSeparateExportName)) : nullptr;
+	s_menuSeparationBlockedThisFrame = !s_canSeparateMenu || !s_canSeparateMenu();
+	s_menuLayerRenderer.ResetFrame(!menuOpen || s_menuSeparationBlockedThisFrame);
+	s_menuLayerFrameActive.store(false, std::memory_order_release);
+	// An incompatible target ends this popup's separation, not future menus.
+	if (!menuOpen) s_menuLayerPresentationFailed = false;
+	s_menuAdmittedTexture.Reset();
+	++s_menuFrameId;
+	const unsigned pair = s_menuSubmittedMask;
+	s_menuSubmittedMask = 0;
+	auto left = std::move(s_menuSubmitted[0]);
+	auto right = std::move(s_menuSubmitted[1]);
+	s_menuSubmitted[0] = {}; s_menuSubmitted[1] = {};
+	if (!menuOpen || s_menuSeparationBlockedThisFrame || !OCUMenusUseTemporalUpscaling() || s_menuLayerPresentationFailed) return;
+	// Main/loading and physical world-space menu geometry keep the native path.
+	if (!s_pBridge || s_pBridge->isMainMenu || s_pBridge->isLoadingScreen) return;
+	if (pair != 3 || !left.texture || left.texture != right.texture ||
+	    left.desc.SampleDesc.Count != 1 || left.desc.ArraySize != 1 ||
+	    left.desc.Width % 2 || left.desc.Width != right.desc.Width || left.desc.Height != right.desc.Height ||
+	    left.region.left != 0 || left.region.right != left.desc.Width / 2 ||
+	    right.region.left != left.desc.Width / 2 || right.region.right != left.desc.Width ||
+	    left.region.top != 0 || right.region.top != 0 ||
+	    left.region.bottom != left.desc.Height || right.region.bottom != left.desc.Height ||
+	    !left.outputWidth || !left.outputHeight || left.outputWidth != right.outputWidth ||
+	    left.outputHeight != right.outputHeight) return;
+	auto acquire = module ? reinterpret_cast<ocu_menu::AcquireFn>(GetProcAddress(module, ocu_menu::AcquireExportName)) : nullptr;
+	if (!acquire) return;
+	ocu_menu::Targets targets;
+	if (!acquire(&targets)) return;
+	bool prepared = targets.context == context && !outputs.empty() && s_menuLayerRenderer.Initialize(device, context) &&
+	    s_menuLayerRenderer.BeginFrame(s_menuFrameId, left.desc.Width, left.desc.Height,
+	        left.outputWidth * 2, left.outputHeight, targets);
+	D3D11_VIEWPORT outputViewport{0, 0, float(left.outputWidth), float(left.outputHeight), 0, 1};
+	if (prepared) for (auto* output : outputs)
+		prepared = s_menuLayerRenderer.CanComposite(context, output, outputViewport) && prepared;
+	for (auto* source : targets.sources) if (source) source->Release();
+	for (auto* destination : targets.destinations) if (destination) destination->Release();
+	if (targets.context) targets.context->Release();
+	if (!prepared || !RDMRenderScope::SetDrawInterceptor(context, CaptureSeparatedMenuDraw,
+	        PreserveSeparatedMenuCopy, PreserveSeparatedMenuResource)) {
+		s_menuLayerRenderer.ResetFrame();
+	} else {
+		s_menuAdmittedTexture = left.texture;
+		s_menuRenderWidth = left.desc.Width; s_menuRenderHeight = left.desc.Height;
+	}
+}
+
+void DX11Compositor::BeginVRSGameFrame()
+{
+	rdmDiagnosticSchedule.BeginFrame();
+	// Reuse the existing menu/bridge lookup before expiring coverage: this call
+	// can establish the first bridge connection during this very frame boundary.
+	const bool menuOpen = OCBridge_MenuState() == 1;
+	// WaitGetPoses begins every real frame, including native/backoff/menu frames
+	// that never enter DAPA's cache path. Expire the producer mask here so its
+	// first owned draw clears old pixels, and a frame with no owned draws cannot
+	// reuse old coverage. A conflicting producer/reader invalidates only this
+	// real frame's mask; the next boundary retries without waiting.
+	DapaMaskBridge::BeginFrame(s_pBridge.Get());
+	// Publish a fresh disabled frame before any early return. Effect consumers
+	// use the same gaze policy without depending on a GPU backend or upscaler.
+	ocu_effect_foveation::BeginFrame();
+	// Only the two submissions since the previous frame boundary may form a pair.
+	const auto submittedEyeMask = s_vrsGeometryMask;
+	s_vrsGeometryMask = 0;
+	s_vrsSceneBindings = 0;
+	s_vrsProtectedBindings = s_vrsUnclassifiedBindings = s_vrsCoarseBindings = 0;
+	s_vrsTerrainDepthBindings = 0;
+	s_sceneHookContext = context;
+	// Always expire previous-frame reconstruction, even when gaze disappears,
+	// menus open, geometry is unavailable, or the selected backend changes.
+	DisarmSceneVRS();
+	densityMaskManager.EndFrame();
+	BeginSeparatedMenuFrame(device, context, menuOpen, swapchain_rtvs);
+	s_menuJitterPaused = menuOpen && !oovr_global_configuration.AFWEnabled();
+#if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
+	if (s_menuJitterPaused) {
+		// Start the menu frame without world-camera jitter. Resetting temporal
+		// history at Submit alone cannot undo jitter in a captured UI projection.
+		g_fsr3JitterEnabled = false;
+		g_fsr3JitterX = g_fsr3JitterY = 0;
+		s_fsr3RenderJitterX = s_fsr3RenderJitterY = 0;
+		s_temporalJitterSubmittedEyeMask = 0;
+	}
+#endif
+	if (!oovr_global_configuration.VrsAnyEnabled() || menuOpen) {
+		DisarmSceneVRS();
+		s_vrsSceneTarget = nullptr;
+		vrsManager.Disable();
+		s_vrsPatternReady = false;
+		s_vrsHasSmoothedGaze = false;
+		return;
+	}
+
+	const bool hasStereoGeometry = submittedEyeMask == 0x3 &&
+	    s_vrsRenderTexture[0] != nullptr &&
+	    s_vrsRenderTexture[0].Get() == s_vrsRenderTexture[1].Get() &&
+	    s_vrsRenderWidth[0] == s_vrsRenderWidth[1] &&
+	    s_vrsRenderHeight[0] == s_vrsRenderHeight[1] &&
+	    s_vrsRenderWidth[0] > 0 && s_vrsRenderHeight[0] > 0;
+	// Eye output layout is independent of gaze availability. Fixed foveation
+	// and gaze-loss fallback must also reach the validated scene-depth path
+	// when an upscaler submits a separate texture for each eye.
+	const bool hasSubmittedEyeGeometry =
+	    submittedEyeMask == 0x3 && s_vrsRenderTexture[0] && s_vrsRenderTexture[1] &&
+	    s_vrsRenderWidth[0] > 0 && s_vrsRenderHeight[0] > 0 &&
+	    s_vrsRenderWidth[1] > 0 && s_vrsRenderHeight[1] > 0;
+	static int lastGeometryStatus = -1;
+	auto reportGeometry = [&](int status, const char* description) {
+		if (lastGeometryStatus == status) return;
+		lastGeometryStatus = status;
+		OOVR_LOGF("Foveation geometry v3: %s; submittedMask=0x%X left=%dx%d right=%dx%d",
+		    description, unsigned(submittedEyeMask), s_vrsRenderWidth[0], s_vrsRenderHeight[0],
+		    s_vrsRenderWidth[1], s_vrsRenderHeight[1]);
+	};
+	if (!hasSubmittedEyeGeometry) {
+		DisarmSceneVRS();
+		vrsManager.Disable();
+		s_vrsPatternReady = false;
+		s_vrsHasSmoothedGaze = false;
+		reportGeometry(0, "waiting for both submitted eyes; scene foveation withheld");
+		return;
+	}
+
+	bool gazeUsed = false;
+	XrTime effectGazeSampleTime = 0;
+	float nextCenterX[2] = { s_vrsOpticalX[0], s_vrsOpticalX[1] };
+	float nextCenterY[2] = { s_vrsOpticalY[0], s_vrsOpticalY[1] };
+	if (oovr_global_configuration.VrsEyeTracked()) {
+		if (BaseInput* input = GetUnsafeBaseInput()) {
+			XrVector3f gazeDirection{};
+			XrPosef eyeViewPoses[2] = {
+				{ { 0, 0, 0, 1 }, { 0, 0, 0 } },
+				{ { 0, 0, 0, 1 }, { 0, 0, 0 } }
+			};
+			XrTime gazeSampleTime = 0;
+			if (input->SampleEyeGazeDirection(xr_gbl->nextPredictedFrameTime,
+			        gazeDirection, eyeViewPoses, gazeSampleTime)) {
+				ocu_vrs_gaze::Center target[2];
+				ocu_vrs_gaze::Direction eyeLocal[2];
+				gazeUsed = ocu_vrs_gaze::ProjectViewSpace(
+				               gazeDirection.x, gazeDirection.y, gazeDirection.z,
+				               eyeViewPoses[0].orientation.x, eyeViewPoses[0].orientation.y,
+				               eyeViewPoses[0].orientation.z, eyeViewPoses[0].orientation.w,
+				               s_vrsTanL[0], s_vrsTanR[0], s_vrsTanU[0], s_vrsTanD[0],
+				               target[0], &eyeLocal[0]) &&
+				    ocu_vrs_gaze::ProjectViewSpace(
+				        gazeDirection.x, gazeDirection.y, gazeDirection.z,
+				        eyeViewPoses[1].orientation.x, eyeViewPoses[1].orientation.y,
+				        eyeViewPoses[1].orientation.z, eyeViewPoses[1].orientation.w,
+				        s_vrsTanL[1], s_vrsTanR[1], s_vrsTanU[1], s_vrsTanD[1],
+				        target[1], &eyeLocal[1]);
+				if (gazeUsed) {
+					effectGazeSampleTime = gazeSampleTime;
+					const auto now = ocu_effect_foveation::ClockTicks();
+					LARGE_INTEGER frequency{};
+					QueryPerformanceFrequency(&frequency);
+					const float dt = frequency.QuadPart > 0 && now > s_vrsLastGazeQpc ?
+					    static_cast<float>(double(now - s_vrsLastGazeQpc) / double(frequency.QuadPart)) : 0.0f;
+					s_vrsLastGazeQpc = now;
+					for (int gazeEye = 0; gazeEye < 2; ++gazeEye) {
+						s_vrsSmoothedGaze[gazeEye] = ocu_vrs_gaze::Smooth(
+						    s_vrsSmoothedGaze[gazeEye], target[gazeEye], dt, s_vrsHasSmoothedGaze);
+						nextCenterX[gazeEye] = s_vrsSmoothedGaze[gazeEye].x;
+						nextCenterY[gazeEye] = s_vrsSmoothedGaze[gazeEye].y;
+					}
+					s_vrsHasSmoothedGaze = true;
+					if (oovr_debug_logging_enabled() &&
+					    (s_vrsGazeDiagnosticCounter++ % 600u) == 0u) {
+						OOVR_LOGF(
+						    "VRS live gaze at pre-render boundary: eyeDirL=(%.3f,%.3f,%.3f), eyeDirR=(%.3f,%.3f,%.3f), leftUV=(%.3f,%.3f), rightUV=(%.3f,%.3f), sampleTime=%s",
+						    eyeLocal[0].x, eyeLocal[0].y, eyeLocal[0].z,
+						    eyeLocal[1].x, eyeLocal[1].y, eyeLocal[1].z,
+						    nextCenterX[0], nextCenterY[0], nextCenterX[1], nextCenterY[1],
+						    gazeSampleTime == 0 ? "unavailable" : "runtime-provided");
+					}
+				}
+			}
+		}
+	}
+
+	const auto vrsMode = ocu_vrs_gaze::SelectMode(
+	    oovr_global_configuration.VrsEyeTracked(),
+	    oovr_global_configuration.VrsFixedEnabled(), gazeUsed, false);
+	if (vrsMode != ocu_vrs_gaze::Mode::EyeTracked)
+		s_vrsHasSmoothedGaze = false;
+
+	const auto profileRadii = oovr_global_configuration.FoveationRadii(
+	    vrsMode == ocu_vrs_gaze::Mode::EyeTracked);
+	const bool customEyeRates = vrsMode == ocu_vrs_gaze::Mode::EyeTracked &&
+	    oovr_global_configuration.VrsEyeCustomRates();
+	const auto profileRates = oovr_global_configuration.FoveationRates(
+	    vrsMode == ocu_vrs_gaze::Mode::EyeTracked);
+	static int s_lastVrsMode = -1;
+	const int modeValue = static_cast<int>(vrsMode);
+	if (modeValue != s_lastVrsMode) {
+		const char* modeName = vrsMode == ocu_vrs_gaze::Mode::EyeTracked ? "eye-tracked" :
+		    (vrsMode == ocu_vrs_gaze::Mode::Fixed ? "fixed-center (explicit)" :
+		                                              "off (gaze unavailable; Fixed disabled)");
+		OOVR_LOGF("Foveation mode: %s; profile inner=%.2f mid=%.2f", modeName,
+		    profileRadii.inner, profileRadii.mid);
+		if (vrsMode == ocu_vrs_gaze::Mode::EyeTracked)
+			OOVR_LOGF("Eye-tracked rates (effective): %s/%s/%s; compatibility cap=%s",
+			    ocu_foveation::RateName(profileRates.inner), ocu_foveation::RateName(profileRates.mid),
+			    ocu_foveation::RateName(profileRates.outer),
+			    oovr_global_configuration.VrsEyeCompatibilityMode() ? "on" : "off");
+		s_lastVrsMode = modeValue;
+	}
+
+	if (vrsMode == ocu_vrs_gaze::Mode::Off) {
+		DisarmSceneVRS();
+		vrsManager.Disable();
+		s_vrsPatternReady = false;
+		return;
+	}
+
+	std::string shapeBackend = oovr_global_configuration.FoveatedBackend();
+	std::transform(shapeBackend.begin(), shapeBackend.end(), shapeBackend.begin(),
+	    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	const float horizontalScale = vrsMode == ocu_vrs_gaze::Mode::EyeTracked && shapeBackend != "effects" ?
+	    oovr_global_configuration.VrsEyeHorizontalScale() : 1.f;
+	for (int eye = 0; eye < 2; ++eye) {
+		if (vrsMode == ocu_vrs_gaze::Mode::EyeTracked)
+			ocu_foveation::OffsetCenter(nextCenterX[eye], nextCenterY[eye], eye,
+			    oovr_global_configuration.VrsEyeHorizontalOffset(), oovr_global_configuration.VrsEyeVerticalOffset());
+		s_vrsProjX[eye] = nextCenterX[eye];
+		s_vrsProjY[eye] = nextCenterY[eye];
+	}
+
+	ocu_effect_foveation::Snapshot effectProfile{};
+	effectProfile.mode = vrsMode == ocu_vrs_gaze::Mode::EyeTracked ?
+	    ocu_effect_foveation::Mode::EyeTracked : ocu_effect_foveation::Mode::Fixed;
+	effectProfile.shape = ocu_effect_foveation::Shape::UVRadialHalfExtent;
+	effectProfile.publicationQpc = ocu_effect_foveation::ClockTicks();
+	effectProfile.predictedDisplayTime = xr_gbl->nextPredictedFrameTime;
+	effectProfile.gazeSampleTime = effectGazeSampleTime;
+	effectProfile.innerRadius = profileRadii.inner;
+	effectProfile.midRadius = profileRadii.mid;
+	for (int eye = 0; eye < 2; ++eye) {
+		effectProfile.centerUV[eye][0] = nextCenterX[eye];
+		effectProfile.centerUV[eye][1] = nextCenterY[eye];
+		effectProfile.fovTangents[eye][0] = s_vrsTanL[eye];
+		effectProfile.fovTangents[eye][1] = s_vrsTanR[eye];
+		effectProfile.fovTangents[eye][2] = s_vrsTanU[eye];
+		effectProfile.fovTangents[eye][3] = s_vrsTanD[eye];
+	}
+	ocu_effect_foveation::GetState().Publish(effectProfile, horizontalScale);
+
+	std::string requestedBackend = oovr_global_configuration.FoveatedBackend();
+	std::transform(requestedBackend.begin(), requestedBackend.end(), requestedBackend.begin(),
+	    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	if (requestedBackend != "auto" && requestedBackend != "vrs" && requestedBackend != "rdm" && requestedBackend != "effects") {
+		static bool loggedBadBackend = false;
+		if (!loggedBadBackend) {
+			loggedBadBackend = true;
+			OOVR_LOGF("Foveation: unknown backend '%s'; using Auto", requestedBackend.c_str());
+		}
+		requestedBackend = "auto";
+	}
+
+	if (requestedBackend == "effects") {
+		DisarmSceneVRS();
+		vrsManager.Disable();
+		s_vrsPatternReady = false;
+		static bool loggedEffectOnly = false;
+		if (!loggedEffectOnly) {
+			loggedEffectOnly = true;
+			OOVR_LOG("Foveation: effects-only profile published; scene remains full rate. Requires an enabled compatible renderer effect consumer");
+		}
+		return;
+	}
+
+	// Separate upscaled eye outputs do not describe Skyrim's render atlas.
+	// The bridge identifies the original stereo depth allocation; live viewports
+	// supply its active render extent when a temporal upscaler changes scale.
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> separateEyeSceneDepth;
+	D3D11_TEXTURE2D_DESC separateEyeSceneDesc{};
+	if (!hasStereoGeometry) {
+		OCBridgeResourceSnapshot geometryResources;
+		if (AcquireBridgeResourceSnapshot(geometryResources) && geometryResources.Ready() &&
+		    geometryResources.d3dDevice == device && geometryResources.d3dContext == context &&
+		    geometryResources.depthTexture) {
+			geometryResources.depthTexture->GetDesc(&separateEyeSceneDesc);
+			if (separateEyeSceneDesc.ArraySize == 1 && separateEyeSceneDesc.SampleDesc.Count == 1 &&
+			    separateEyeSceneDesc.Width >= 2 && (separateEyeSceneDesc.Width % 2) == 0 &&
+			    separateEyeSceneDesc.Height > 0 && (separateEyeSceneDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL))
+				separateEyeSceneDepth = geometryResources.depthTexture;
+		}
+		if (!separateEyeSceneDepth) {
+			reportGeometry(2, "separate eye outputs without valid scene depth; scene foveation withheld, profile available to shader effects");
+			return;
+		}
+		reportGeometry(3, "separate eye outputs using validated stereo scene depth");
+	} else {
+		reportGeometry(1, "shared stereo eye output");
+	}
+
+	const bool mayUseVrs = requestedBackend != "rdm";
+	if (mayUseVrs && !vrsManager.IsAvailable() && !vrsManager.WasInitializationAttempted()) {
+		if (vrsManager.Initialize(device))
+			OOVR_LOG("Foveation: NVIDIA hardware VRS backend initialized");
+		else
+			OOVR_LOG("Foveation: NVIDIA hardware VRS unavailable for this device session");
+	}
+	const bool useHardwareVrs = mayUseVrs && vrsManager.IsAvailable();
+	const bool useDensityMask = requestedBackend == "rdm" ||
+	    (requestedBackend == "auto" && !useHardwareVrs);
+	if (requestedBackend == "vrs" && !useHardwareVrs) {
+		DisarmSceneVRS();
+		s_vrsPatternReady = false;
+		return;
+	}
+
+	if (!InstallSceneTargetHooks(device)) {
+		DisarmSceneVRS();
+		vrsManager.Disable();
+		s_vrsPatternReady = false;
+		OOVR_LOG("Foveation: render-target scoping hooks unavailable; backend withheld to protect non-scene passes");
+		return;
+	}
+
+	s_vrsSceneTarget = hasStereoGeometry ? s_vrsRenderTexture[0].Get() : nullptr;
+	s_vrsFrameArmed = true;
+	s_vrsHookApplied = false;
+
+	static int s_lastBackend = -1;
+	ocu_foveation::BlackoutFrame blackout;
+	const auto prepareBlackout = [&](int leftWidth, int leftHeight, int rightWidth, int rightHeight) {
+		if (!oovr_global_configuration.VrsEyeBlackoutCull() ||
+		    !oovr_global_configuration.VrsEyeAnyBlackout() ||
+		    vrsMode != ocu_vrs_gaze::Mode::EyeTracked || s_blackoutPresentationFailed ||
+		    !s_blackoutRenderer.Initialize(device)) return;
+		blackout.mask.middle = oovr_global_configuration.VrsEyeMiddleBlackout();
+		blackout.mask.outer = oovr_global_configuration.VrsEyeOuterBlackout();
+		blackout.mask.cutoff = oovr_global_configuration.VrsEyePeripheralMask();
+		blackout.mask.cutoffRadius = oovr_global_configuration.VrsEyePeripheralMaskRadius(profileRadii.mid);
+		blackout.inner = profileRadii.inner;
+		blackout.middle = profileRadii.mid;
+		blackout.horizontalScale = horizontalScale;
+		blackout.frameId = ocu_effect_foveation::GetState().ReadForPresentation(
+		    ocu_effect_foveation::ClockTicks()).frameId;
+		const int sizes[2][2] = {{leftWidth, leftHeight}, {rightWidth, rightHeight}};
+		for (int eye = 0; eye < 2; ++eye) {
+			blackout.centers[eye][0] = s_vrsProjX[eye];
+			blackout.centers[eye][1] = s_vrsProjY[eye];
+			for (int axis = 0; axis < 2; ++axis) {
+				blackout.sceneEyeSize[eye][axis] = float(sizes[eye][axis]);
+				if (oovr_global_configuration.ASWEnabled()) {
+					// Render a border covering DAPA's bounded source search. CacheFrame
+					// independently checks this against the actual source dimensions.
+					const int submitted = axis == 0 ? s_vrsEyeRegion[eye].width : s_vrsEyeRegion[eye].height;
+					const float guard = (std::max)(.125f * sizes[eye][axis],
+					    65.f * sizes[eye][axis] / (std::max)(1, submitted)) + 2.f;
+					blackout.mask.guardPixels = (std::max)(blackout.mask.guardPixels, guard);
+				}
+			}
+		}
+	};
+	if (useHardwareVrs) {
+		if (!ocu_vrs_guard::WatchContext(context, &VRSShaderStateChanged)) {
+			DisarmSceneVRS();
+			s_vrsPatternReady = false;
+			OOVR_LOG_LIMITEDF(5000, "VRS coverage guard v1: context hooks unavailable; hardware VRS not armed");
+			return;
+		}
+		s_densityMaskHookManager = nullptr;
+		densityMaskManager.EndFrame();
+		int renderWidth = s_vrsRenderWidth[0];
+		int renderHeight = s_vrsRenderHeight[0];
+		VRSManager::EyeRegion eyeRegions[2] = { s_vrsEyeRegion[0], s_vrsEyeRegion[1] };
+		ID3D11Texture2D* sceneDepth = nullptr;
+		if (separateEyeSceneDepth) {
+			sceneDepth = separateEyeSceneDepth.Get();
+			renderWidth = static_cast<int>(separateEyeSceneDesc.Width);
+			renderHeight = static_cast<int>(separateEyeSceneDesc.Height);
+			eyeRegions[0] = {0, 0, renderWidth / 2, renderHeight};
+			eyeRegions[1] = {renderWidth / 2, 0, renderWidth / 2, renderHeight};
+		}
+		OCBridgeResourceSnapshot sceneResources;
+		if (!separateEyeSceneDepth && AcquireBridgeResourceSnapshot(sceneResources) && sceneResources.Ready() &&
+		    sceneResources.d3dDevice == device && sceneResources.d3dContext == context &&
+		    sceneResources.depthTexture) {
+			D3D11_TEXTURE2D_DESC depthDesc{};
+			sceneResources.depthTexture->GetDesc(&depthDesc);
+			if (depthDesc.ArraySize == 1 && depthDesc.SampleDesc.Count == 1 &&
+			    depthDesc.Width && depthDesc.Height && (depthDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL)) {
+				sceneDepth = sceneResources.depthTexture;
+				renderWidth = int(depthDesc.Width);
+				renderHeight = int(depthDesc.Height);
+				for (int e = 0; e < 2; ++e)
+					eyeRegions[e] = ocu_vrs_scope::ScaleRegion(s_vrsEyeRegion[e],
+					    s_vrsRenderWidth[0], s_vrsRenderHeight[0], renderWidth, renderHeight);
+			}
+		}
+		s_vrsSceneScope.Arm(context, sceneDepth, s_vrsSceneTarget, renderWidth, renderHeight);
+		if (sceneDepth && !s_vrsAlphaCoverageScope.Arm(context, sceneDepth, &SyncVRSForShaderState)) {
+			DisarmSceneVRS();
+			s_vrsPatternReady = false;
+			OOVR_LOG_LIMITEDF(5000, "VRS cutout-material-guard-v1: draw observer unavailable; hardware VRS not armed");
+			return;
+		}
+		static ID3D11Texture2D* lastLoggedDepth = nullptr;
+		static int lastLoggedWidth = 0, lastLoggedHeight = 0;
+		if (lastLoggedDepth != sceneDepth || lastLoggedWidth != renderWidth || lastLoggedHeight != renderHeight) {
+			OOVR_LOGF("Foveation scene scope v2: source=%s render=%dx%d submitted=%dx%d bridgeGeneration=%llu",
+			    sceneDepth ? "main-depth" : "submitted-color fallback", renderWidth, renderHeight,
+			    s_vrsRenderWidth[0], s_vrsRenderHeight[0], (unsigned long long)sceneResources.generation);
+			lastLoggedDepth = sceneDepth;
+			lastLoggedWidth = renderWidth;
+			lastLoggedHeight = renderHeight;
+		}
+		vrsManager.SetProjectionCenters(s_vrsProjX[0], s_vrsProjY[0],
+		    s_vrsProjX[1], s_vrsProjY[1]);
+		vrsManager.SetHorizontalScale(horizontalScale);
+		prepareBlackout(eyeRegions[0].width, eyeRegions[0].height,
+		    eyeRegions[1].width, eyeRegions[1].height);
+		vrsManager.SetBlackout(blackout.mask);
+		if (!vrsManager.UpdateStereoPattern(renderWidth, renderHeight,
+		        eyeRegions[0], eyeRegions[1], profileRadii.inner, profileRadii.mid, profileRates)) {
+			DisarmSceneVRS();
+			s_vrsPatternReady = false;
+			return;
+		}
+		s_vrsHookManager = &vrsManager;
+		ID3D11RenderTargetView* currentRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+		Microsoft::WRL::ComPtr<ID3D11DepthStencilView> currentDepth;
+		context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, currentRTVs, &currentDepth);
+		SyncVRSForRenderTargets(context, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, currentRTVs, currentDepth.Get());
+		for (auto* rtv : currentRTVs) {
+			if (rtv)
+				rtv->Release();
+		}
+		if (s_lastBackend != 0) {
+			OOVR_LOG("Foveation backend: NVIDIA hardware VRS");
+			s_lastBackend = 0;
+		}
+	} else if (useDensityMask) {
+        s_vrsHookManager = nullptr;
+        vrsManager.Disable();
+        OCBridgeResourceSnapshot sceneResources;
+        ID3D11Texture2D* sceneDepth = nullptr;
+        int width = s_vrsRenderWidth[0], height = s_vrsRenderHeight[0];
+        DensityMaskManager::EyeRegion regions[2] = {
+            {s_vrsEyeRegion[0].left, s_vrsEyeRegion[0].top, s_vrsEyeRegion[0].width, s_vrsEyeRegion[0].height},
+            {s_vrsEyeRegion[1].left, s_vrsEyeRegion[1].top, s_vrsEyeRegion[1].width, s_vrsEyeRegion[1].height}
+        };
+        if (separateEyeSceneDepth) {
+            sceneDepth = separateEyeSceneDepth.Get();
+            width = static_cast<int>(separateEyeSceneDesc.Width);
+            height = static_cast<int>(separateEyeSceneDesc.Height);
+            regions[0] = {0, 0, width / 2, height};
+            regions[1] = {width / 2, 0, width / 2, height};
+        }
+        if (!separateEyeSceneDepth && AcquireBridgeResourceSnapshot(sceneResources) && sceneResources.Ready() &&
+            sceneResources.d3dDevice == device && sceneResources.d3dContext == context && sceneResources.depthTexture) {
+            D3D11_TEXTURE2D_DESC d{}; sceneResources.depthTexture->GetDesc(&d);
+            if (d.ArraySize == 1 && d.SampleDesc.Count == 1 && d.Width && d.Height) {
+                sceneDepth = sceneResources.depthTexture; width = int(d.Width); height = int(d.Height);
+                for (auto& region : regions) region = ocu_vrs_scope::ScaleRegion(region,
+                    s_vrsRenderWidth[0], s_vrsRenderHeight[0], width, height);
+            }
+        }
+        const float centers[4] = {s_vrsProjX[0], s_vrsProjY[0], s_vrsProjX[1], s_vrsProjY[1]};
+        prepareBlackout(regions[0].width, regions[0].height, regions[1].width, regions[1].height);
+        const bool captureDiagnostics = rdmDiagnosticSchedule.Schedule(
+            OcuLogging::NowMs(), oovr_global_configuration.DebugLogging());
+        if (!densityMaskManager.Arm(context, sceneDepth, s_vrsSceneTarget, width, height, regions[0], regions[1],
+                {profileRadii.inner, profileRadii.mid,
+                    vrsMode == ocu_vrs_gaze::Mode::EyeTracked ? oovr_global_configuration.VrsEyeCompatibilityMode() : oovr_global_configuration.VrsCompatibilityMode(),
+                    customEyeRates, profileRates, horizontalScale, blackout.mask}, centers, captureDiagnostics)) {
+            DisarmSceneVRS(); s_vrsPatternReady = false;
+            OOVR_LOG_LIMITEDF(5000, "RDM handoff v2: context/geometry/ownership guide unavailable for this frame");
+            return;
+        }
+        s_densityMaskHookManager = &densityMaskManager;
+		if (s_lastBackend != 1) {
+			OOVR_LOG("Foveation backend: cross-vendor Radial Density Mask");
+			s_lastBackend = 1;
+		}
+	}
+	if (!RDMRenderScope::SetDrawBoundaryCallback(context, &CheckFoveationMenuBeforeDraw)) {
+		DisarmSceneVRS();
+		vrsManager.Disable();
+		s_vrsPatternReady = false;
+		OOVR_LOG_LIMITEDF(5000, "Foveation: menu draw guard unavailable; scene foveation withheld");
+		return;
+	}
+	if (blackout.Active() && !ocu_effect_foveation::GetState().LatchBlackout(blackout)) {
+		DisarmSceneVRS();
+		densityMaskManager.EndFrame();
+		vrsManager.Disable();
+		s_vrsPatternReady = false;
+		return;
+	}
+	s_vrsPatternReady = true;
+	if (blackout.Active())
+		OOVR_LOG_LIMITEDF(5000, "Foveation blackout culling armed: backend=%s guard=%.1fpx; final mask latched to rendered frame",
+		    useHardwareVrs ? "VRS" : "RDM", blackout.mask.guardPixels);
+
+	if (!s_vrsInitialFrameDone) {
+		OOVR_LOG("Foveation menu-draw-guard-v1: popup/pause protection at frame admission and before scene draws");
+		OOVR_LOGF("Foveation: first pre-render stereo atlas armed — target %dx%d, eye regions %dx%d + %dx%d",
+		    s_vrsRenderWidth[0], s_vrsRenderHeight[0],
+		    s_vrsEyeRegion[0].width, s_vrsEyeRegion[0].height,
+		    s_vrsEyeRegion[1].width, s_vrsEyeRegion[1].height);
+		s_vrsInitialFrameDone = true;
+	}
+}
 
 void DX11Compositor::ReleaseFsr3PostAASRVs()
 {
@@ -7044,22 +7853,50 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 
 	// Copy the source to the destination image
 	// Use SOURCE texture dimensions for region (not swapchain — they differ when FSR upscales)
-	D3D11_BOX sourceRegion;
-	if (bounds) {
-		uint32_t srcEyeW = (uint32_t)(srcDesc.Width * std::fabs(bounds->uMax - bounds->uMin));
-		uint32_t srcEyeH = srcDesc.Height;
-		sourceRegion.left = (uint32_t)(bounds->uMin * srcDesc.Width);
-		sourceRegion.right = sourceRegion.left + srcEyeW;
-		sourceRegion.top = 0;
-		sourceRegion.bottom = srcEyeH;
-	} else {
-		sourceRegion.left = 0;
-		sourceRegion.right = srcDesc.Width;
-		sourceRegion.top = 0;
-		sourceRegion.bottom = srcDesc.Height;
+	D3D11_BOX sourceRegion{};
+	if (!ResolveSubmittedTextureRegion(srcDesc, bounds, sourceRegion))
+		OOVR_ABORTF("Invalid submitted eye texture region");
+	float menuEyeUV[4] = {0, 0, 1, 1};
+	bool menuRestoredInInput = false;
+	if (!isOverlay && s_menuLayerRenderer.HasLayer()) {
+		D3D11_VIEWPORT fullOutput{0, 0, float(createInfo.width), float(createInfo.height), 0, 1};
+		const UINT half = s_menuRenderWidth / 2, eyeLeft = UINT(s_currentEyeIdx) * half;
+		const bool sameAtlas = src == s_menuAdmittedTexture.Get() &&
+		    srcDesc.Width == s_menuRenderWidth && srcDesc.Height == s_menuRenderHeight;
+		if (sameAtlas && sourceRegion.left >= eyeLeft && sourceRegion.right <= eyeLeft + half) {
+			menuEyeUV[0] = float(sourceRegion.left - eyeLeft) / half;
+			menuEyeUV[1] = float(sourceRegion.top) / s_menuRenderHeight;
+			menuEyeUV[2] = float(sourceRegion.right - eyeLeft) / half;
+			menuEyeUV[3] = float(sourceRegion.bottom) / s_menuRenderHeight;
+		} else {
+			// Preserve this frame per-eye even if another renderer switched to
+			// separate eye textures. Do not squeeze a stereo atlas into one eye.
+			s_menuLayerPresentationFailed = true;
+			OOVR_LOG("Menu separation v1: submit layout changed; finishing retained UI per-eye, subsequent capture disabled");
+		}
+		if (!s_menuLayerRenderer.CanComposite(context, swapchain_rtvs[currentIndex], fullOutput)) {
+			// Repair only this submitted eye before filtering. The other eye
+			// retains its own layer until its submission, including split textures.
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> sourceView;
+			HRESULT result = device->CreateRenderTargetView(src, nullptr, &sourceView);
+			if (FAILED(result)) {
+				DxgiFormatInfo format{};
+				if (GetFormatInfo(srcDesc.Format, format)) {
+					D3D11_RENDER_TARGET_VIEW_DESC view{};
+					view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+					view.Format = texture->eColorSpace == vr::ColorSpace_Linear ? format.linear : format.srgb;
+					result = device->CreateRenderTargetView(src, &view, &sourceView);
+				}
+			}
+			D3D11_VIEWPORT sourceViewport{float(sourceRegion.left), float(sourceRegion.top),
+			    float(sourceRegion.right - sourceRegion.left), float(sourceRegion.bottom - sourceRegion.top), 0, 1};
+			menuRestoredInInput = SUCCEEDED(result) && s_menuLayerRenderer.Composite(context, sourceView.Get(),
+			    s_currentEyeIdx, sourceViewport, false, menuEyeUV, true);
+			s_menuLayerPresentationFailed = true;
+			OOVR_LOGF("Menu separation v1: output contract changed; eye=%d input restored=%d; subsequent capture disabled",
+			    s_currentEyeIdx, menuRestoredInInput);
+		}
 	}
-	sourceRegion.front = 0;
-	sourceRegion.back = 1;
 
     if(!isOverlay&&RenderOnlyRequested()&&s_renderOnlyPairSelected&&s_pBridge&&
         s_renderOnlySequence==s_pBridge->afwControlSequence&&s_currentEyeIdx!=(s_renderOnlySequence&1u)){
@@ -7119,6 +7956,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 	}
 #endif
 
+	bool copiedWithVerticalFlip = false;
 	// Bounds describe an inverted image so copy texture using pixel shader inverting on copy
 	if (bounds && bounds->vMin > bounds->vMax && oovr_global_configuration.InvertUsingShaders() && !swapchain_rtvs.empty()) {
 		auto* src = (ID3D11Texture2D*)texture->handle;
@@ -7166,6 +8004,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 		context->IAGetPrimitiveTopology(&currTopology);
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		context->Draw(4, 0);
+		copiedWithVerticalFlip = true;
 		context->IASetPrimitiveTopology(currTopology);
 
 		if (numViewPorts)
@@ -8665,6 +9504,47 @@ void CS(uint3 id : SV_DispatchThreadID) {
         TraceSubmittedStage(afw_submitted_color::Stage::XR,device,context,s_currentEyeIdx,
             imagesHandles[currentIndex].texture,submittedBox,resources,static_cast<DXGI_FORMAT>(createInfo.format));
     }
+	// Fill deliberately omitted pixels after every filter, in the acquired eye
+	// itself. A newer gaze sample or unavailable overlay must not expose them.
+	const auto blackout = ocu_effect_foveation::GetState().ReadBlackout();
+	if (!isOverlay && blackout.Active()) {
+		D3D11_VIEWPORT viewport{};
+		viewport.Width = float(bounds && s_fsr3ViewportW > 0 ? s_fsr3ViewportW : createInfo.width);
+		viewport.Height = float(bounds && s_fsr3ViewportH > 0 ? s_fsr3ViewportH : createInfo.height);
+		viewport.MaxDepth = 1.f;
+		// Match the physical row inversion above. Swapping OpenXR FOV angles
+		// without flipping the copied texture leaves scene UV coordinates intact.
+		if (!s_blackoutRenderer.Apply(context, swapchain_rtvs[currentIndex], blackout,
+		        s_currentEyeIdx, viewport, copiedWithVerticalFlip)) {
+			// This image already contains omissions. Hide it and render complete
+			// frames thereafter if presentation resources fail unexpectedly.
+			const float black[4] = {0.f, 0.f, 0.f, 1.f};
+			Microsoft::WRL::ComPtr<ID3D11Predicate> predicate;
+			BOOL predicateValue = FALSE;
+			context->GetPredication(&predicate, &predicateValue);
+			context->SetPredication(nullptr, FALSE);
+			context->ClearRenderTargetView(swapchain_rtvs[currentIndex], black);
+			context->SetPredication(predicate.Get(), predicateValue);
+			s_blackoutPresentationFailed = true;
+			OOVR_LOG("Foveation blackout presentation failed; image hidden and subsequent scene culling disabled");
+		}
+	}
+
+	// UI bypasses reconstruction, sharpening and the scene's foveation blackout.
+	// The viewport can be render-sized during a temporal warmup/failure; fit the
+	// retained layer to that actual viewport rather than cropping menu corners.
+	if (!isOverlay && s_menuLayerRenderer.HasLayer() && !menuRestoredInInput) {
+		D3D11_VIEWPORT menuViewport{};
+		menuViewport.Width = float(bounds && s_fsr3ViewportW ? s_fsr3ViewportW : createInfo.width);
+		menuViewport.Height = float(bounds && s_fsr3ViewportH ? s_fsr3ViewportH : createInfo.height);
+		menuViewport.MaxDepth = 1.f;
+		if (!s_menuLayerRenderer.Composite(context, swapchain_rtvs[currentIndex], s_currentEyeIdx,
+		        menuViewport, copiedWithVerticalFlip, menuEyeUV)) {
+			s_menuLayerPresentationFailed = true;
+			OOVR_LOG("Menu separation v1: output composition failed; subsequent frames retain native menu draws");
+		}
+	}
+
 	// Release the swapchain - OpenXR will use the last-released image in a swapchain
 	// No manual Flush() needed — xrReleaseSwapchainImage handles GPU synchronization internally.
     if(!isOverlay)OCUAFWFinishedFrameTimingV1(afw_finished_timing::Op::Upload,context,
@@ -8719,36 +9599,39 @@ void DX11Compositor::InvokeCubemap(const vr::Texture_t* textures)
 void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::VRTextureBounds_t* ptrBounds,
     vr::EVRSubmitFlags submitFlags, XrCompositionLayerProjectionView& layer)
 {
+	// Capture is game-only. Seal the stereo layer before any submit-time draws.
+	RDMRenderScope::SetDrawInterceptor(nullptr, nullptr);
+	// All game-side effects must already be complete before the first Submit.
+	// Prevent later compositor/overlay work from consuming an old active profile.
+	ocu_effect_foveation::Clear();
+	const vr::Texture_t* gameTexture = texture;
 #if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
 	// Reset upscaler viewport crop — set by FSR3/DLSS dispatch if it runs this frame
 	s_fsr3ViewportW = 0;
 	s_fsr3ViewportH = 0;
 #endif
 
-	// ── VRS: lazy-init on dxcomp only, then disable before our post-processing shaders ──
-	VRSManager* vrsMgr = nullptr;
-	if (BaseCompositor::dxcomp) {
-		vrsMgr = BaseCompositor::dxcomp->GetVRSManager();
-		// Always clear a previously applied pattern before OCU post-processing,
-		// including after both modes are disabled by an INI hot reload.
-		if (vrsMgr && vrsMgr->IsAvailable())
-			vrsMgr->Disable();
-
-		// Lazy-init only when Eye Tracking or Fixed was explicitly requested.
-		if (vrsMgr && oovr_global_configuration.VrsAnyEnabled() && !vrsMgr->IsAvailable()) {
-			if (vrsMgr->Initialize(BaseCompositor::dxcomp->GetDevice())) {
-				OOVR_LOG("VRS: NVIDIA Variable Rate Shading initialized (lazy, on dxcomp)");
-			} else {
-				OOVR_LOG("VRS: Not available (requires NVIDIA RTX or GTX 16xx series)");
-			}
-		}
-		if (vrsMgr && vrsMgr->IsAvailable() && oovr_global_configuration.VrsAnyEnabled()) {
-			vrsMgr->Disable();
-		} else {
-			vrsMgr = nullptr;
-			s_vrsPatternReady = false;
-			s_vrsHasSmoothedGaze = false;
-		}
+	// VRS was bound at WaitGetPoses, before Skyrim rendered this frame. Clear it
+	// before OCU's compositor/upscaler passes so coarse shading never touches UI,
+	// motion/depth processing, or the OpenXR submission copy.
+	if (s_vrsFrameArmed && s_vrsHookManager) {
+		const auto shaders = ocu_vrs_guard::Counts();
+		OOVR_LOG_LIMITEDF(5000, "VRS coverage guard v1 terrain-depth-guard-v1 frame: source=%s sceneBindings=%u coarseStateChanges=%u fullRateStateChanges=%u unclassifiedStateChanges=%u terrainDepthStateChanges=%u capturedShaders=(compatible=%llu protected=%llu unknown=%llu terrainDepth=%llu)",
+		    s_vrsSceneScope.UsesDepth() ? "main-depth" : "submitted-color fallback", s_vrsSceneBindings,
+		    s_vrsCoarseBindings, s_vrsProtectedBindings, s_vrsUnclassifiedBindings, s_vrsTerrainDepthBindings,
+		    (unsigned long long)shaders.compatible, (unsigned long long)shaders.protectedShaders,
+		    (unsigned long long)shaders.unclassified, (unsigned long long)shaders.rasterDepthTextureLoad);
+		const auto alpha = s_vrsAlphaCoverageScope.Stats();
+		OOVR_LOG_LIMITEDF(5000, "VRS cutout-material-guard-v1 frame: depthDraws=%u materials=%u protectedDraws=%u stateQueries=%u resets=%u unknownCommandLists=%u untrackedDepthDraws=%u ambiguousDraws=%u",
+		    alpha.depthDraws, alpha.materials, alpha.protectedDraws, alpha.stateQueries, alpha.resets,
+		    alpha.unknownCommandLists, alpha.untrackedDepthDraws, alpha.ambiguousDraws);
+	}
+	DisarmSceneVRS();
+	if (vrsManager.IsAvailable())
+		vrsManager.Disable();
+	if (!oovr_global_configuration.VrsAnyEnabled()) {
+		s_vrsPatternReady = false;
+		s_vrsHasSmoothedGaze = false;
 	}
 
 	// Set current eye index for FSR radius matching (inner Invoke reads this)
@@ -8757,6 +9640,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	// A stale normal-DLSS output must never be mistaken for this submitted eye.
 	s_dlssMainOutputFresh[s_currentEyeIdx] = false;
 #endif
+    LogRDMFrame(densityMaskManager, rdmDiagnosticSchedule.ConsumeReport());
 
 #if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
     if (!isOverlay) {
@@ -8777,7 +9661,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	// resources twice per frame when all of those features are disabled.
 	bool bridgeResourcesNeeded = oovr_global_configuration.ASWEnabled() ||
 	    oovr_global_configuration.AFWEnabled() || oovr_global_configuration.AFWSourceCanvasTest() || NativeReferenceRequested() || RenderOnlyRequested() ||
-	    g_aswProvider != nullptr ||
+	    g_aswProvider != nullptr || g_dapaProvider != nullptr ||
 	    (g_spaceWarpProvider && g_spaceWarpProvider->IsReady());
 #ifdef OC_HAS_FSR3
 	bridgeResourcesNeeded = bridgeResourcesNeeded || Fsr3TemporalRequested();
@@ -8886,7 +9770,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 			// skipped and nothing resolves the sub-pixel jitter — the game would render jittered
 			// frames that never get reconstructed, showing as shimmer/jitter while moving.
 			if (!oovr_global_configuration.MotionVectorsEnabled()
-			    || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen))) {
+			    || s_menuJitterPaused || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen))) {
 				g_fsr3JitterEnabled = false;
 				s_temporalJitterSubmittedEyeMask = 0;
 			} else {
@@ -8915,7 +9799,7 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	// ── DLSS: save jitter and enable on left eye ──
 	if (oovr_global_configuration.DlssEnabled()
 	    && s_dlssUpscaler && s_dlssUpscaler->IsReady()) {
-		if (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen)) {
+		if (s_menuJitterPaused || (s_pBridge && (s_pBridge->isMainMenu || s_pBridge->isLoadingScreen))) {
 			g_fsr3JitterEnabled = false;
 			s_temporalJitterSubmittedEyeMask = 0;
 		} else {
@@ -8946,10 +9830,10 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	}
 #endif
 
-	// OCU warp provider: lazy-init for temporal ASW or spatial AFW.
+	// Accepted AFW provider; upstream DAPA initializes independently below.
 	// The bridge MV texture currently supplies the render dimensions even though
 	// the first AFW shader only samples color and depth.
-	if (oovr_global_configuration.ASWEnabled() || oovr_global_configuration.AFWEnabled()) {
+	if (oovr_global_configuration.AFWEnabled()) {
 		OpenRenderTargetBridge();
 		if (!g_aswProvider && bridgeResourcesReady) {
 			// Get eye resolution — use display-res when upscaler is active so
@@ -9039,6 +9923,30 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 #endif
 					}
 				}
+			}
+		}
+	}
+
+	// OCU ASW: lazy-init (needs bridge MV for texture dimensions + eye resolution)
+	if (oovr_global_configuration.ASWEnabled() && !oovr_global_configuration.AFWEnabled()) {
+		OpenRenderTargetBridge();
+		if (!g_dapaProvider && bridgeResourcesReady) {
+			// Start at the submitted eye size; CacheFrame adapts to later size changes.
+			auto* src = (ID3D11Texture2D*)texture->handle;
+			D3D11_TEXTURE2D_DESC srcDesc;
+			D3D11_BOX submittedRegion = {};
+			if (SafeGetTextureDesc(src, &srcDesc)
+			    && ResolveSubmittedTextureRegion(srcDesc, ptrBounds, submittedRegion)) {
+				uint32_t renderEyeW = submittedRegion.right - submittedRegion.left;
+				uint32_t renderEyeH = submittedRegion.bottom - submittedRegion.top;
+                g_dapaProvider = new DapaProvider();
+                if (!g_dapaProvider->Initialize(device, renderEyeW, renderEyeH)) {
+                    OOVR_LOG("DAPA: initialization failed — disabling");
+                    delete g_dapaProvider;
+                    g_dapaProvider = nullptr;
+                } else {
+                    OOVR_LOG("DAPA: Using PC-side depth/parallax reprojection");
+                }
 			}
 		}
 	}
@@ -10033,6 +10941,198 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 		g_aswProvider->InvalidateCachedFrame();
 	}
 
+	// UI color is not a world-depth surface. Suspend DAPA for every gameplay
+	// menu as well as loading/main, including menus that do not pause simulation.
+	if (g_dapaProvider)
+		g_dapaProvider->SetPaused(OCBridge_DapaMenuPaused());
+
+	// Reset optional per-view extension data before the current frame is assembled.
+
+
+	// OCU ASW: cache frame data (color + MV + depth + pose) for warping
+	// A menu pause invalidates the previous pair and forbids caching menu color.
+	if (g_dapaProvider && g_dapaProvider->IsReady()
+	    && g_dapaProvider->IsInjectionWanted() // auto-native: no injection → skip cache copies
+	    && bridgeResourcesReady && bridgeResources.mvTexture
+	    && !g_dapaProvider->IsPaused()
+	    && ValidateBridgeTexture(bridgeResources.mvTexture, "ASW-MV")) {
+
+		auto* mvTex = bridgeResources.mvTexture;
+		auto* depthTex = bridgeResources.depthTexture;
+		if (depthTex && !ValidateBridgeTexture(depthTex, "ASW-Depth"))
+			depthTex = nullptr;
+
+		D3D11_TEXTURE2D_DESC mvDesc;
+		bool mvDescOk = SafeGetTextureDesc(mvTex, &mvDesc);
+
+		if (mvDescOk) {
+			uint32_t mvEyeW = mvDesc.Width / 2;
+			int eyeIdx = s_currentEyeIdx;
+
+			// Build per-eye MV region (bridge texture is stereo-combined)
+			D3D11_BOX mvRegion = {};
+			mvRegion.left = eyeIdx * mvEyeW;
+			mvRegion.right = mvRegion.left + mvEyeW;
+			mvRegion.top = 0;
+			mvRegion.bottom = mvDesc.Height;
+			mvRegion.front = 0;
+			mvRegion.back = 1;
+
+			ID3D11Texture2D* colorSrc = (ID3D11Texture2D*)texture->handle;
+			D3D11_TEXTURE2D_DESC colorDesc;
+			D3D11_BOX colorRegion = {};
+			const bool colorFlipV = ptrBounds && ptrBounds->vMin > ptrBounds->vMax;
+
+#ifdef OC_HAS_FSR3
+			// Warp-source selection, gated on motion vectors:
+			//  - MV OFF: warp the FSR3 display-res output (crisp). No temporal MVs means
+			//    no warp-of-warp, so caching the already-upscaled frame is safe and sharp.
+			//  - MV ON: DON'T cache the upscaled output — fall through to the render-res game
+			//    frame (colorSrc stays texture->handle) so ASW warps the pre-upscale image and
+			//    the runtime upscales the warp. Softer, but it breaks the double-image
+			//    (warp-of-warp) that only occurs when FSR3 temporal MVs are active.
+			if (!oovr_global_configuration.MotionVectorsEnabled()
+			    && !colorFlipV
+			    && s_fsr3Upscaler && s_fsr3Upscaler->IsReady()
+			    && oovr_global_configuration.FsrEnabled()) {
+				ID3D11Texture2D* fsr3Out = s_fsr3Upscaler->GetOutputDX11(eyeIdx);
+				if (fsr3Out) {
+					colorSrc = fsr3Out;
+					if (SafeGetTextureDesc(colorSrc, &colorDesc)) {
+						colorRegion = { 0, 0, 0, colorDesc.Width, colorDesc.Height, 1 };
+					}
+				}
+			}
+#endif
+			if (colorRegion.right == 0 && SafeGetTextureDesc(colorSrc, &colorDesc)) {
+				ResolveSubmittedTextureRegion(colorDesc, ptrBounds, colorRegion);
+			}
+
+			// Extract bridge depth (R24G8_TYPELESS) to R32F via compute shader.
+			// CopySubresourceRegion silently produces zeros for depth-stencil textures
+			// due to GPU-internal depth compression. SRV read via CS works correctly.
+			ID3D11Texture2D* aswDepthSrc = nullptr;
+			D3D11_BOX depthRegion = {};
+			if (depthTex) {
+				D3D11_TEXTURE2D_DESC depthDesc;
+				if (SafeGetTextureDesc(depthTex, &depthDesc)) {
+					if (EnsureDepthExtractResources(device, depthDesc.Width, depthDesc.Height)) {
+						uint32_t depthEyeW = depthDesc.Width / 2;
+						depthRegion.left = eyeIdx * depthEyeW;
+						depthRegion.right = depthRegion.left + depthEyeW;
+						depthRegion.top = 0;
+						depthRegion.bottom = depthDesc.Height;
+						depthRegion.front = 0;
+						depthRegion.back = 1;
+
+						// Extract main depth (overwrites s_depthR32F)
+						auto* depthSRV = GetOrCreateDepthSRV(device, depthTex,
+						    depthDesc.Format, depthDesc.Width, depthDesc.Height);
+						if (depthSRV && ExtractDepthToR32F(context, depthSRV,
+						        depthDesc.Width, depthDesc.Height)) {
+							aswDepthSrc = s_depthR32F;
+						}
+					}
+				}
+			}
+
+			bool aswEyeCached = false;
+			if (!aswDepthSrc) {
+				g_dapaProvider->InvalidateCachedFrame();
+				static int s_aswNoDepthLog = 0;
+				if (s_aswNoDepthLog++ < 5)
+					OOVR_LOGF("ASW: skipping cache for eye %d because depth extraction is unavailable", eyeIdx);
+			} else if (colorRegion.right <= colorRegion.left || colorRegion.bottom <= colorRegion.top) {
+				g_dapaProvider->InvalidateCachedFrame();
+				static int s_aswBadColorRegionLog = 0;
+				if (s_aswBadColorRegionLog++ < 5)
+					OOVR_LOGF("ASW: skipping cache for eye %d because submitted texture bounds are invalid", eyeIdx);
+			} else {
+				// Hold ownership before the first COM method and through the queued
+				// copy. AddRef after reading an unprotected pointer is already too late.
+				DapaMaskBridge::Access<OCRenderTargetBridge> mask(
+				    s_pBridge.Get(), DapaMaskBridge::AccessMode::Read);
+				const bool samePair = eyeIdx == 0 ||
+				    (s_dapaMaskCacheFrame == mask.Frame() &&
+				        s_dapaMaskCacheConflicts == mask.ConflictSerial());
+				if (mask.Clean() && samePair) {
+					aswEyeCached = g_dapaProvider->CacheFrame(eyeIdx, context,
+					    colorSrc, &colorRegion,
+					    colorFlipV,
+					    mvTex, &mvRegion,
+					    aswDepthSrc, &depthRegion,
+					    layer.pose, layer.fov,
+					    g_fsr3CameraNear, g_fsr3CameraFar,
+					    reinterpret_cast<ID3D11Texture2D*>(mask.Texture()),
+					    ocu_effect_foveation::GetState().ReadBlackout());
+					// A missed owned draw while we held the lease poisons this pair.
+					// Never turn a partially protected player into a synthetic frame.
+					aswEyeCached = aswEyeCached && mask.Clean();
+				}
+				if (eyeIdx == 0) {
+					s_dapaMaskCacheFrame = aswEyeCached ? mask.Frame() : 0;
+					s_dapaMaskCacheConflicts = mask.ConflictSerial();
+				}
+				if (!aswEyeCached) {
+					g_dapaProvider->InvalidateCachedFrame();
+					if (!DapaMaskBridge::Supported(s_pBridge.Get())) {
+						OOVR_LOG_LIMITEDF(5000, "DAPA mask handoff unavailable: protocol=%u; matching runtime and SKSE plugin required",
+						    unsigned(s_pBridge->_padPreFP[0]));
+					} else {
+						OOVR_LOG_LIMITEDF(5000, "DAPA mask handoff: skipped incomplete eye=%d frame=%u; retrying next real frame",
+						    eyeIdx, mask.Frame());
+					}
+				}
+			}
+
+			// Only BeginVRSGameFrame recycles the producer mask under its lease.
+			// Geometry is per eye; actor position is sampled once per complete real pair.
+			// Do not mix NiCamera Z with actor XY: it includes tracked HMD movement.
+			if (aswEyeCached && s_pBridge->rssBasePtr) {
+				const auto* rss = reinterpret_cast<const uint8_t*>(
+				    static_cast<uintptr_t>(s_pBridge->rssBasePtr));
+				const float* view = reinterpret_cast<const float*>(rss + 0x3E0 + eyeIdx * 0x250 + 0x30);
+				const float* vp = reinterpret_cast<const float*>(rss + 0x3E0 + eyeIdx * 0x250 + 0x130);
+				g_dapaProvider->SetMotionGeometry(eyeIdx, view, vp);
+                DapaNativePlayerMotion::Camera camera{};
+                const auto* cameraData=rss+0x3E0+eyeIdx*0x250;
+                memcpy(camera.jittered,cameraData+0xB0,sizeof(camera.jittered));
+                memcpy(camera.current,cameraData+0x130,sizeof(camera.current));
+                memcpy(camera.previous,cameraData+0x170,sizeof(camera.previous));
+                memcpy(camera.position,rss+0x3A4+eyeIdx*12,sizeof(camera.position));
+                memcpy(camera.previousPosition,rss+0x3BC+eyeIdx*12,sizeof(camera.previousPosition));
+                g_dapaProvider->SetNativePlayerCamera(eyeIdx,camera,s_dapaMaskCacheFrame,xr_gbl->nextPredictedFrameTime);
+			}
+			if (aswEyeCached && eyeIdx == 1 && g_dapaProvider->HasCachedFrame()) {
+				if (s_pBridge->actorPosPtr) {
+					const auto* pos = reinterpret_cast<const float*>(
+					    static_cast<uintptr_t>(s_pBridge->actorPosPtr));
+					float turn = 0;
+					if (xr_rightStickX_action != XR_NULL_HANDLE && xr_session.get() != XR_NULL_HANDLE) {
+						XrActionStateGetInfo info = {XR_TYPE_ACTION_STATE_GET_INFO};
+						info.action = xr_rightStickX_action;
+						XrActionStateFloat state = {XR_TYPE_ACTION_STATE_FLOAT};
+						if (XR_SUCCEEDED(xrGetActionStateFloat(xr_session.get(), &info, &state)) && state.isActive)
+							turn = state.currentState;
+					}
+					const float yaw = s_pBridge->actorYawPtr ? *reinterpret_cast<const float*>(
+					    static_cast<uintptr_t>(s_pBridge->actorYawPtr)) : 0.0f;
+					g_dapaProvider->SampleLocomotionYaw(s_pBridge->actorYawPtr ? xr_gbl->nextPredictedFrameTime : 0, yaw, std::abs(turn) > 0.05f);
+					g_dapaProvider->SampleLocomotion(xr_gbl->nextPredictedFrameTime, {pos[0], pos[1], pos[2]});
+				} else {
+					g_dapaProvider->SampleLocomotionYaw(0, 0, false);
+					g_dapaProvider->SampleLocomotion(0, {});
+				}
+			}
+		} else {
+			g_dapaProvider->InvalidateCachedFrame();
+		}
+	} else if (g_dapaProvider && g_dapaProvider->IsReady()
+	    && g_dapaProvider->IsInjectionWanted()) {
+		// Any skipped eye makes the single-buffer stereo pair unusable.
+		g_dapaProvider->InvalidateCachedFrame();
+	}
+
 #if defined(OC_HAS_FSR3) || defined(OC_HAS_DLSS)
 	// After both eyes: compute NEXT frame's jitter and increment frame counter.
 	// This must happen AFTER both eyes have rendered and dispatched with the current jitter.
@@ -10075,12 +11175,13 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 	}
 #endif
 
-	// ── VRS: update projection centers and re-enable for the NEXT eye's rendering ──
-	if (vrsMgr && vrsMgr->IsAvailable() && oovr_global_configuration.VrsAnyEnabled()) {
+	// Capture the actual submitted atlas and per-eye bounds. The next
+	// WaitGetPoses call consumes this geometry and binds one correctly-sized VRS
+	// resource before Skyrim draws either eye of the following frame.
+	if (oovr_global_configuration.VrsAnyEnabled()) {
 		int eyeIdx = (eye == XruEyeLeft) ? 0 : 1;
-		const bool menuOpen = OCBridge_MenuState() == 1;
 
-		// Extract projection center from this eye's FOV
+		// Extract this eye's optical center from its asymmetric OpenXR FOV.
 		float tanL = tanf(layer.fov.angleLeft);
 		float tanR = tanf(layer.fov.angleRight);
 		float tanU = tanf(layer.fov.angleUp);
@@ -10089,91 +11190,58 @@ void DX11Compositor::Invoke(XruEye eye, const vr::Texture_t* texture, const vr::
 		s_vrsTanR[eyeIdx] = tanR;
 		s_vrsTanU[eyeIdx] = tanU;
 		s_vrsTanD[eyeIdx] = tanD;
-		s_vrsProjX[eyeIdx] = (-tanL) / (tanR - tanL);
-		s_vrsProjY[eyeIdx] = tanU / (tanU - tanD);
+		s_vrsOpticalX[eyeIdx] = (-tanL) / (tanR - tanL);
+		s_vrsOpticalY[eyeIdx] = tanU / (tanU - tanD);
 
-		// On left eye, record the single-eye texture dimensions
-		if (eyeIdx == 0) {
-			auto* src = (ID3D11Texture2D*)texture->handle;
-			D3D11_TEXTURE2D_DESC desc;
-			src->GetDesc(&desc);
-			D3D11_BOX submittedRegion = {};
-			if (ResolveSubmittedTextureRegion(desc, ptrBounds, submittedRegion)) {
-				s_vrsEyeW = submittedRegion.right - submittedRegion.left;
-				s_vrsEyeH = submittedRegion.bottom - submittedRegion.top;
+		auto* vrsSource = (ID3D11Texture2D*)gameTexture->handle;
+		D3D11_TEXTURE2D_DESC vrsSourceDesc{};
+		vrsSource->GetDesc(&vrsSourceDesc);
+		D3D11_BOX vrsSubmittedRegion{};
+		if (ResolveSubmittedTextureRegion(vrsSourceDesc, ptrBounds, vrsSubmittedRegion)) {
+			s_vrsRenderWidth[eyeIdx] = (int)vrsSourceDesc.Width;
+			s_vrsRenderHeight[eyeIdx] = (int)vrsSourceDesc.Height;
+			s_vrsRenderTexture[eyeIdx] = vrsSource;
+			s_vrsEyeRegion[eyeIdx] = {
+				(int)vrsSubmittedRegion.left,
+				(int)vrsSubmittedRegion.top,
+				(int)(vrsSubmittedRegion.right - vrsSubmittedRegion.left),
+				(int)(vrsSubmittedRegion.bottom - vrsSubmittedRegion.top)
+			};
+			s_vrsGeometryMask |= (std::uint8_t)(1u << eyeIdx);
+			static bool loggedVrsInput[2] = { false, false };
+			if (!loggedVrsInput[eyeIdx]) {
+				loggedVrsInput[eyeIdx] = true;
+				const float uMin = ptrBounds ? ptrBounds->uMin : 0.0f;
+				const float uMax = ptrBounds ? ptrBounds->uMax : 1.0f;
+				const float vMin = ptrBounds ? ptrBounds->vMin : 0.0f;
+				const float vMax = ptrBounds ? ptrBounds->vMax : 1.0f;
+				OOVR_LOGF(
+				    "VRS eye input %s: texture=%ux%u region=(%u,%u)-(%u,%u) bounds=(%.3f,%.3f,%.3f,%.3f) fovTan=(L%.4f,R%.4f,U%.4f,D%.4f) opticalUV=(%.4f,%.4f)",
+				    eyeIdx == 0 ? "left" : "right", vrsSourceDesc.Width, vrsSourceDesc.Height,
+				    vrsSubmittedRegion.left, vrsSubmittedRegion.top,
+				    vrsSubmittedRegion.right, vrsSubmittedRegion.bottom,
+				    uMin, uMax, vMin, vMax, tanL, tanR, tanU, tanD,
+				    s_vrsOpticalX[eyeIdx], s_vrsOpticalY[eyeIdx]);
 			}
+		} else {
+			s_vrsGeometryMask &= (std::uint8_t)~(1u << eyeIdx);
+			s_vrsRenderTexture[eyeIdx] = nullptr;
 		}
+	}
 
-		// After right eye (frame complete): update patterns for both eyes
-		if (eyeIdx == 1 && !menuOpen && s_vrsEyeW > 0 && s_vrsEyeH > 0) {
-			bool gazeUsed = false;
-			if (oovr_global_configuration.VrsEyeTracked()) {
-				if (BaseInput* input = GetUnsafeBaseInput()) {
-					XrVector3f gazeDirection{};
-					XrTime gazeSampleTime = 0;
-					if (input->SampleEyeGazeDirection(xr_gbl->nextPredictedFrameTime,
-					        gazeDirection, gazeSampleTime)) {
-						ocu_vrs_gaze::Center target[2];
-						gazeUsed = ocu_vrs_gaze::Project(gazeDirection.x, gazeDirection.y, gazeDirection.z,
-						               s_vrsTanL[0], s_vrsTanR[0], s_vrsTanU[0], s_vrsTanD[0], target[0]) &&
-						    ocu_vrs_gaze::Project(gazeDirection.x, gazeDirection.y, gazeDirection.z,
-						        s_vrsTanL[1], s_vrsTanR[1], s_vrsTanU[1], s_vrsTanD[1], target[1]);
-						if (gazeUsed) {
-							const XrDuration period = xr_gbl->nextPredictedFramePeriod.load(std::memory_order_acquire);
-							const float dt = period > 0 ? (float)((double)period / 1000000000.0) : (1.0f / 90.0f);
-							for (int gazeEye = 0; gazeEye < 2; ++gazeEye) {
-								s_vrsSmoothedGaze[gazeEye] = ocu_vrs_gaze::Smooth(
-								    s_vrsSmoothedGaze[gazeEye], target[gazeEye], dt, s_vrsHasSmoothedGaze);
-								s_vrsProjX[gazeEye] = s_vrsSmoothedGaze[gazeEye].x;
-								s_vrsProjY[gazeEye] = s_vrsSmoothedGaze[gazeEye].y;
-							}
-							s_vrsHasSmoothedGaze = true;
-						}
-					}
-				}
-			}
-			const auto vrsMode = ocu_vrs_gaze::SelectMode(
-			    oovr_global_configuration.VrsEyeTracked(),
-			    oovr_global_configuration.VrsFixedEnabled(), gazeUsed, menuOpen);
-			if (vrsMode != ocu_vrs_gaze::Mode::EyeTracked)
-				s_vrsHasSmoothedGaze = false;
-
-			static int s_lastVrsMode = -1;
-			const int modeValue = static_cast<int>(vrsMode);
-			if (modeValue != s_lastVrsMode) {
-				const char* modeName = vrsMode == ocu_vrs_gaze::Mode::EyeTracked ? "eye-tracked" :
-				    (vrsMode == ocu_vrs_gaze::Mode::Fixed ? "fixed-center (explicit)" :
-				                                              "off (Auto gaze unavailable; Fixed disabled)");
-				OOVR_LOGF("VRS mode: %s", modeName);
-				s_lastVrsMode = modeValue;
-			}
-
-			s_vrsPatternReady = vrsMode != ocu_vrs_gaze::Mode::Off;
-			if (s_vrsPatternReady) {
-				vrsMgr->SetProjectionCenters(s_vrsProjX[0], s_vrsProjY[0], s_vrsProjX[1], s_vrsProjY[1]);
-				vrsMgr->UpdatePatterns(s_vrsEyeW, s_vrsEyeH);
-			}
-
-			if (s_vrsPatternReady && !s_vrsInitialFrameDone) {
-				OOVR_LOGF("VRS: First frame complete — eye %dx%d, projL=(%.3f,%.3f) projR=(%.3f,%.3f)",
-				    s_vrsEyeW, s_vrsEyeH,
-				    s_vrsProjX[0], s_vrsProjY[0], s_vrsProjX[1], s_vrsProjY[1]);
-				s_vrsInitialFrameDone = true;
-			}
-		}
-
-		// After left eye submit: apply RIGHT eye VRS pattern for game's right eye rendering
-		// After right eye submit: apply LEFT eye VRS pattern for next frame's left eye rendering
-		// VRS is intentionally withheld from CSX/game menus. Disable() already ran
-		// before OCU post-processing, so this only controls the next game eye and
-		// cannot alter CSX render scale, ASW color/depth/MV, or swapchain bounds.
-		if (s_vrsPatternReady && !menuOpen) {
-			int nextEye = (eyeIdx == 0) ? 1 : 0;
-			vrsMgr->ApplyForEye(nextEye);
-		}
-		if (menuOpen) {
-			s_vrsHasSmoothedGaze = false;
-			s_vrsPatternReady = false;
+	// Keep a separate pair for UI capture: this must also work with foveation
+	// disabled. Full-eye external submissions never qualify as a stereo atlas.
+	if (OCUMenusUseTemporalUpscaling()) {
+		auto& submitted = s_menuSubmitted[s_currentEyeIdx];
+		submitted.texture = static_cast<ID3D11Texture2D*>(gameTexture->handle);
+		submitted.texture->GetDesc(&submitted.desc);
+		if (ResolveSubmittedTextureRegion(submitted.desc, ptrBounds, submitted.region)) {
+			submitted.outputWidth = createInfo.width;
+			submitted.outputHeight = createInfo.height;
+			s_menuSubmittedMask |= 1u << s_currentEyeIdx;
+		} else {
+			submitted = {};
+			s_menuSubmittedMask &= ~(1u << s_currentEyeIdx);
 		}
 	}
 

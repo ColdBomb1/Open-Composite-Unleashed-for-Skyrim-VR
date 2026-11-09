@@ -9,11 +9,15 @@
 #include "generated/GVRClientCore.gen.h"
 
 #include "Misc/Config.h"
+#include "Misc/EffectFoveationState.h"
+#include "Misc/PointerState.h"
 #include "Misc/debug_helper.h"
 #include "steamvr_abi.h"
 #include <functional>
+#include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
 
 // Specific to OCOVR
 #include "Drivers/Backend.h"
@@ -37,6 +41,32 @@ static uint32_t current_init_token = 1;
 static EVRApplicationType current_apptype;
 
 static alternativeCoreFactory_t alternativeCoreFactory = nullptr;
+// Once this process selects OCU, late plugin client-core requests must not
+// hand the running game over to a different runtime via apps-config.json.
+static std::atomic<bool> ocuClientCoreSelected{false};
+// Serialize the first preference read, native DLL load and direct OCU init.
+// An atomic OCU flag alone does not stop an in-flight native preference read
+// from loading SteamVR after another caller has selected OCU.
+static std::mutex clientCoreRoutingMutex;
+static thread_local bool selectingClientCore = false;
+
+struct ClientCoreSelectionScope {
+	ClientCoreSelectionScope() { selectingClientCore = true; }
+	~ClientCoreSelectionScope() { selectingClientCore = false; }
+};
+
+static bool SelectOCUClientCoreForInit()
+{
+	// Loading a native runtime can call back through a plugin on this thread.
+	// Reject that recursive selection instead of deadlocking on our mutex.
+	if (selectingClientCore)
+		return false;
+	std::lock_guard<std::mutex> routeLock(clientCoreRoutingMutex);
+	if (alternativeCoreFactory)
+		return false;
+	ocuClientCoreSelected.store(true, std::memory_order_release);
+	return true;
+}
 
 OC_NORETURN void ERR(string msg)
 {
@@ -86,7 +116,8 @@ VR_INTERFACE void* VR_CALLTYPE VR_GetGenericInterface(const char* interfaceVersi
 
 	if (!running) {
 		OOVR_LOGF("[INFO] VR_GetGenericInterface called while OOVR not running, setting error=NotInitialized, for interfaceVersion=%s", interfaceVersion);
-		*error = VRInitError_Init_NotInitialized;
+		if (error)
+			*error = VRInitError_Init_NotInitialized;
 		return NULL;
 	}
 
@@ -267,6 +298,9 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal(EVRInitError* peError, EVRAppl
 
 VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApplicationType eApplicationType, const char* pStartupInfo)
 {
+#ifdef _WIN32
+	OOVR_LOGF("OpenVR init request: appType=%d running=%d caller=%s", int(eApplicationType), int(running), GetCallerModulePath(_ReturnAddress()));
+#endif
 	BaseClientCore::appType = eApplicationType;
 	*peError = VRInitError_None;
 
@@ -324,6 +358,11 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApp
 
 	if (running)
 		ERR("Cannot init VR: Already running!");
+	if (!SelectOCUClientCoreForInit()) {
+		OOVR_LOG("OpenVR init refused: this process already selected the alternative runtime client core");
+		*peError = VRInitError_Init_AlreadyRunning;
+		return 0;
+	}
 
 #ifndef OC_XR_PORT
 	ovr::Setup();
@@ -335,46 +374,20 @@ success:
 	running = true;
 
 	// TODO seperate this from the rest of dllmain
-	BackendManager::Create(DrvOpenXR::CreateOpenXRBackend());
+	auto* backend = DrvOpenXR::CreateOpenXRBackend();
+	if (!backend) {
+		running = false;
+		*peError = VRInitError_Init_Internal;
+		return 0;
+	}
+	BackendManager::Create(backend);
 
 	return current_init_token;
 }
 
 VR_INTERFACE bool VR_CALLTYPE VR_IsHmdPresent()
 {
-	// If we're already running, then Oculus's implementation fails with XR_ERROR_RUNTIME_FAILURE
-	if (running)
-		return true;
-
-	// At this point, we should NOT be running OpenXR, so setup a new session just for this
-	OOVR_FALSE_ABORT(xr_instance == XR_NULL_HANDLE);
-
-	// FIXME copied from DrvOpenXR
-	XrApplicationInfo appInfo{};
-	DrvOpenXR::GetXRAppName(appInfo.applicationName);
-	appInfo.applicationVersion = 1;
-	appInfo.apiVersion = XR_CURRENT_API_VERSION;
-	XrInstanceCreateInfo createInfo{ XR_TYPE_INSTANCE_CREATE_INFO };
-	createInfo.applicationInfo = appInfo;
-	XrInstance tmp_instance;
-	OOVR_FAILED_XR_ABORT(xrCreateInstance(&createInfo, &tmp_instance));
-
-	XrSystemGetInfo systemInfo{};
-	systemInfo.type = XR_TYPE_SYSTEM_GET_INFO;
-	systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
-	XrSystemId id;
-	XrResult res = xrGetSystem(tmp_instance, &systemInfo, &id);
-
-	OOVR_FAILED_XR_ABORT(xrDestroyInstance(tmp_instance));
-
-	if (res == XR_SUCCESS)
-		return true;
-
-	if (res == XR_ERROR_FORM_FACTOR_UNAVAILABLE || res == XR_ERROR_FORM_FACTOR_UNSUPPORTED)
-		return false;
-
-	// Something else went wrong
-	OOVR_ABORTF("Failed to probe for OpenXR systems: return status %d", res);
+	return DrvOpenXR::IsHmdPresent();
 }
 
 // Necessary for Proton games on Linux: https://github.com/ValveSoftware/Proton/blob/22f40122788d5f65389f59144705309ce9d6d403/vrclient_x64/vrclient_x64/vrclient_main.c#L267
@@ -404,6 +417,7 @@ VR_INTERFACE const char* VR_CALLTYPE VR_RuntimePath()
 // Isolated so the SEH wrapper below contains no C++ objects requiring unwinding (MSVC C2712).
 static void ShutdownInternalImpl()
 {
+	ocu_effect_foveation::Clear();
 	// Reset interfaces
 	// Do this first, while the OVR session is still available in case they
 	//  need to use it for cleanup.
@@ -434,11 +448,18 @@ static unsigned long ShutdownInternalGuarded()
 
 VR_INTERFACE void VR_CALLTYPE VR_ShutdownInternal()
 {
+	// Keep this scope outside ShutdownInternalGuarded: its SEH recovery can
+	// bypass destructors inside foreign teardown calls compiled with /EHsc.
+	HmdPresenceState::RuntimeCall presenceCall(DrvOpenXR::PresenceState());
+	DrvOpenXR::PresenceState().Publish(false);
 	OOVR_LOG("OpenComposite shutdown");
 
 #ifdef _WIN32
 	unsigned long ec = ShutdownInternalGuarded();
 	if (ec != 0) {
+		// Teardown may have invalidated handles or loader trampolines before
+		// faulting. Later presence queries must not enter that runtime again.
+		DrvOpenXR::PresenceState().Quarantine();
 		OOVR_LOGF("VR_ShutdownInternal: swallowed exception 0x%08lX during XR teardown "
 		          "(likely a foreign OpenXR API layer unloading early); exit continues cleanly.", ec);
 	}
@@ -457,6 +478,38 @@ VR_INTERFACE void VR_CALLTYPE VR_ShutdownInternal()
 // release, 4=spell release (fire-and-forget), 5=concentration stream tick
 // (sent repeatedly while streaming; low amplitude reads as steady rumble).
 // durationMicros is clamped to 400ms.
+// Query the resolved policy, including runtime/app/extended INI precedence.
+// SKSE reads this at startup; it must not reparse a different INI itself.
+extern "C" __declspec(dllexport) int OCU_DebugLoggingEnabled()
+{
+	return oovr_global_configuration.DebugLogging() ? 1 : 0;
+}
+
+// Optional effect-quality data only: querying does not enable VRS, RDM,
+// upscaling or a CSX/Open Shaders/ENB feature.
+extern "C" __declspec(dllexport) std::uint32_t OCU_GetEffectFoveationV1(
+    std::uint32_t requestedVersion, std::uint32_t outputBytes,
+    ocu_effect_foveation::Snapshot* output)
+{
+	return static_cast<std::uint32_t>(ocu_effect_foveation::GetState().Query(
+	    requestedVersion, outputBytes, output));
+}
+
+extern "C" __declspec(dllexport) std::uint32_t OCU_GetPointerStateV1(
+    std::uint32_t version, std::uint32_t bytes, ocu_pointer::Snapshot* output)
+{
+    return static_cast<std::uint32_t>(ocu_pointer::GetPointerState().Query(
+        version, bytes, output, ocu_pointer::PointerClockTicks()));
+}
+
+extern "C" __declspec(dllexport) std::uint32_t OCU_UpdatePointerLeaseV1(
+    std::uint32_t version, std::uint32_t bytes, const ocu_pointer::LeaseRequest* request,
+    std::uint32_t outputBytes, ocu_pointer::LeaseResponse* output)
+{
+    return static_cast<std::uint32_t>(ocu_pointer::GetPointerState().Update(
+        version, bytes, request, outputBytes, output, ocu_pointer::PointerClockTicks()));
+}
+
 extern "C" __declspec(dllexport) void OCU_CombatHaptic(int hand, int kind, unsigned int durationMicros)
 {
 	if (!oovr_global_configuration.Haptics())
@@ -497,20 +550,35 @@ extern "C" __declspec(dllexport) void OCU_CombatHaptic(int hand, int kind, unsig
 
 VR_INTERFACE void* VRClientCoreFactory(const char* pInterfaceName, int* pReturnCode)
 {
-	if (alternativeCoreFactory) {
-	use_alt:
-		return alternativeCoreFactory(pInterfaceName, pReturnCode);
+	if (selectingClientCore) {
+		if (pReturnCode)
+			*pReturnCode = VRInitError_Init_AlreadyRunning;
+		return nullptr;
 	}
-
-	bool shouldUseOC = BaseClientCore::CheckAppEnabled();
-	if (!shouldUseOC) {
-		alternativeCoreFactory = PlatformGetAlternativeCoreFactory();
-
-		// TODO use a more descriptive error message
-		OOVR_FALSE_ABORT(alternativeCoreFactory);
-
-		goto use_alt;
+#ifdef _WIN32
+	OOVR_LOGF("OpenVR client-core request: %s OCUselected=%d caller=%s", pInterfaceName,
+		int(ocuClientCoreSelected.load(std::memory_order_acquire)), GetCallerModulePath(_ReturnAddress()));
+#endif
+	alternativeCoreFactory_t selectedAlternative = nullptr;
+	{
+		std::lock_guard<std::mutex> routeLock(clientCoreRoutingMutex);
+		if (!ocuClientCoreSelected.load(std::memory_order_acquire)) {
+			if (!alternativeCoreFactory) {
+				ClientCoreSelectionScope selectionScope;
+				if (BaseClientCore::CheckAppEnabled()) {
+					ocuClientCoreSelected.store(true, std::memory_order_release);
+				} else {
+					alternativeCoreFactory = PlatformGetAlternativeCoreFactory();
+					OOVR_FALSE_ABORT(alternativeCoreFactory);
+				}
+			}
+			selectedAlternative = alternativeCoreFactory;
+		}
 	}
+	// Call foreign runtime code outside our selection lock. Ownership is now
+	// pinned, so direct OCU init cannot create a second backend in this process.
+	if (selectedAlternative)
+		return selectedAlternative(pInterfaceName, pReturnCode);
 
 	*pReturnCode = VRInitError_None;
 

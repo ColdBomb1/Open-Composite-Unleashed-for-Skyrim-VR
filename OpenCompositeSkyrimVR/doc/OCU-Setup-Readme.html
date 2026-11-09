@@ -3,124 +3,425 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Open Composite Unleashed Setup Readme</title>
+  <title>OpenComposite Unleashed 5 Setup Readme</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #14151a;
-      --panel: #20222a;
-      --line: #343846;
-      --text: #eceff6;
-      --muted: #aeb5c4;
-      --gold: #ffd43b;
-      --blue: #70b7ff;
-      --green: #69d27f;
-      --red: #e28a72;
+      --window: #0e1116;
+      --surface: #161a21;
+      --surface-raised: #1b2028;
+      --surface-hover: #242a33;
+      --input: #14181f;
+      --border: #303844;
+      --border-soft: #252b35;
+      --accent: #287828;
+      --accent-hover: #339137;
+      --accent-pressed: #1f6022;
+      --accent-soft: #1b4323;
+      --accent-text: #67d376;
+      --key-glow: #3ebe8f;
+      --key-glow-hover: #5fe5b0;
+      --key-glow-bright: #84f29e;
+      --text: #edf0f5;
+      --text-secondary: #b5bcc7;
+      --muted: #7e8896;
+      --warning: #c27e2d;
+      --danger: #a44242;
     }
 
     * { box-sizing: border-box; }
+    html {
+      scroll-behavior: smooth;
+      scrollbar-color: var(--accent) var(--window);
+    }
     body {
       margin: 0;
-      background: var(--bg);
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 12% 0%, rgba(62, 190, 143, 0.08), transparent 34rem),
+        radial-gradient(circle at 88% 12%, rgba(40, 120, 40, 0.07), transparent 28rem),
+        var(--window);
       color: var(--text);
       font-family: "Segoe UI", Arial, sans-serif;
-      line-height: 1.55;
+      font-size: 16px;
+      line-height: 1.6;
+      overflow-wrap: anywhere;
     }
 
     header {
-      padding: 34px 28px 24px;
-      border-bottom: 1px solid var(--line);
-      background: #1a1c22;
+      position: relative;
+      overflow: hidden;
+      padding: 54px 28px 42px;
+      border-top: 3px solid var(--accent);
+      border-bottom: 1px solid var(--border-soft);
+      background:
+        linear-gradient(110deg, rgba(27, 67, 35, 0.52), transparent 42%),
+        linear-gradient(180deg, var(--surface-raised), var(--surface));
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.26);
+    }
+    header::before {
+      content: "";
+      position: absolute;
+      width: 520px;
+      height: 520px;
+      right: -170px;
+      top: -310px;
+      border: 1px solid rgba(132, 242, 158, 0.12);
+      border-radius: 50%;
+      box-shadow:
+        0 0 65px rgba(62, 190, 143, 0.08),
+        inset 0 0 65px rgba(62, 190, 143, 0.05);
+    }
+    header::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, var(--key-glow), transparent);
+      opacity: 0.7;
+    }
+    .header-inner {
+      position: relative;
+      z-index: 1;
+      width: min(1120px, 100%);
+      margin: 0 auto;
+    }
+    .eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin: 0 0 12px;
+      color: var(--key-glow-bright);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+    }
+    .eyebrow::before {
+      content: "";
+      width: 28px;
+      height: 3px;
+      border-radius: 999px;
+      background: var(--key-glow-bright);
+      box-shadow: 0 0 12px rgba(132, 242, 158, 0.7);
     }
 
     main {
       max-width: 1120px;
       margin: 0 auto;
-      padding: 28px;
+      padding: 34px 28px 60px;
     }
 
     h1, h2, h3 { line-height: 1.2; }
-    h1 { margin: 0 0 8px; font-size: 34px; }
-    h2 {
-      margin: 38px 0 14px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--line);
-      color: var(--gold);
+    h1 {
+      max-width: 900px;
+      margin: 0 0 12px;
+      color: var(--text);
+      font-size: clamp(34px, 5vw, 52px);
+      font-weight: 720;
+      letter-spacing: -0.035em;
+      text-shadow: 0 0 28px rgba(132, 242, 158, 0.08);
     }
-    h3 { margin: 24px 0 8px; color: var(--blue); }
+    h2 {
+      position: relative;
+      margin: 44px 0 18px;
+      padding-bottom: 11px;
+      color: var(--accent-text);
+      font-size: 26px;
+      letter-spacing: -0.015em;
+    }
+    h2::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 1px;
+      background: linear-gradient(90deg, var(--key-glow), var(--border-soft) 55%, transparent);
+    }
+    h3 { margin: 28px 0 9px; color: var(--key-glow-hover); }
     p { margin: 8px 0 12px; }
-    a { color: var(--blue); }
+    a {
+      color: var(--accent-text);
+      text-decoration-color: rgba(103, 211, 118, 0.45);
+      text-underline-offset: 3px;
+    }
+    a:hover { color: var(--key-glow-bright); }
+    ::selection { color: #08110b; background: var(--key-glow-bright); }
     code {
-      background: #101116;
-      border: 1px solid var(--line);
-      padding: 1px 5px;
-      border-radius: 4px;
+      background: var(--input);
+      border: 1px solid var(--border);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #dffbea;
+      font-size: 0.92em;
     }
 
-    .lead { color: var(--muted); max-width: 900px; }
+    .lead {
+      max-width: 880px;
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 18px;
+    }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 14px;
+      gap: 16px;
     }
     .card {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      padding: 14px;
+      background: linear-gradient(145deg, rgba(27, 32, 40, 0.96), rgba(22, 26, 33, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+    }
+    .card > h2:first-child { margin-top: 0; }
+    #support {
+      position: relative;
+      overflow: hidden;
+      border-color: rgba(62, 190, 143, 0.45);
+      box-shadow:
+        0 12px 32px rgba(0, 0, 0, 0.2),
+        0 0 24px rgba(62, 190, 143, 0.04);
+    }
+    #support::after {
+      content: "";
+      position: absolute;
+      width: 220px;
+      height: 220px;
+      right: -110px;
+      bottom: -150px;
+      border-radius: 50%;
+      background: rgba(62, 190, 143, 0.09);
+      filter: blur(20px);
+      pointer-events: none;
     }
     .warn {
-      border-left: 4px solid var(--red);
-      background: #241b1a;
-      padding: 12px 14px;
-      margin: 14px 0;
+      border: 1px solid rgba(194, 126, 45, 0.34);
+      border-left: 4px solid var(--warning);
+      border-radius: 10px;
+      background: linear-gradient(90deg, rgba(112, 73, 30, 0.24), rgba(27, 32, 40, 0.76));
+      padding: 13px 16px;
+      margin: 16px 0;
     }
     .ok {
-      border-left: 4px solid var(--green);
-      background: #18241c;
-      padding: 12px 14px;
-      margin: 14px 0;
+      border: 1px solid rgba(62, 190, 143, 0.3);
+      border-left: 4px solid var(--key-glow);
+      border-radius: 10px;
+      background: linear-gradient(90deg, rgba(27, 67, 35, 0.4), rgba(22, 26, 33, 0.78));
+      padding: 13px 16px;
+      margin: 16px 0;
     }
     .muted { color: var(--muted); }
-    .button-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+    .button-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
     .button {
+      position: relative;
       display: inline-block;
-      padding: 9px 12px;
-      border: 1px solid var(--line);
-      border-radius: 4px;
-      background: #2a2d36;
+      overflow: hidden;
+      padding: 10px 18px;
+      border: 1px solid var(--key-glow);
+      border-radius: 999px;
+      background: linear-gradient(180deg, #1b4139, #101f20);
       color: var(--text);
       text-decoration: none;
-      font-weight: 600;
+      font-weight: 650;
+      box-shadow:
+        0 0 0 1px rgba(132, 242, 158, 0.03) inset,
+        0 0 14px rgba(62, 190, 143, 0.1);
+      transition: border-color 150ms ease, background 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+    }
+    .button::after {
+      content: "";
+      position: absolute;
+      inset: -60% auto -60% -45%;
+      width: 24%;
+      transform: rotate(18deg);
+      background: linear-gradient(90deg, transparent, rgba(235, 255, 240, 0.48), transparent);
+      opacity: 0;
+    }
+    .button:hover {
+      color: #f0fff4;
+      border-color: var(--key-glow-bright);
+      background: linear-gradient(180deg, #265c4a, #142a28);
+      box-shadow: 0 0 20px rgba(132, 242, 158, 0.18);
+      transform: translateY(-1px);
+    }
+    .button:hover::after {
+      opacity: 1;
+      animation: button-shine 700ms ease-out both;
+    }
+    .button:focus-visible,
+    .tab-jumps a:focus-visible,
+    .toc > a:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--key-glow-bright);
+      outline-offset: 3px;
     }
     figure {
-      margin: 14px 0;
-      padding: 12px;
-      border: 1px dashed var(--line);
-      background: #181a20;
-      border-radius: 6px;
+      margin: 18px 0;
+      padding: 13px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      border-radius: 12px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
     }
     figure img {
       display: block;
       max-width: 100%;
       height: auto;
-      border-radius: 4px;
-      border: 1px solid #303442;
-      margin-bottom: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      margin-bottom: 10px;
     }
     figcaption { color: var(--muted); font-size: 14px; }
     ul { padding-left: 22px; }
     ol { padding-left: 24px; }
-    .toc a { display: block; padding: 4px 0; }
+    li::marker { color: var(--key-glow); }
+    .toc {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+    }
+    .toc h2 { grid-column: 1 / -1; }
+    .toc > a {
+      display: block;
+      padding: 10px 14px;
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      background: rgba(22, 26, 33, 0.75);
+      color: var(--text-secondary);
+      text-decoration: none;
+      transition: 140ms ease;
+    }
+    .toc > a:hover {
+      border-color: var(--key-glow);
+      background: rgba(27, 65, 57, 0.55);
+      color: var(--text);
+      transform: translateX(2px);
+    }
+    .tab-jumps {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 9px;
+      margin: 18px 0;
+    }
+    .tab-jumps a {
+      padding: 7px 13px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--surface-raised);
+      color: var(--text-secondary);
+      text-decoration: none;
+      transition: 140ms ease;
+    }
+    .tab-jumps a:hover {
+      border-color: var(--key-glow-hover);
+      background: rgba(27, 65, 57, 0.75);
+      color: var(--text);
+      box-shadow: 0 0 14px rgba(62, 190, 143, 0.1);
+    }
+    details.tab-reference {
+      margin: 13px 0;
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      background: linear-gradient(145deg, var(--surface-raised), var(--surface));
+      overflow: hidden;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    }
+    details.tab-reference > summary {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 17px;
+      color: var(--accent-text);
+      font-size: 18px;
+      font-weight: 700;
+      cursor: pointer;
+      list-style: none;
+      background: rgba(27, 67, 35, 0.26);
+      transition: color 140ms ease, background 140ms ease;
+    }
+    details.tab-reference > summary::-webkit-details-marker { display: none; }
+    details.tab-reference > summary::after {
+      content: "+";
+      display: grid;
+      flex: 0 0 27px;
+      width: 27px;
+      height: 27px;
+      place-items: center;
+      border: 1px solid var(--key-glow);
+      border-radius: 50%;
+      color: var(--key-glow-bright);
+      font-size: 19px;
+      font-weight: 500;
+      line-height: 1;
+      box-shadow: 0 0 10px rgba(62, 190, 143, 0.09);
+      transition: transform 160ms ease, background 160ms ease;
+    }
+    details.tab-reference > summary:hover {
+      color: var(--key-glow-bright);
+      background: rgba(27, 67, 35, 0.44);
+    }
+    details.tab-reference[open] {
+      border-color: rgba(62, 190, 143, 0.52);
+    }
+    details.tab-reference[open] > summary {
+      color: var(--key-glow-bright);
+      border-bottom: 1px solid rgba(62, 190, 143, 0.22);
+    }
+    details.tab-reference[open] > summary::after {
+      content: "−";
+      transform: rotate(180deg);
+      background: var(--accent-soft);
+    }
+    details.tab-reference > div { padding: 5px 18px 18px; }
+    .setting-list { padding-left: 20px; }
+    .setting-list li { margin: 8px 0; }
+    .setting-list strong { color: var(--key-glow-hover); }
+    .subhead {
+      margin: 20px 0 7px;
+      color: var(--accent-text);
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+    @keyframes button-shine {
+      from { left: -45%; }
+      to { left: 125%; }
+    }
+
+    @media (max-width: 720px) {
+      header { padding: 40px 20px 32px; }
+      main { padding: 24px 18px 46px; }
+      h2 { margin-top: 36px; font-size: 23px; }
+      .toc { grid-template-columns: 1fr; }
+      .card { padding: 18px; }
+      details.tab-reference > summary { font-size: 16px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
   </style>
 </head>
 <body>
   <header>
-    <h1>Open Composite Unleashed Setup Readme</h1>
-    <p class="lead">
-      This guide explains how to set up OCU for Skyrim VR, choose the right OpenXR runtime,
-      use the Configurator safely, and understand the experimental features.
-    </p>
+    <div class="header-inner">
+      <p class="eyebrow">OpenXR for Skyrim VR</p>
+      <h1>OpenComposite Unleashed 5 Setup Readme</h1>
+      <p class="lead">
+        Set up OCU, choose the right OpenXR runtime, configure controls and video features,
+        and troubleshoot the full Skyrim VR integration.
+      </p>
+    </div>
   </header>
 
   <main>
@@ -148,6 +449,7 @@
       <a href="#steamvr">SteamVR OpenXR Headsets</a>
       <a href="#uninstall">Clean OCU Removal / Return To SteamVR</a>
       <a href="#configurator">Configurator Settings</a>
+      <a href="#settings-reference">Complete Tab-By-Tab Settings Reference</a>
       <a href="#laser-alignment">Controller And Laser Alignment</a>
       <a href="#community-shaders">Community Shaders And Upscaling</a>
       <a href="#dapa">DAPA Experimental Notes</a>
@@ -428,6 +730,270 @@
       </ul>
     </section>
 
+    <section id="settings-reference">
+      <h2>Complete Tab-By-Tab Settings Reference</h2>
+      <p>
+        This reference follows the labels in the current OCU Configurator. Settings stored in
+        <code>opencomposite.ini</code> do not affect a game that is already running: click
+        <strong>Save settings</strong>, close Skyrim VR, and start it again. Save settings also saves pending controller
+        bindings and Index trackpad assignments. <strong>Save All Bindings</strong> saves the complete control map;
+        <strong>Save Custom…</strong> also creates a named controller preset.
+        Gesture edits hot-load within a few seconds unless the control itself says otherwise.
+      </p>
+      <div class="tab-jumps">
+        <a href="#tab-settings">Settings</a>
+        <a href="#tab-bindings">Bindings</a>
+        <a href="#tab-gestures">Gestures</a>
+        <a href="#tab-video">Video</a>
+        <a href="#tab-kat">KAT VR / Trackers</a>
+        <a href="#tab-steam-help">SteamVR / Help</a>
+      </div>
+
+      <details id="tab-settings" class="tab-reference" open>
+        <summary>Settings Tab</summary>
+        <div>
+          <p class="subhead">Page controls</p>
+          <ul class="setting-list">
+            <li><strong>Master Reset:</strong> resets and saves only the Settings page. It does not alter keyboard or controller bindings.</li>
+            <li><strong>Save settings:</strong> writes INI-backed settings and pending controller bindings, including Index trackpad assignments, to OCU's installed locations. Restart Skyrim VR afterward.</li>
+            <li><strong>Reload:</strong> discards unsaved INI edits in the window and reloads the currently installed configuration.</li>
+          </ul>
+
+          <p class="subhead">VR Keyboard Shortcut</p>
+          <ul class="setting-list">
+            <li><strong>Enable controller shortcut to open keyboard anywhere:</strong> allows the chosen controller button or combination to open OCU's VR keyboard.</li>
+            <li><strong>Left/Right Stick, X/Y, and A/B selections:</strong> choose the physical buttons in the shortcut. Selecting more than one makes a chord; all selected buttons must be held together.</li>
+            <li><strong>Trackpad:</strong> adds an Index/Knuckles trackpad swipe shortcut. It appears only when the Index controller picture is selected.</li>
+            <li><strong>Tap:</strong> chooses single, double, triple, or quadruple activation. Multi-tap waits for the selected timing window before resolving the final tap count.</li>
+            <li><strong>Timing:</strong> length of the multi-tap window in milliseconds.</li>
+            <li><strong>Tilt / Trans / Size:</strong> keyboard angle, overall opacity, and physical display scale in VR.</li>
+            <li><strong>Keyboard:</strong> selects Parchment or an installed <code>.ocukb</code> design. Studio-installed designs appear here automatically.</li>
+            <li><strong>Open Keyboard Studio:</strong> launches the separate visual editor for keyboard layouts, fonts, artwork, states, and effects.</li>
+            <li><strong>Keyboard feedback:</strong> master switch for keyboard hover and press audio.</li>
+            <li><strong>Hover / Press:</strong> set the volume of hover and keypress feedback sounds.</li>
+          </ul>
+
+          <h4>Paste console commands in VR</h4>
+          <p>Copy one command on your Windows desktop or through Virtual Desktop. Open the Skyrim console using the OCU VR keyboard, tap <strong>Ctrl</strong>, then <strong>V</strong>. The text is inserted without running it; review the game console and press <strong>Enter</strong> when ready. Paste is limited to 256 characters including existing input. Multiline commands are rejected; a trailing line break is removed. Clipboard text is not logged. Other game text fields do not gain clipboard support from this feature.</p>
+
+          <p class="subhead">General Settings</p>
+          <ul class="setting-list">
+            <li><strong>Supersampling:</strong> multiplies OCU's render resolution. Above 1.0 is sharper and substantially more GPU-intensive; below 1.0 improves performance at the cost of clarity. It stacks with runtime supersampling.</li>
+            <li><strong>Controller models:</strong> <em>Automatic</em> prefers the installed SteamVR/Relos model, <em>Legacy grey hands</em> uses OCU's old hand model, and <em>Off</em> leaves controller/hand rendering to another mod such as VRIK.</li>
+            <li><strong>Enable hidden mesh fix:</strong> converts the runtime's hidden-area visibility mask for Skyrim VR. Leave it on unless the headset shows clipped edges or black wedges; it has no effect when the runtime supplies no mask.</li>
+            <li><strong>Invert using shaders:</strong> vertically flips eye textures through a shader. Use it only when the headset image is upside down.</li>
+            <li><strong>Keep player hands when controllers sleep:</strong> preserves the player's current left/right hand profile, bindings, and model while a controller sleeps or wakes instead of letting SteamVR temporarily replace that hand with a Vive wand. It does not keep the physical controller awake.</li>
+          </ul>
+
+          <p class="subhead">Skyrim VR Settings</p>
+          <ul class="setting-list">
+            <li><strong>Input dropout protection:</strong> keeps the strongest recent stick, trigger, grip, button, and touch sample so a one-frame runtime dropout does not cancel the input. It is not averaging and can make releases linger.</li>
+            <li><strong>Hold samples:</strong> number of recent samples retained. Three to five is a practical starting range; higher values survive longer dropouts but add more release latency.</li>
+            <li><strong>Controller smoothing:</strong> applies adaptive One Euro filtering to controller position and rotation. It stabilizes virtual hands, not the HMD, sticks, or buttons.</li>
+            <li><strong>Pos/Rot base Hz:</strong> baseline position or rotation responsiveness. Lower values smooth more at rest; higher values preserve more immediate movement and more jitter.</li>
+            <li><strong>Pos/Rot response:</strong> how quickly fast movement breaks through the corresponding filter. Higher values reduce lag during rapid motion but admit more noise.</li>
+            <li><strong>Disable trigger touch:</strong> ignores capacitive finger contact on the trigger. Pulling and clicking the trigger still work.</li>
+            <li><strong>Disable thumbrest touch:</strong> prevents capacitive thumbrest contact from being exposed as the legacy bindable D-pad Up input.</li>
+            <li><strong>Disable legacy trackpad routing:</strong> disables Skyrim's upper/lower physical-trackpad click translation. It does not disable or emulate thumbsticks.</li>
+            <li><strong>VRIK Knuckles trackpad mode:</strong> routes the Index/Knuckles trackpad in the compatibility mode expected by VRIK gestures. Leave it off for other controllers. The adjacent <strong>Help</strong> button explains the matching Spell Wheel MCM options when you want to open its wheel with a physical trackpad press.</li>
+            <li><strong>Index grip holding:</strong> select the Index controller picture to show these controls. Runtime default preserves the runtime's grip thresholds. Custom sensitivity enables Grab and Release thresholds for HIGGS Auto/Touch holding; Release must remain lower than Grab. Lower Grab makes pickup easier; lower Release makes a relaxed grip easier to maintain. The initial 0.50/0.25 values are tuning starting points, not factory calibration. Both modes confirm grip-touch release for 20 ms to filter brief dropouts; release completes on the next input update at or after that interval. Confirmed device removal or loss of input focus clears the hold immediately. Custom sensitivity retains a relaxed hold when input recovers within that interval. Squeeze-button bindings remain independent. Applies to detected Index controllers with any headset; no headset connection is needed to configure it. Save settings and restart Skyrim.</li>
+            <li><strong>L/R dead zone:</strong> ignores small X/Y movement around the center of each physical stick. Raise only far enough to stop drift.</li>
+            <li><strong>Swap sticks: right moves, left turns:</strong> swaps stick axes and stick-touch state. Stick clicks and other buttons remain on their physical hands.</li>
+          </ul>
+
+          <p class="subhead">Audio</p>
+          <ul class="setting-list">
+            <li><strong>Auto-switch audio to headset:</strong> changes the Windows default audio endpoint when OCU starts. Do not use it with Virtual Desktop, which owns its own audio routing.</li>
+            <li><strong>Device name:</strong> partial text used to match the desired Windows audio device.</li>
+          </ul>
+
+          <p class="subhead">Controller Axis Adjustments</p>
+          <ul class="setting-list">
+            <li><strong>Adjust tilt:</strong> applies a shared forward/backward controller tilt in degrees.</li>
+            <li><strong>Left/Right rotation X/Y/Z:</strong> rotates each controller model around its three local axes.</li>
+            <li><strong>Left/Right position X/Y/Z:</strong> offsets each controller model in meters. These are model/grip-pose adjustments, not laser calibration.</li>
+            <li><strong>Reset All to Defaults:</strong> returns controller and laser calibration values to zero/default filtering values.</li>
+          </ul>
+
+          <p class="subhead">Laser Aim Calibration</p>
+          <ul class="setting-list">
+            <li><strong>Enable menu lasers:</strong> enables OCU lasers in supported Scaleform menus. Disable for classic controller-only menu input. Requires save and restart.</li>
+            <li><strong>Smooth laser aim:</strong> applies adaptive filtering to the beam origin and aim direction.</li>
+            <li><strong>Pos Hz / Pos response:</strong> baseline smoothing and fast-motion response for the beam origin.</li>
+            <li><strong>Aim Hz / Aim response:</strong> baseline smoothing and fast-motion response for the beam direction.</li>
+            <li><strong>Left/Right laser X/Y/Z:</strong> rotates the OpenXR aim pose for each hand. It changes where the laser points; it does not move the controller model or the decorative binding dots.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details id="tab-bindings" class="tab-reference">
+        <summary>Bindings Tab</summary>
+        <div>
+          <div class="warn">After editing controller buttons, click <strong>Save settings</strong> or <strong>Save All Bindings</strong> to keep the changes. Use <strong>Save Custom…</strong> to save them as a named controller preset too. Restart Skyrim VR to use the changes.</div>
+          <ul class="setting-list">
+            <li><strong>Keyboard Type:</strong> selects the Skyrim input context being edited, such as gameplay, menus, or inventory. Each context has independent mappings.</li>
+            <li><strong>Disable Mouse Bindings (VR):</strong> unbinds the mouse column in the VR control map to prevent conflicting desktop-style mouse actions.</li>
+            <li><strong>Key / Action:</strong> click a key in the keyboard diagram, then assign the Skyrim action for the selected input context. Choose the none option to unbind it.</li>
+            <li><strong>Save All Bindings:</strong> writes the entire <code>controlmapvr.txt</code>&mdash;keyboard, mouse, gamepad, controller mappings&mdash;and saves controller combos.</li>
+            <li><strong>Master Reset:</strong> resets the Bindings page to OCU's VR Safe defaults, removes known keyboard conflicts, and unbinds mouse mappings.</li>
+            <li><strong>Reset to Game Defaults:</strong> restores the embedded baseline game control map rather than the VR Safe preset.</li>
+            <li><strong>Validate Bindings:</strong> scans the live control map for known deterministic crash patterns, repairs known-safe cases, and reports ambiguous conflicts.</li>
+            <li><strong>Controller Type:</strong> selects the input context for controller editing, independently of the keyboard Type selector.</li>
+            <li><strong>Button / Action:</strong> click a dot on the controller picture and assign an action available in that input context. Index trackpad halves can have separate assignments when the VRIK trackpad-gesture option is off; their saved assignments are retained when that option is on.</li>
+            <li><strong>Steam Frame:</strong> gameplay bindings and the Add/Edit combo pickers expose all 18 gameplay buttons. Combo circles use the same calibrated positions as the Bindings page. Left D-pad Down/Up and right X/Y are distinct controls. Grip uses analog squeeze; finger touch stays separate. Install the included <code>Interface/controls/pc/oculuscontroller.txt</code> so extra buttons support Skyrim's hold actions. Saving bindings, settings or combos repairs missing definitions while preserving custom entries. In MO2, ensure this OCU file wins conflicts, then restart Skyrim; an overriding file can reintroduce repeated inventory actions or broken holds. The active OpenXR runtime must expose the native Frame controller profile; physical Frame testing remains pending.</li>
+            <li><strong>Drop on left A/X:</strong> adds the left face button to Item Menus / XButton (inventory Drop), preserving existing Drop buttons. Save and restart Skyrim afterward.</li>
+            <li><strong>Preset:</strong> selects a built-in or user-saved controller layout.</li>
+            <li><strong>Use Preset:</strong> applies and saves the selected controller layout. Selecting a preset alone is a preview. Keyboard, mouse, gamepad mappings and combos stay unchanged.</li>
+            <li><strong>Save Custom…:</strong> save the edits currently shown in the editor and store a named preset in one step. No separate save is needed. Presets restore controller mappings; combos remain separate installation settings.</li>
+            <li><strong>Remove:</strong> deletes a user-created preset. Built-in presets are embedded and cannot be removed.</li>
+            <li><strong>Controller Combos:</strong> maps a button chord or one-to-four-tap sequence to a keyboard key. If the same button has multiple tap counts, OCU waits through the configured tap window so it can resolve the intended count.</li>
+            <li><strong>Controller:</strong> changes the Configurator picture and dot layout between Quest Touch, Index Knuckles, and PSVR2 Sense. Click its adjacent Save button to retain the choice.</li>
+            <li><strong>Move dots:</strong> lets mod authors align the clickable binding dots with the controller artwork. It does not calibrate an in-game laser or change OpenXR controller coordinates.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details id="tab-gestures" class="tab-reference">
+        <summary>Gestures Tab</summary>
+        <div>
+          <ul class="setting-list">
+            <li><strong>Left/Right drawing canvases:</strong> define one continuous stroke per hand. Drawing again replaces that hand's stroke; using both boxes creates a two-hand gesture.</li>
+            <li><strong>Gesture Library:</strong> loads, previews, edits, or deletes saved gestures.</li>
+            <li><strong>Clear Left / Clear Right / Clear Both:</strong> remove strokes from the selected canvas or both canvases.</li>
+            <li><strong>Smooth Shapes:</strong> cleans the current stroke once. <strong>Smooth as you draw</strong> applies cleanup continuously while authoring.</li>
+            <li><strong>Name:</strong> the saved gesture's display name.</li>
+            <li><strong>Key:</strong> keyboard key emitted when the Action is Press Key.</li>
+            <li><strong>Hold while gesturing:</strong> physical controller input that arms and records the gesture in game.</li>
+            <li><strong>Save Gesture:</strong> writes the gesture and hot-loads it into the running game within a few seconds.</li>
+            <li><strong>Action:</strong> chooses Press Key, instant spell cast, or equip spell in the left or right hand.</li>
+            <li><strong>Spell / Reload / Only spells I know:</strong> selects a spell from the exported game list, reloads that list, and optionally hides spells the player does not know.</li>
+            <li><strong>Trail / Rune:</strong> choose separate colors for the live tracing ribbon and the successful-completion flash.</li>
+            <li><strong>Width:</strong> controls the rendered trail thickness.</li>
+            <li><strong>Transparent / Smoky / Wispy / Glowing:</strong> combine visual style flags for the trail. Smoky adds billowing puffs; Wispy adds thin tendrils.</li>
+            <li><strong>Cast sounds:</strong> enables the tracing hum and successful-cast sound.</li>
+            <li><strong>Finish sound:</strong> selects the Impact or Dark successful-cast sound.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details id="tab-video" class="tab-reference">
+        <summary>Video Tab</summary>
+        <div>
+          <div class="warn">Do not stack OCU DLSS or FSR 3 with another temporal upscaler. OCU blocks Community Shaders upscaling while either OCU upscaler is active.</div>
+
+          <p class="subhead">NVIDIA DLSS / DLAA</p>
+          <ul class="setting-list">
+            <li><strong>Enable DLSS Super Resolution:</strong> enables NVIDIA NGX temporal upscaling. It is mutually exclusive with OCU FSR 3 and automatically enables the motion-vector path it requires.</li>
+            <li><strong>DLSS Preset:</strong> selects Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%, DLAA/native resolution, or Ultra Quality 77%.</li>
+            <li><strong>Quick Presets:</strong> one-click buttons for the common DLSS presets or Off.</li>
+            <li><strong>Advanced &mdash; Model:</strong> selects the NGX model hint. Default uses K unless the installed NGX runtime resolves it differently.</li>
+            <li><strong>Advanced &mdash; Scale override:</strong> replaces the preset render scale; zero means use the chosen preset.</li>
+            <li><strong>Advanced &mdash; MV scale:</strong> scales the motion-vector magnitude sent to DLSS. Keep 1.0 unless diagnosing motion-vector behavior.</li>
+            <li><strong>Advanced &mdash; Jitter:</strong> controls temporal sub-pixel jitter amplitude.</li>
+            <li><strong>Advanced &mdash; NGX verbose logging:</strong> enables detailed NGX diagnostics and should remain off during ordinary play.</li>
+          </ul>
+
+          <p class="subhead">AMD FSR 3 / Native AA</p>
+          <ul class="setting-list">
+            <li><strong>Enable FSR 3:</strong> enables the hardware-agnostic FSR 3 temporal upscaler. It is mutually exclusive with OCU DLSS.</li>
+            <li><strong>Native AA:</strong> runs FSR's temporal antialiasing at a 1.0 render scale instead of upscaling a lower-resolution image.</li>
+            <li><strong>Render Scale:</strong> fraction of each eye's target resolution rendered before FSR reconstruction. Lower values save more GPU time and lose more source detail.</li>
+            <li><strong>Presets:</strong> set Quality 0.67, Balanced 0.59, Performance 0.50, Ultra Performance 0.33, Native AA 1.00, or Off.</li>
+            <li><strong>Advanced &mdash; Enable Motion Vectors / Actor MV / Camera MV:</strong> selects the game, actor, and camera motion-vector sources used by temporal upscalers.</li>
+            <li><strong>Advanced &mdash; MV Scale:</strong> global multiplier for motion-vector magnitude; 1.0 is the unmodified engine value.</li>
+            <li><strong>Advanced &mdash; FSR 3 Sharpness:</strong> FSR's own sharpening pass, separate from CAS.</li>
+            <li><strong>Advanced &mdash; Jitter Scale / MV Jitter Cancellation:</strong> controls temporal jitter and whether FSR compensates for jitter already present in game vectors.</li>
+            <li><strong>Advanced &mdash; View-to-Meters:</strong> converts Skyrim units to meters for FSR motion estimation; the normal Skyrim value is 0.01428.</li>
+            <li><strong>Advanced &mdash; Reactiveness / Shading / Accum per frame:</strong> tune disocclusion response, shading-change response, and temporal-history accumulation.</li>
+            <li><strong>Advanced &mdash; Debug view:</strong> shows FSR inputs and intermediate buffers for diagnosis. Leave Off for normal play.</li>
+          </ul>
+
+          <p class="subhead">DAPA &mdash; Depth Aware Positional Approximation</p>
+          <ul class="setting-list">
+            <li><strong>Enable DAPA:</strong> generates synthetic frames from the previous color frame, depth, and positional change. World reprojection remains depth-based. Where valid native motion vectors are available, a separate pass corrects pixels inside player and held-item masks. Do not combine it with SSW or runtime motion smoothing.</li>
+            <li><strong>Advanced &mdash; Auto mode:</strong> leaves native rendering alone while the game is fast enough and engages DAPA below the FPS threshold.</li>
+            <li><strong>Advanced &mdash; Debug highlight:</strong> tints synthetic frames so cadence and engagement can be verified.</li>
+            <li><strong>Advanced &mdash; Warp Strength:</strong> master correction strength; zero shows the cached frame without pose correction and 1.0 applies full correction.</li>
+            <li><strong>Advanced &mdash; Rotation / Translation / Loco Scale:</strong> control head-turn, positional lean/strafe, and game-locomotion contributions to the warp.</li>
+            <li><strong>Advanced &mdash; Depth Scale:</strong> controls depth-parallax intensity; zero becomes a flat 2D shift and values above 1.0 exaggerate depth.</li>
+            <li><strong>Advanced &mdash; Engage below FPS:</strong> threshold used by Auto mode.</li>
+          </ul>
+
+          <p class="subhead">Post AA and CAS</p>
+          <ul class="setting-list">
+            <li><strong>BlueSkyDefender Post-AA:</strong> hardware-agnostic post-process edge antialiasing. NVIDIA DLAA is instead selected from the DLSS preset list.</li>
+            <li><strong>BlueSky sensitivity / Threshold:</strong> tune edge detection strength and the luminance threshold for BlueSkyDefender.</li>
+            <li><strong>Enable CAS Sharpening:</strong> applies AMD RCAS sharpening, useful at native resolution. FSR 3 already has its own sharpening control.</li>
+            <li><strong>CAS Sharpness:</strong> controls RCAS strength from soft/off to maximum.</li>
+          </ul>
+
+          <p class="subhead">Texture MIP Bias</p>
+          <ul class="setting-list">
+            <li><strong>Correct MIPs for upscaling:</strong> asks texture sampling to retain finer mip levels when the scene is rendered below native resolution. This counteracts the blur that otherwise occurs before DLSS/FSR reconstruction, but values that are too negative can shimmer.</li>
+            <li><strong>Mode:</strong> <em>Auto</em> derives bias from <code>log2(renderScale)</code>, <em>Off</em> applies no correction, and <em>Custom</em> uses the Fixed value.</li>
+            <li><strong>Fixed:</strong> manual mip bias used only in Custom mode. Negative values select sharper/higher-detail mip levels; positive values select softer/lower-detail levels.</li>
+            <li><strong>Shared offset:</strong> adjustment applied to every automatic upscaler calculation.</li>
+            <li><strong>DLSS / FSR3 offset:</strong> per-upscaler correction added after the shared automatic bias.</li>
+          </ul>
+
+          <p class="subhead">Foveated Rendering</p>
+          <ul class="setting-list">
+            <li><strong>Backend:</strong> Auto prefers supported NVIDIA hardware VRS and otherwise selects Radial Density Mask (RDM). <strong>Density Mask (AMD / Intel, experimental)</strong> explicitly selects RDM. AMD/Intel image correctness and performance need hardware validation; successful activation does not guarantee a gain. The scene backends never stack. <strong>Shader effects only (test)</strong> publishes a profile for an enabled compatible renderer effect, without reducing scene shading through VRS or RDM.</li>
+            <li><strong>Eye Tracking AUTO / Enable automatic eye tracking:</strong> enabled by default, but activates only with valid OpenXR gaze. Auto can select RDM on AMD when gaze is available. Without gaze, foveation stays off unless Fixed is explicitly enabled.</li>
+            <li><strong>Fixed ENABLE:</strong> disabled by default. Enables a separate head-centered profile, also used as the fallback when eye tracking is enabled but gaze is unavailable.</li>
+            <li><strong>Edit eye-tracked rings:</strong> opens the moving-eye preview and eye-specific settings. Apply accepts the draft into the Configurator; Save settings and restart Skyrim to use it. Cancel discards the draft.</li>
+            <li><strong>Eye preset:</strong> Quality uses center/middle radii 0.30/0.65 and rates 1x1 / 1x2 / 2x2. Balanced uses 0.22/0.45 and 1x1 / 2x2 / 4x2. Performance uses 0.20/0.40 and 1x1 / 2x2 / 4x2; it is the fresh-profile default. Aggressive uses 0.20/0.40 and 1x1 / 2x2 / 4x4, resets shape/offset adjustments, and enables the optional outer cutoff at 0.82. Custom preserves manual choices. Named eye presets turn off the half-rate cap; existing saved profiles remain authoritative.</li>
+            <li><strong>Center / Middle:</strong> set the inner and middle ring boundaries. The outer rate continues beyond the middle boundary unless an optional blackout hides it. <strong>Choose each ring's rate</strong> exposes separate center, middle and outer rates; the preview shows requested and effective values.</li>
+            <li><strong>Limit eye rings to half rate:</strong> caps coarse eye-profile rates at 2x1/1x2. Fixed foveation has its own compatibility setting. <strong>Favor horizontal half rate</strong> is shared with Fixed and controls automatic half-rate direction and the cap for square coarse rates.</li>
+            <li><strong>Width / Horizontal offset / Vertical offset:</strong> adjust eye-ring shape and alignment. Positive horizontal offset moves both eyes outward; positive vertical offset moves down. <strong>Clear adjustments</strong> restores width to 100% and offsets to zero while retaining ring sizes, rates and blackout choices. Effects-only uses circular rings and disables width adjustment.</li>
+            <li><strong>Blackout / Outer boundary:</strong> hide the selected middle ring, outer ring or area beyond an optional cutoff while live eye tracking is active. By themselves these controls hide pixels after rendering. <strong>Skip rendering behind blackout (experimental)</strong> separately allows omitted scene work; effects and upscalers may still need those pixels. It requires a scene backend and a selected blackout, and does not alter Fixed fallback.</li>
+            <li><strong>Show rings inside the headset (debug):</strong> displays the current profile for alignment checks. Turn this and detailed logging off for normal performance comparisons.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details id="tab-kat" class="tab-reference">
+        <summary>KAT VR / Trackers Tab</summary>
+        <div>
+          <p>KAT treadmill input is experimental. Install and start KAT Gateway with the treadmill connected; the optional reader uses <code>KATNativeSDK.dll</code> from that installation. Gateway, its SDK and its runtime prerequisites are not bundled with OCU.</p>
+          <ol>
+            <li>Enable <strong>KAT treadmill input (experimental)</strong>, click <strong>Save settings</strong>, and restart Skyrim. Select headset-directed movement in Skyrim.</li>
+            <li>Open <strong>Reader setup</strong>, choose your installed Gateway's <code>KATNativeSDK.dll</code>, and start the reader. The SDK choice is remembered; optional automatic startup runs the reader with the Configurator when KAT input is enabled. Keep the Configurator open while playing. Closing Reader setup alone leaves the reader running; closing the Configurator stops it.</li>
+            <li>After gameplay loads, stand still and face forward. Press the direction-sensor button, or enable <strong>Controller calibration (both thumbstick clicks)</strong> and hold both centered thumbstick clicks for two seconds. Release before repeating. Haptics confirm accepted alignment when enabled; the shortcut requires fresh headset, controller and treadmill data with gameplay focused and menus closed.</li>
+          </ol>
+          <ul class="setting-list">
+            <li><strong>Port / Full-stick speed:</strong> reader and OCU ports must match (default 9020). Full-stick speed defaults to 3.0 m/s; raising it reduces movement sensitivity. Run only one reader.</li>
+            <li><strong>Connection status:</strong> green means fresh connected reader data, including while standing still. It does not confirm calibration or delivery to Skyrim. Stale, disconnected or invalid input stops treadmill movement; missing data expires within 250 ms. Physical stick input takes priority, and menus, keyboard use or unavailable game input suppress treadmill movement.</li>
+            <li><strong>Recalibration:</strong> align again after a data dropout, Gateway/reader restart or unknown reference-space change. A runtime recenter can preserve alignment when its transform is supplied. Headset system/recenter buttons are not the OCU controller-calibration shortcut.</li>
+            <li><strong>Body trackers:</strong> waist/foot indicators distinguish tracked poses (green), inferred poses (amber), and invalid or stale poses (gray). Other dots are reference points. Tracker software and the active OpenXR runtime must expose usable poses; KAT MoCap is separate from the walking reader and needs a compatible vendor setup. OCU does not make unavailable tracker poses appear.</li>
+          </ul>
+          <h4>Cable tracking</h4>
+          <p>Enable <strong>Track headset turns</strong> in the Cable tracking panel, save settings and restart Skyrim. No treadmill, body trackers or separate SteamVR overlay app are required.</p>
+          <ul class="setting-list">
+            <li><strong>Show:</strong> F8 displays the accumulated physical turns and which direction to unwind. <strong>Reset zero:</strong> Ctrl+Shift+F8, only after physically untwisting the cable. Both keyboard shortcuts are editable in <strong>Shortcuts &amp; display</strong>.</li>
+            <li><strong>VR keyboard:</strong> in PC mode, tap Ctrl, tap Shift, then press F8 to reset zero. Shift applies to function-key shortcuts; Caps does not add Shift to them. Release the trigger to release the shortcut keys.</li>
+            <li><strong>Controller shortcuts:</strong> on Bindings, add a Button combo and select <strong>Cable tracker: Show</strong> or <strong>Cable tracker: Reset zero</strong> as the target. Use a deliberate chord or long press for reset. Combos keep their normal game actions and are suspended while the VR keyboard is open.</li>
+            <li><strong>Automatic warning:</strong> choose a turn threshold (default 2; zero disables warnings) and display duration. The counter continues while hidden. It measures physical headset rotation, not joystick turns, and requires no Configurator process while playing.</li>
+            <li><strong>Start untwisted:</strong> each runtime session starts at zero. Tracking gaps or long pauses make the estimate incomplete and show an amber message. Untwist and reset to restore a known zero. This estimates cable twists; it cannot sense the cable itself.</li>
+          </ul>
+        </div>
+      </details>
+
+      <details id="tab-steam-help" class="tab-reference">
+        <summary>SteamVR / Help Tab</summary>
+        <div>
+          <ul class="setting-list">
+            <li><strong>Apply SteamVR OCU Profile:</strong> backs up and patches the active <code>steamvr.vrsettings</code> with OCU-compatible helper values. It does not select the active OpenXR runtime.</li>
+            <li><strong>Restore SteamVR Defaults:</strong> creates a backup and removes the OCU-specific SteamVR helper overrides.</li>
+            <li><strong>Open SteamVR Settings Folder:</strong> opens the folder containing the active SteamVR settings file.</li>
+            <li><strong>Remove OCU Game-Root Files:</strong> moves recognized OCU runtime files from the Skyrim VR game root into a recoverable backup. It does not delete <code>Data</code>, headset drivers, or SteamVR itself. Follow the result message and verify Skyrim VR through Steam when Valve's original loader cannot be restored.</li>
+            <li><strong>Open Setup Readme:</strong> opens this Help page from the installed OCU package.</li>
+          </ul>
+        </div>
+      </details>
+
+    </section>
+
     <section id="laser-alignment">
       <h2>Controller And Laser Alignment</h2>
       <p>
@@ -469,7 +1035,7 @@
     <section id="dapa">
       <h2>DAPA Experimental Notes</h2>
       <p>
-        OCU DAPA (Depth-Assisted Positional Reprojection) is experimental and currently for future testing. It can create parallax artifacts, ghosting,
+        OCU DAPA (Depth Aware Positional Approximation) is experimental and currently for future testing. It can create parallax artifacts, ghosting,
         flickering, or headset/runtime-specific issues.
       </p>
       <ul>
@@ -483,35 +1049,26 @@
         With DAPA on, the game renders at a throttled rate (for example 45 fps) and OCU generates a synthetic frame
         between each real frame by re-projecting the last real frame with depth-based parallax. Rotation smoothing is
         left to the runtime's own reprojection; OCU's warp corrects position, locomotion, and depth parallax. Standard
-        DAPA does not use per-pixel motion vectors, so independently moving objects can still ghost or distort.
+        world reprojection does not use per-pixel motion vectors. Version 5.0.1 adds a separate native-motion correction inside the player and held-item mask; NPCs and other moving world objects can still ghost or distort.
       </p>
+
+      <p>Player correction preserves the mask silhouette and falls back during locomotion, stick turns, menus, or invalid motion history. Thin or rotating objects can still show ghosting. It does not guarantee full-rate body animation or an FPS gain.</p>
+      <p>Capture, preparation, and correction costs are sampled together for the same stereo frame pair. Three consecutive samples above 1.5 ms pause the extra correction. Normal DAPA continues. The correction retries automatically with fresh history after 2 seconds; repeated failures increase the delay up to 30 seconds. Ten under-budget samples restore the initial retry delay. This is a sampled guard, not a strict per-frame time limit.</p>
 
       <h3>DAPA Advanced Settings Reference</h3>
       <p>All of these live in <code>opencomposite.ini</code> and most are exposed in the Configurator's DAPA panel. The existing <code>asw*</code> key names are retained for compatibility with older configurations.</p>
       <ul>
         <li><code>aswWarpStrength</code>: master strength. 0 shows the cached frame with no correction, 1 is full correction. Default 1.0.</li>
-        <li><code>aswTranslationScale</code>: how strongly head position changes (leaning, stepping) are corrected on synthetic frames. Default 1.0.</li>
-        <li><code>aswRotationScale</code>: stick-turn correction. Default 0 (off) because the runtime already handles rotation. If turning judders, try 0.5. If it doubles, the sign is backwards for your setup.</li>
+        <li><code>aswTranslationScale</code>: optional extra headset-position correction (leaning, stepping). Default 0.0. Game locomotion uses its own setting below.</li>
+        <li><code>aswRotationScale</code>: stick-turn correction. Default 1.0. Tracked headset rotation remains with the runtime independently of this setting.</li>
         <li><code>aswLocoScale</code>: stick locomotion correction so the world does not rubber-band while you run. Default 1.0.</li>
         <li><code>aswDepthScale</code>: parallax intensity from the depth buffer. Lower it if near geometry wobbles. Default 1.0.</li>
         <li><code>aswEdgeFadeWidth</code>: fades warp at depth edges to hide stretching artifacts. Higher = wider fade. Default 3.0.</li>
         <li><code>aswNearFadeDepth</code>: parallax fades out closer than this distance in meters. Useful if your hands or weapon smear. 0 = off.</li>
         <li><code>aswAutoNative</code> + <code>aswAutoEngageFps</code>: opt-in auto mode. DAPA stays out of the way while your natural fps is above the threshold and engages only when fps falls below it.</li>
         <li><code>aswDebugMode</code>: 10 tints synthetic frames so you can see the real:synthetic cadence. 0 = off.</li>
-        <li><code>aswUpscalerReset</code>: when DLSS/FSR upscaling runs on warp frames, resets temporal history each synthetic frame (spatial-only upscaling on warps). Reduces foliage trail artifacts at some sharpness cost.</li>
       </ul>
 
-      <h3>Buffered Scheduling And The Debug Tint</h3>
-      <p>
-        Buffered scheduling (<code>aswBufferEnabled</code>) is an experimental split-frame scheduling mode. It changes
-        when the warp is produced relative to the compositor deadline.
-      </p>
-      <ul>
-        <li>In the default inline mode, debug mode 10 tints every synthetic frame, so at a 45 fps throttle on a 90 Hz headset you should see a 1:1 flicker of tinted and clean frames.</li>
-        <li>In buffered mode the tint overlay is currently not reliable. Losing the tint usually means synthetic frames are being dropped rather than hidden, so treat missing tint in buffered mode as a warning sign, not a display bug.</li>
-        <li>If you are unsure whether DAPA is engaging through a wireless runtime (Steam Link, Virtual Desktop), set the fps throttle to half refresh, enable debug mode 10, and look for the alternating tint in the default inline mode first.</li>
-        <li>Buffered mode and <code>aswConcurrentFrameThread</code> are for testing only. If you just want smooth play, leave both off.</li>
-      </ul>
     </section>
 
     <section id="troubleshooting">

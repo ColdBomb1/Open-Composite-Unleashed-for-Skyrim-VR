@@ -8,8 +8,8 @@
 #include "../OpenOVR/Misc/android_api.h"
 #include "../OpenOVR/Misc/xr_ext.h"
 #include "../OpenOVR/Reimpl/BaseInput.h"
-#include "SpaceWarpProvider.h"
 #include "XrBackend.h"
+#include "HmdPresenceState.h"
 #include "generated/static_bases.gen.h"
 
 #include <chrono>
@@ -21,8 +21,124 @@
 static XrBackend* currentBackend;
 static bool initialised = false;
 static std::shared_ptr<BaseInput> sessionInputKeepalive;
+static uint32_t viveTrackerInteractionVersion = 0;
+// Backend destruction can run during DLL/static teardown, after other globals.
+// Keep this synchronization state alive until the process releases its memory.
+static HmdPresenceState& hmdPresence = *new HmdPresenceState;
+// An unsuccessful destroy does not establish whether the runtime released its
+// instance. Retain ownership and stop probing/initializing until process exit.
+static XrInstance quarantinedPresenceInstance = XR_NULL_HANDLE;
+
+HmdPresenceState& DrvOpenXR::PresenceState()
+{
+	return hmdPresence;
+}
+
+bool DrvOpenXR::IsHmdPresent()
+{
+	return hmdPresence.Query([] {
+		if (quarantinedPresenceInstance != XR_NULL_HANDLE)
+			return false;
+		// The backend owns instance lifetime. A late query must not create a
+		// competing instance just because the OpenVR front-end flag differs.
+		if (xr_instance != XR_NULL_HANDLE && hmdPresence.LastKnown())
+			return true;
+
+		XrInstance instance = xr_instance;
+		const bool temporary = instance == XR_NULL_HANDLE;
+		if (temporary) {
+			XrInstanceCreateInfo createInfo{XR_TYPE_INSTANCE_CREATE_INFO};
+			GetXRAppName(createInfo.applicationInfo.applicationName);
+			createInfo.applicationInfo.applicationVersion = 1;
+			createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+			const XrResult result = xrCreateInstance(&createInfo, &instance);
+			if (XR_FAILED(result)) {
+				OOVR_LOG_LIMITEDF(5000, "HMD presence: probe instance unavailable (result=%d); returning false", int(result));
+				return false;
+			}
+		}
+
+		XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
+		systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+		XrSystemId system = XR_NULL_SYSTEM_ID;
+		const XrResult result = xrGetSystem(instance, &systemInfo, &system);
+		// Destroy only the instance created by this probe, never the live one.
+		if (temporary) {
+			const XrResult destroyResult = xrDestroyInstance(instance);
+			if (XR_FAILED(destroyResult)) {
+				quarantinedPresenceInstance = instance;
+				hmdPresence.Quarantine();
+				OOVR_LOG_LIMITEDF(5000, "HMD presence: probe cleanup failed (result=%d); returning false", int(destroyResult));
+				return false;
+			}
+		}
+		if (XR_FAILED(result) && result != XR_ERROR_FORM_FACTOR_UNAVAILABLE && result != XR_ERROR_FORM_FACTOR_UNSUPPORTED)
+			OOVR_LOG_LIMITEDF(5000, "HMD presence: system unavailable (result=%d); returning false", int(result));
+		return result == XR_SUCCESS;
+	});
+}
+
+uint32_t DrvOpenXR::GetViveTrackerInteractionVersion()
+{
+	return viveTrackerInteractionVersion;
+}
 
 #ifdef _WIN32
+static std::string DiagnosticUtf8(const wchar_t* value)
+{
+	const int length = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
+	if (length <= 0) return "<unavailable>";
+	std::string result(static_cast<size_t>(length), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, value, -1, result.data(), length, nullptr, nullptr);
+	result.pop_back();
+	return result;
+}
+
+static std::string DiagnosticModulePath(HMODULE module)
+{
+	wchar_t path[4096]{};
+	const DWORD length = GetModuleFileNameW(module, path, static_cast<DWORD>(std::size(path)));
+	if (!length || length >= std::size(path)) return "<unavailable-or-truncated>";
+	return DiagnosticUtf8(path);
+}
+
+static std::string DiagnosticEnvironmentPath(const wchar_t* name)
+{
+	wchar_t value[4096]{};
+	const DWORD length = GetEnvironmentVariableW(name, value, static_cast<DWORD>(std::size(value)));
+	if (!length) return "<unset-or-empty>";
+	if (length >= std::size(value)) return "<truncated>";
+	return DiagnosticUtf8(value);
+}
+
+// Capture process identity from inside Skyrim, where MO2's virtual filesystem
+// and environment apply. An external collector may resolve different DLL files.
+static void LogRuntimeProcessIdentity()
+{
+	SYSTEMTIME utc{};
+	GetSystemTime(&utc);
+	HMODULE module = nullptr;
+	const bool foundModule = GetModuleHandleExW(
+	    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	    reinterpret_cast<LPCWSTR>(&LogRuntimeProcessIdentity), &module) != FALSE;
+	const auto executable = DiagnosticModulePath(nullptr);
+	const auto ownModule = foundModule ? DiagnosticModulePath(module) : "<unavailable>";
+	OOVR_LOGF("OCU process identity: pid=%lu utc=%04u-%02u-%02uT%02u:%02u:%02u.%03uZ executable=%s module=%s",
+	    GetCurrentProcessId(), utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute,
+	    utc.wSecond, utc.wMilliseconds, executable.c_str(), ownModule.c_str());
+	wchar_t activeRuntime[4096]{};
+	DWORD bytes = sizeof(activeRuntime);
+	const auto registryResult = RegGetValueW(HKEY_LOCAL_MACHINE,
+	    L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime",
+	    RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, activeRuntime, &bytes);
+	const auto configuredRuntime = registryResult == ERROR_SUCCESS
+	    ? DiagnosticUtf8(activeRuntime) : "<unavailable>";
+	const auto runtimeOverride = DiagnosticEnvironmentPath(L"XR_RUNTIME_JSON");
+	const auto openVRPath = DiagnosticEnvironmentPath(L"VR_OVERRIDE");
+	OOVR_LOGF("OCU runtime selection: registryActiveRuntime=%s registryResult=%ld XR_RUNTIME_JSON=%s VR_OVERRIDE=%s (configured paths; actual OpenXR runtime identity follows)",
+	    configuredRuntime.c_str(), registryResult, runtimeOverride.c_str(), openVRPath.c_str());
+}
+
 // xrEnumerateApiLayerProperties only reports EXPLICIT layers. The layers that
 // silently wrap every xr* call — the Vive/Oculus/WMR runtime compat shims that
 // cause teardown crashes and phantom device identity — are IMPLICIT and invisible
@@ -67,6 +183,7 @@ static void LogImplicitOpenXRLayers()
 	LogImplicitOpenXRLayersFromHive(HKEY_CURRENT_USER, "HKCU");
 }
 #else
+static void LogRuntimeProcessIdentity() {}
 static void LogImplicitOpenXRLayers() {}
 #endif
 
@@ -136,6 +253,18 @@ static void CreateSystemID()
 
 IBackend* DrvOpenXR::CreateOpenXRBackend()
 {
+	HmdPresenceState::RuntimeCall presenceCall(hmdPresence);
+	if (presenceCall.Nested()) {
+		OOVR_LOG("OpenXR initialization refused: a presence probe or lifecycle call is already active on this thread");
+		return nullptr;
+	}
+	hmdPresence.Publish(false);
+	if (hmdPresence.IsQuarantined()) {
+		OOVR_LOG("OpenXR initialization refused: previous probe cleanup or teardown did not complete; restart the process before retrying");
+		return nullptr;
+	}
+	OOVR_LOG("OCU runtime build: 5.0.3 / index-grip-thresholds-v1 / menu-separation-v1 / hmd-presence-v1 / dapa-mask-lease-v1 / stage-recenter-v1 + controller-calibration-v1 / external-locomotion-v1 + cached-head-v1 + bridge-publish-v1 + startup-checkpoints-v1 / body-tracker-validation-v2 + live-pose-status-v1 / eye-shape-offset-v1 + ring-visual-masks-v2 + scene-blackout-cull-v1 + dapa-blackout-guard-v1 / rdm-thread-hooks2-perf4 + rdm-color-coverage-v1 + rdm-depth-binding-batch-v1 + rdm-mask-reuse-v1 + guide-state-cache-v2 + rdm-work-sampling-v1 / rdm-reject-diag-v2 / rdm-sampled-diagnostics-v1 + immutable-guide-zero-v1 / compute-state-restore-v1 + depth-read-hazard-v1 / fixed-ring-no-timeout-v1 / foveation-geometry-v3-fixed-separate + rdm-depth-scope-v3 / eye-presets-v3-performance-1x1-2x2-4x2 + gaze-upload-v3 / DAPA menu-pause-v1 / DAPA mask-frame-v1 + exact-mask-v1 / terrain-depth-guard-v1 / cutout-material-guard-v1 / ring-debug-v2-quads / runtime-route-v2 / first-stereo-frame-v1 / controller-index-v1 / moving-gaze-v2 + effect-foveation-v1 / Index-grip-touch-v1 / input-recovery-v5 / DAPA render-permission-v4 + GPU timing v1");
+	LogRuntimeProcessIdentity();
 	// TODO handle something like Unity which stops and restarts the instance
 	if (initialised) {
 		OOVR_ABORT("Cannot double-initialise OpenXR");
@@ -161,8 +290,12 @@ IBackend* DrvOpenXR::CreateOpenXRBackend()
 	OOVR_FAILED_XR_ABORT(xrEnumerateInstanceExtensionProperties(nullptr,
 	    extensionProperties.size(), &availableExtensionsCount, extensionProperties.data()));
 	std::set<std::string> availableExtensions;
+	viveTrackerInteractionVersion = 0;
+	xr_htcxViveTrackers = false;
 	for (const XrExtensionProperties& ext : extensionProperties) {
 		availableExtensions.insert(ext.extensionName);
+		if (strcmp(ext.extensionName, "XR_HTCX_vive_tracker_interaction") == 0)
+			viveTrackerInteractionVersion = ext.extensionVersion;
 		OOVR_LOGF("Extension: %s", ext.extensionName);
 	}
 
@@ -190,6 +323,13 @@ IBackend* DrvOpenXR::CreateOpenXRBackend()
 	appInfo.apiVersion = XR_CURRENT_API_VERSION;
 
 	std::vector<const char*> extensions;
+    xr_valveAnalogThresholds = oovr_global_configuration.IndexGripCustom()
+        && availableExtensions.count("XR_VALVE_analog_threshold")
+        && availableExtensions.count("XR_KHR_binding_modification");
+    if (xr_valveAnalogThresholds) {
+        extensions.push_back("XR_VALVE_analog_threshold");
+        extensions.push_back("XR_KHR_binding_modification");
+    }
 	XrGraphicsApiSupportedFlags apiFlags = 0;
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
@@ -240,28 +380,40 @@ IBackend* DrvOpenXR::CreateOpenXRBackend()
 	// SteamVR OpenXR; other runtimes/headsets may expose it directly. Auto eye
 	// tracking never enables fixed VRS when gaze is unavailable; Fixed is a
 	// separate explicit setting.
-	if (oovr_global_configuration.VrsEyeTracked() &&
-	    availableExtensions.count(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
-		extensions.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
-		xr_extEyeGazeInteraction = true;
-		OOVR_LOG("XR_EXT_eye_gaze_interaction extension available and enabled");
+	if (oovr_global_configuration.VrsEyeTracked()) {
+		if (availableExtensions.count(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
+			extensions.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
+			xr_extEyeGazeInteraction = true;
+			OOVR_LOG("Eye gaze capability: XR_EXT_eye_gaze_interaction advertised and enabled");
+		} else {
+			OOVR_LOG("Eye gaze capability: requested, but this OpenXR runtime did not advertise XR_EXT_eye_gaze_interaction");
+		}
 	}
 
 	if (availableExtensions.contains(XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME))
 		extensions.push_back(XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME);
+
+	// Ratified full-featured fallback for controllers without a hardware-specific
+	// OpenXR interaction profile. SteamVR's PSVR2 runtime advertises this and maps
+	// Sense primary/secondary buttons, thumbsticks, triggers, grips, poses, and
+	// haptics into it. This prevents fallback to the input-starved Simple profile.
+	if (availableExtensions.count("XR_VALVE_frame_controller_interaction")) {
+		extensions.push_back("XR_VALVE_frame_controller_interaction");
+		xr_valveFrameController = true;
+		OOVR_LOG("Steam Frame native controller extension enabled");
+	}
+	if (availableExtensions.count("XR_KHR_generic_controller")) {
+		extensions.push_back("XR_KHR_generic_controller");
+		xr_khrGenericController = true;
+		OOVR_LOG("XR_KHR_generic_controller extension available and enabled");
+	}
 
 	// Body trackers: VDXR exposes Virtual Desktop's body tracking through this,
 	// SteamVR's OpenXR runtime exposes real Vive/Tundra/SlimeVR trackers the same way
 	if (availableExtensions.count("XR_HTCX_vive_tracker_interaction")) {
 		extensions.push_back("XR_HTCX_vive_tracker_interaction");
 		xr_htcxViveTrackers = true;
-	}
-
-	// XR_FB_space_warp — runtime-side ASW (Meta Quest via Link/AirLink)
-	if (availableExtensions.count("XR_FB_space_warp")) {
-		extensions.push_back("XR_FB_space_warp");
-		g_spaceWarpAvailable = true;
-		OOVR_LOG("XR_FB_space_warp extension available and enabled");
+		OOVR_LOGF("XR_HTCX_vive_tracker_interaction enabled, revision %u", viveTrackerInteractionVersion);
 	}
 
 	const char* const layers[] = {
@@ -289,6 +441,17 @@ IBackend* DrvOpenXR::CreateOpenXRBackend()
 #endif
 
 	OOVR_FAILED_XR_ABORT(xrCreateInstance(&createInfo, &xr_instance));
+	// Record the actual active runtime, not merely the headset/system name. This
+	// distinguishes native PimaxXR/Pimax Play from SteamVR's OpenXR bridge when
+	// diagnosing eye-gaze behavior.
+	XrInstanceProperties instanceProperties{ XR_TYPE_INSTANCE_PROPERTIES };
+	if (XR_SUCCEEDED(xrGetInstanceProperties(xr_instance, &instanceProperties))) {
+		OOVR_LOGF("OpenXR runtime: %s %u.%u.%u",
+		    instanceProperties.runtimeName,
+		    XR_VERSION_MAJOR(instanceProperties.runtimeVersion),
+		    XR_VERSION_MINOR(instanceProperties.runtimeVersion),
+		    XR_VERSION_PATCH(instanceProperties.runtimeVersion));
+	}
 
 #ifdef _DEBUG
 	XrDebugUtilsMessengerCreateInfoEXT dbgCreateInfo{};
@@ -311,6 +474,7 @@ IBackend* DrvOpenXR::CreateOpenXRBackend()
 	CreateSystemID();
 
 	// List off the views and store them locally for easy access
+	hmdPresence.Publish(true);
 	uint32_t viewCount = 0;
 	OOVR_FAILED_XR_ABORT(xrEnumerateViewConfigurationViews(xr_instance, xr_system,
 	    XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &viewCount, nullptr));
@@ -341,11 +505,21 @@ IBackend* DrvOpenXR::CreateOpenXRBackend()
 	return currentBackend;
 }
 
+static void LogLocomotionSessionCheckpoint(const char* stage)
+{
+	if (!oovr_global_configuration.TreadmillEnabled()) return;
+	OOVR_LOGF("Locomotion startup: %s", stage);
+	// Preserve the last completed startup phase if the process exits before
+	// the normal buffered logger's next flush. No per-frame disk writes.
+	oovr_log_flush();
+}
+
 void DrvOpenXR::SetupSession()
 {
 	// SetupSession is used to restart the session, and as such, we want to prevent other threads from attempting to use the session
 	// while we're rebuilding it (otherwise we get gross nondescript crashes), so we will put a lock on it here.
 	auto lock = xr_session.lock();
+	LogLocomotionSessionCheckpoint("session setup entered");
 	if (xr_gbl) {
 		ShutdownSession();
 	}
@@ -361,11 +535,20 @@ void DrvOpenXR::SetupSession()
 
 	// Setup the OpenXR globals, which uses the current session so we have to do this last
 	xr_gbl = new XrSessionGlobals();
+	LogLocomotionSessionCheckpoint("session and reference spaces created");
 
 	// Print the current version for diagnostic purposes
-	OOVR_LOGF("Started OpenXR session on runtime '%s', hand tracking supported: %d, eye gaze supported: %d",
+	OOVR_LOGF("Started OpenXR session on system '%s', hand tracking supported: %d, eye gaze supported: %d",
 	    xr_gbl->systemProperties.systemName, xr_gbl->handTrackingProperties.supportsHandTracking,
 	    xr_gbl->eyeGazeProperties.supportsEyeGazeInteraction);
+	OOVR_LOGF("Eye gaze session capability: requested=%d extensionEnabled=%d systemSupports=%d; foveation backend=%s fixedEnabled=%d",
+	    oovr_global_configuration.VrsEyeTracked(), xr_extEyeGazeInteraction,
+	    xr_gbl->eyeGazeProperties.supportsEyeGazeInteraction,
+	    oovr_global_configuration.FoveatedBackend().c_str(), oovr_global_configuration.VrsFixedEnabled());
+	if (oovr_global_configuration.VrsEyeTracked() && xr_extEyeGazeInteraction &&
+	    !xr_gbl->eyeGazeProperties.supportsEyeGazeInteraction) {
+		OOVR_LOG("Eye gaze unavailable: extension enabled, but the active system reports no eye-gaze support. Check headset eye-tracking hardware, calibration and the active runtime/driver's gaze forwarding.");
+	}
 
 	// Attach inputs early so implicit layers (like VD) see an attached
 	// action set before the first xrSyncActions / xrWaitFrame.
@@ -383,11 +566,14 @@ void DrvOpenXR::SetupSession()
 		}
 	}
 
+	LogLocomotionSessionCheckpoint("input setup completed; processing session events");
 	currentBackend->OnSessionCreated();
+	LogLocomotionSessionCheckpoint("session event processing completed");
 }
 
 void DrvOpenXR::ShutdownSession()
 {
+	OOVR_DEBUG_LOGF("[INPUT-TRACE] Session shutdown requested session=%p", (void*)xr_session.get());
 	BackendManager* instance = BackendManager::InstancePtr();
 	// Is it already being shut down?
 	// Note that this is indirectly called by the XrBackend destructor, which will have
@@ -417,6 +603,7 @@ void DrvOpenXR::ShutdownSession()
 	}
 
 	OOVR_FAILED_XR_ABORT(xrDestroySession(xr_session.get()));
+	OOVR_DEBUG_LOGF("[INPUT-TRACE] Session destroyed session=%p", (void*)xr_session.get());
 	xr_session.reset();
 
 	// Delete xr_gbl AFTER session is fully destroyed — PumpEvents() and other
@@ -429,6 +616,10 @@ void DrvOpenXR::ShutdownSession()
 
 void DrvOpenXR::FullShutdown()
 {
+	// Explicit shutdown already owns this outside its SEH guard. Nested guards
+	// take no extra ownership; implicit backend destruction still gets a guard.
+	HmdPresenceState::RuntimeCall presenceCall(hmdPresence);
+	hmdPresence.Publish(false);
 	if (xr_session.get())
 		ShutdownSession();
 
@@ -445,6 +636,8 @@ void DrvOpenXR::FullShutdown()
 	}
 
 	initialised = false;
+	viveTrackerInteractionVersion = 0;
+	xr_htcxViveTrackers = false;
 	currentBackend = nullptr;
 	sessionInputKeepalive.reset();
 }

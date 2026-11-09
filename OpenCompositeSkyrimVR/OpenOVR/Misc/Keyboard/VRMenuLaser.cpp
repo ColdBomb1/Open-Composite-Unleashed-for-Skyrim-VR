@@ -11,7 +11,7 @@
 #include "Reimpl/BaseSystem.h"
 #include "Misc/LaserCalibration.h"
 #include "LaserRaySmoothing.h"
-#include "BeamTexture.h"
+#include "LaserTextureAtlas.h"
 #include "generated/static_bases.gen.h"
 
 #ifdef _WIN32
@@ -126,23 +126,15 @@ VRMenuLaser::VRMenuLaser(ID3D11Device* dev)
     : dev(dev)
 {
 	dev->GetImmediateContext(&ctx);
+	laserAtlas = LaserTextureAtlas::Acquire(dev);
 
-	// OpenXR swapchain formats are runtime-specific. Preserve OCU's existing
-	// formats whenever the active runtime advertises them, then fall back between
-	// RGBA/BGRA and sRGB/linear. PimaxXR, VDXR, and Oculus therefore keep their
-	// current path while SteamVR can use the formats it actually exposes.
+	// The dynamic calibration surface remains separate from the immutable atlas.
 	uint32_t formatCount = 0;
 	OOVR_FAILED_XR_ABORT(xrEnumerateSwapchainFormats(xr_session.get(), 0, &formatCount, nullptr));
 	std::vector<int64_t> runtimeFormats(formatCount);
 	OOVR_FAILED_XR_ABORT(xrEnumerateSwapchainFormats(
 	    xr_session.get(), formatCount, &formatCount, runtimeFormats.data()));
 
-	DXGI_FORMAT laserColorFormat = PickSupportedFormat(runtimeFormats, {
-	    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-	    DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
-	    DXGI_FORMAT_R8G8B8A8_UNORM,
-	    DXGI_FORMAT_B8G8R8A8_UNORM,
-	});
 	debugQuadFormat = PickSupportedFormat(runtimeFormats, {
 	    DXGI_FORMAT_R8G8B8A8_UNORM,
 	    DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -150,159 +142,44 @@ VRMenuLaser::VRMenuLaser(ID3D11Device* dev)
 	    DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
 	});
 	std::string offeredFormats = DescribeFormats(runtimeFormats);
-	if (laserColorFormat == DXGI_FORMAT_UNKNOWN || debugQuadFormat == DXGI_FORMAT_UNKNOWN) {
+	if (debugQuadFormat == DXGI_FORMAT_UNKNOWN) {
 		OOVR_ABORTF("Menu laser requires a supported 8-bit RGBA/BGRA swapchain format. Runtime offered: %s",
 		    offeredFormats.c_str());
 	}
-	OOVR_LOGF("Menu laser swapchain formats: offered=[%s] beam/dot=%s(%d) calibration=%s(%d)",
-	    offeredFormats.c_str(), LaserFormatName(laserColorFormat), static_cast<int>(laserColorFormat),
+	OOVR_LOGF("Menu laser swapchain formats: offered=[%s] shared-atlas=%s(%d) calibration=%s(%d)",
+	    offeredFormats.c_str(), LaserFormatName(laserAtlas->GetFormat()), static_cast<int>(laserAtlas->GetFormat()),
 	    LaserFormatName(debugQuadFormat), static_cast<int>(debugQuadFormat));
 
-	// Create one copy of each color state. Both hand composition layers can
-	// legally reference the same released swapchain image in one frame.
-	for (int clicked = 0; clicked < 2; clicked++) {
-		XrSwapchainCreateInfo sci = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
-		sci.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
-		sci.format = static_cast<int64_t>(laserColorFormat);
-		sci.sampleCount = 1;
-		sci.width = beamtex::kW;
-		sci.height = beamtex::kH;
-		sci.faceCount = 1;
-		sci.arraySize = 1;
-		sci.mipCount = 1;
-
-		OOVR_FAILED_XR_ABORT(xrCreateSwapchain(xr_session.get(), &sci, &beamChain[clicked]));
-
-		uint32_t imgCount = 0;
-		OOVR_FAILED_XR_ABORT(xrEnumerateSwapchainImages(beamChain[clicked], 0, &imgCount, nullptr));
-		std::vector<XrSwapchainImageD3D11KHR> imgs(imgCount, { XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
-		OOVR_FAILED_XR_ABORT(xrEnumerateSwapchainImages(beamChain[clicked], imgCount, &imgCount,
-		    (XrSwapchainImageBaseHeader*)imgs.data()));
-
-		std::vector<uint32_t> colorPixels;
-		uint8_t r = clicked ? 55 : 255;
-		uint8_t g = clicked ? 145 : 240;
-		uint8_t b = clicked ? 255 : 220;
-		uint8_t a = clicked ? 220 : 200;
-		if (IsBgraFormat(laserColorFormat))
-			std::swap(r, b);
-		beamtex::Fill(colorPixels, r, g, b, a);
-
-		D3D11_TEXTURE2D_DESC td = {};
-		td.Width = beamtex::kW;
-		td.Height = beamtex::kH;
-		td.MipLevels = 1;
-		td.ArraySize = 1;
-		td.Format = laserColorFormat;
-		td.SampleDesc = { 1, 0 };
-		td.Usage = D3D11_USAGE_DEFAULT;
-
-		D3D11_SUBRESOURCE_DATA init = { colorPixels.data(), sizeof(uint32_t) * beamtex::kW, sizeof(uint32_t) * beamtex::kW * beamtex::kH };
-		CComPtr<ID3D11Texture2D> tex;
-		OOVR_FAILED_DX_ABORT(dev->CreateTexture2D(&td, &init, &tex));
-
-		XrSwapchainImageAcquireInfo acq = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
-		uint32_t idx = 0;
-		OOVR_FAILED_XR_ABORT(xrAcquireSwapchainImage(beamChain[clicked], &acq, &idx));
-		XrSwapchainImageWaitInfo wait = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
-		wait.timeout = 500000000;
-		OOVR_FAILED_XR_ABORT(xrWaitSwapchainImage(beamChain[clicked], &wait));
-		ctx->CopyResource(imgs[idx].texture, tex);
-		XrSwapchainImageReleaseInfo rel = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-		OOVR_FAILED_XR_ABORT(xrReleaseSwapchainImage(beamChain[clicked], &rel));
-	}
-
+	const XrSwapchain atlasChain = laserAtlas->GetSwapchain();
+	const XrRect2Di idleBeamRect = laserAtlas->GetImageRect(LaserAtlasRegion::BeamIdle);
 	for (int i = 0; i < 2; i++) {
 		memset(&beamLayer[i], 0, sizeof(beamLayer[i]));
 		beamLayer[i].type = XR_TYPE_COMPOSITION_LAYER_QUAD;
 		beamLayer[i].layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
 		beamLayer[i].space = xr_gbl->floorSpace;
 		beamLayer[i].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-		beamLayer[i].subImage.swapchain = beamChain[0];
-		beamLayer[i].subImage.imageRect.offset = { 0, 0 };
-		beamLayer[i].subImage.imageRect.extent = { beamtex::kW, beamtex::kH };
+		beamLayer[i].subImage.swapchain = atlasChain;
+		beamLayer[i].subImage.imageRect = idleBeamRect;
 		beamLayer[i].subImage.imageArrayIndex = 0;
 	}
 
-	// Create one matching idle/clicked dot texture shared by both hands.
-	for (int clicked = 0; clicked < 2; clicked++) {
-		XrSwapchainCreateInfo sci = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
-		sci.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
-		sci.format = static_cast<int64_t>(laserColorFormat);
-		sci.sampleCount = 1;
-		sci.width = 8;
-		sci.height = 8;
-		sci.faceCount = 1;
-		sci.arraySize = 1;
-		sci.mipCount = 1;
-
-		OOVR_FAILED_XR_ABORT(xrCreateSwapchain(xr_session.get(), &sci, &dotChain[clicked]));
-
-		uint32_t imgCount = 0;
-		OOVR_FAILED_XR_ABORT(xrEnumerateSwapchainImages(dotChain[clicked], 0, &imgCount, nullptr));
-		std::vector<XrSwapchainImageD3D11KHR> imgs(imgCount, { XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
-		OOVR_FAILED_XR_ABORT(xrEnumerateSwapchainImages(dotChain[clicked], imgCount, &imgCount,
-		    (XrSwapchainImageBaseHeader*)imgs.data()));
-
-		uint8_t cr = clicked ? 55 : 255;
-		uint8_t cg = clicked ? 145 : 240;
-		uint8_t cb = clicked ? 255 : 220;
-		uint32_t packed = PackColor(laserColorFormat, cr, cg, cb, 255);
-		uint32_t dotPixels[64];
-		for (int py = 0; py < 8; py++) {
-			for (int px = 0; px < 8; px++) {
-				float dx = px - 3.5f, dy = py - 3.5f;
-				dotPixels[py * 8 + px] = (dx * dx + dy * dy <= 12.25f) ? packed : 0;
-			}
-		}
-
-		D3D11_TEXTURE2D_DESC td = {};
-		td.Width = 8;
-		td.Height = 8;
-		td.MipLevels = 1;
-		td.ArraySize = 1;
-		td.Format = laserColorFormat;
-		td.SampleDesc = { 1, 0 };
-		td.Usage = D3D11_USAGE_DEFAULT;
-
-		D3D11_SUBRESOURCE_DATA init = { dotPixels, sizeof(uint32_t) * 8, sizeof(uint32_t) * 64 };
-		CComPtr<ID3D11Texture2D> tex;
-		OOVR_FAILED_DX_ABORT(dev->CreateTexture2D(&td, &init, &tex));
-
-		XrSwapchainImageAcquireInfo acq = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
-		uint32_t idx = 0;
-		OOVR_FAILED_XR_ABORT(xrAcquireSwapchainImage(dotChain[clicked], &acq, &idx));
-		XrSwapchainImageWaitInfo wait = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
-		wait.timeout = 500000000;
-		OOVR_FAILED_XR_ABORT(xrWaitSwapchainImage(dotChain[clicked], &wait));
-		ctx->CopyResource(imgs[idx].texture, tex);
-		XrSwapchainImageReleaseInfo rel = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
-		OOVR_FAILED_XR_ABORT(xrReleaseSwapchainImage(dotChain[clicked], &rel));
-	}
-
+	const XrRect2Di idleDotRect = laserAtlas->GetImageRect(LaserAtlasRegion::DotIdle);
 	for (int i = 0; i < 2; i++) {
 		memset(&dotLayer[i], 0, sizeof(dotLayer[i]));
 		dotLayer[i].type = XR_TYPE_COMPOSITION_LAYER_QUAD;
 		dotLayer[i].layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
 		dotLayer[i].space = xr_gbl->floorSpace;
 		dotLayer[i].eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-		dotLayer[i].subImage.swapchain = dotChain[0];
-		dotLayer[i].subImage.imageRect.offset = { 0, 0 };
-		dotLayer[i].subImage.imageRect.extent = { 8, 8 };
+		dotLayer[i].subImage.swapchain = atlasChain;
+		dotLayer[i].subImage.imageRect = idleDotRect;
 		dotLayer[i].subImage.imageArrayIndex = 0;
 	}
 
-	OOVR_LOG("Menu laser swapchains: 4 shared beam/dot textures; calibration grid is lazy");
+	OOVR_LOG("Menu laser resources: 1 shared four-sprite atlas swapchain; calibration grid is lazy");
 }
 
 VRMenuLaser::~VRMenuLaser()
 {
-	for (int state = 0; state < 2; state++) {
-		if (beamChain[state] != XR_NULL_HANDLE)
-			xrDestroySwapchain(beamChain[state]);
-		if (dotChain[state] != XR_NULL_HANDLE)
-			xrDestroySwapchain(dotChain[state]);
-	}
 	DestroyDebugQuad();
 	if (ctx)
 		ctx->Release();
@@ -669,7 +546,7 @@ void VRMenuLaser::UpdateBeam(int side, const XrVector3f& origin, const XrVector3
 	};
 
 	beamLayer[side].pose.position = mid;
-	beamLayer[side].size.width = 0.003f; // 3mm — texture fades it to a point at the tip
+	beamLayer[side].size.width = 0.003f;
 	beamLayer[side].size.height = beamLen;
 	beamLayer[side].pose.orientation = BeamOrientation(dir, mid, headPos);
 }
@@ -686,9 +563,7 @@ void VRMenuLaser::UpdateDot(int side, const XrVector3f& hitPoint)
 		hitPoint.z + planeNormal.z * 0.001f
 	};
 	dotLayer[side].pose.orientation = menuPose.orientation;
-	// The map is visually busy and farther away than flat inventory panels.
-	// Give its endpoint enough size to remain obvious without obscuring icons.
-	float dotSize = mapVisualMode ? 0.018f : 0.012f;
+	float dotSize = 0.028f;
 	dotLayer[side].size.width = dotSize;
 	dotLayer[side].size.height = dotSize;
 }
@@ -705,7 +580,7 @@ void VRMenuLaser::UpdateWorldDot(int side, const XrVector3f& hitPoint,
 		hitPoint.z - rayDir.z * 0.003f
 	};
 	dotLayer[side].pose.orientation = headOrientation;
-	float dotSize = mapVisualMode ? 0.018f : 0.015f;
+	float dotSize = 0.032f;
 	dotLayer[side].size.width = dotSize;
 	dotLayer[side].size.height = dotSize;
 }
@@ -776,7 +651,8 @@ const std::vector<XrCompositionLayerBaseHeader*>& VRMenuLaser::Update(
 		rayValid[side] = false;
 
 		// Skip this hand if keyboard has it
-		if (keyboardHitSide[side]) {
+		if (keyboardHitSide[side] || (ocu_pointer::GetPointerState().ReadPresentation(
+		    ocu_pointer::PointerClockTicks()).snapshot.ownedHands & (1u << side))) {
 			oovr_laser_smoothing::Reset(
 			    oovr_laser_smoothing::Consumer::Menu, side, appSpace);
 			continue;
@@ -821,38 +697,18 @@ const std::vector<XrCompositionLayerBaseHeader*>& VRMenuLaser::Update(
 		lastRayOrigin[side] = rayOrigin;
 		lastRayDir[side] = rayDir;
 
-		// Flat menus intersect the exported Scaleform quad. MapMenu instead uses
-		// Skyrim's native depth-resolved endpoint, which already follows terrain
-		// relief and floating icons.
+		// Flat menus intersect the exported Scaleform quad. MapMenu never enters
+		// this renderer; Skyrim owns its native pointer from end to end.
 		float u = 0.0f, v = 0.0f, t = -1.0f;
-		bool hit = false;
 		bool visualSurfaceHit = false;
 		XrVector3f hitPoint = {};
-		if (mapVisualMode) {
-			if (mapVisualHitValid) {
-				XrVector3f toHit = {
-					mapVisualHitPoint.x - rayOrigin.x,
-					mapVisualHitPoint.y - rayOrigin.y,
-					mapVisualHitPoint.z - rayOrigin.z
-				};
-				t = sqrtf(toHit.x * toHit.x + toHit.y * toHit.y + toHit.z * toHit.z);
-				if (std::isfinite(t) && t > 0.02f && t < 12.0f) {
-					rayDir = { toHit.x / t, toHit.y / t, toHit.z / t };
-					hitPoint = mapVisualHitPoint;
-					hit = true;
-					visualSurfaceHit = true;
-				}
-			}
-		} else {
-			hit = RayIntersectQuad(rayOrigin, rayDir, u, v, t);
-			visualSurfaceHit = hit;
-			if (hit) {
-				hitPoint = {
-					rayOrigin.x + t * rayDir.x,
-					rayOrigin.y + t * rayDir.y,
-					rayOrigin.z + t * rayDir.z
-				};
-			}
+		visualSurfaceHit = RayIntersectQuad(rayOrigin, rayDir, u, v, t);
+		if (visualSurfaceHit) {
+			hitPoint = {
+				rayOrigin.x + t * rayDir.x,
+				rayOrigin.y + t * rayDir.y,
+				rayOrigin.z + t * rayDir.z
+			};
 		}
 		lastRayDir[side] = rayDir;
 
@@ -860,33 +716,22 @@ const std::vector<XrCompositionLayerBaseHeader*>& VRMenuLaser::Update(
 		if (visualSurfaceHit) {
 			lastHitT[side] = t;
 			hitActive[side] = true;
-			if (!mapVisualMode) {
-				hitU[side] = u;
-				// Flip V so 0=top, 1=bottom (Scaleform convention: 0,0 is top-left)
-				hitV[side] = 1.0f - v;
-			}
+			hitU[side] = u;
+			// Flip V so 0=top, 1=bottom (Scaleform convention: 0,0 is top-left)
+			hitV[side] = 1.0f - v;
 
 			if (renderHand[side]) {
-				if (mapVisualMode)
-					UpdateWorldDot(side, hitPoint, headLoc.pose.orientation, rayDir);
-				else
-					UpdateDot(side, hitPoint);
+				UpdateDot(side, hitPoint);
 				drawDot = true;
 			}
 		}
 
-		// Flat menus use OCU's shaft. MapMenu keeps Skyrim's native depth-aware
-		// shaft and OCU submits only its endpoint dot. Reconstructing that shaft in
-		// OpenXR space is not reliable: Skyrim's UIPointerGeo can live outside the
-		// RoomNode chain and produced a vertical beam on real map scenes.
-		// Hidden hands still track hits/trigger above so they can claim the
-		// pointer, but draw nothing.
+		// Hidden hands still track hits/trigger above so they can claim the pointer,
+		// but draw nothing.
 		if (renderHand[side]) {
-			if (!mapVisualMode) {
-				float beamLen = visualSurfaceHit ? t : DEFAULT_BEAM;
-				UpdateBeam(side, rayOrigin, rayDir, beamLen, headPos);
-				activeLayers.push_back((XrCompositionLayerBaseHeader*)&beamLayer[side]);
-			}
+			float beamLen = visualSurfaceHit ? t : DEFAULT_BEAM;
+			UpdateBeam(side, rayOrigin, rayDir, beamLen, headPos);
+			activeLayers.push_back((XrCompositionLayerBaseHeader*)&beamLayer[side]);
 			// Submit the dot after the beam so it remains visible on top of the
 			// shaft and Skyrim's busy map art.
 			if (drawDot)
@@ -926,11 +771,13 @@ const std::vector<XrCompositionLayerBaseHeader*>& VRMenuLaser::Update(
 			}
 		}
 
-		// Composition layers are submitted after Update returns, so switching the
-		// selected pre-baked swapchain here affects this same frame.
-		int colorState = triggerState[side] ? 1 : 0;
-		beamLayer[side].subImage.swapchain = beamChain[colorState];
-		dotLayer[side].subImage.swapchain = dotChain[colorState];
+		// Composition layers are submitted after Update returns, so selecting the
+		// pre-baked atlas rectangle here affects this same frame.
+		const bool clicked = triggerState[side];
+		beamLayer[side].subImage.imageRect = laserAtlas->GetImageRect(
+		    clicked ? LaserAtlasRegion::BeamClicked : LaserAtlasRegion::BeamIdle);
+		dotLayer[side].subImage.imageRect = laserAtlas->GetImageRect(
+		    clicked ? LaserAtlasRegion::DotClicked : LaserAtlasRegion::DotIdle);
 	}
 
 	return activeLayers;
@@ -1002,11 +849,14 @@ const std::vector<XrCompositionLayerBaseHeader*>& VRMenuLaser::UpdateWorld(
 			}
 		}
 
-		int colorState = triggerState[side] ? 1 : 0;
-		beamLayer[side].subImage.swapchain = beamChain[colorState];
-		dotLayer[side].subImage.swapchain = dotChain[colorState];
+		const bool clicked = triggerState[side];
+		beamLayer[side].subImage.imageRect = laserAtlas->GetImageRect(
+		    clicked ? LaserAtlasRegion::BeamClicked : LaserAtlasRegion::BeamIdle);
+		dotLayer[side].subImage.imageRect = laserAtlas->GetImageRect(
+		    clicked ? LaserAtlasRegion::DotClicked : LaserAtlasRegion::DotIdle);
 
-		if (keyboardHitSide[side]) {
+		if (keyboardHitSide[side] || (ocu_pointer::GetPointerState().ReadPresentation(
+		    ocu_pointer::PointerClockTicks()).snapshot.ownedHands & (1u << side))) {
 			oovr_laser_smoothing::Reset(
 			    oovr_laser_smoothing::Consumer::Menu, side, appSpace);
 			continue;
@@ -1075,4 +925,32 @@ const std::vector<XrCompositionLayerBaseHeader*>& VRMenuLaser::UpdateWorld(
 	}
 
 	return activeLayers;
+}
+
+const std::vector<XrCompositionLayerBaseHeader*>& VRMenuLaser::UpdateExternal(
+    XrTime predictedTime, const ocu_pointer::Presentation& pointer)
+{
+    activeLayers.clear();
+    const auto& state = pointer.renderSnapshot;
+    const auto ownedHands = state.ownedHands & pointer.snapshot.ownedHands;
+    if (!ownedHands || pointer.lease.frameId != state.frameId ||
+        pointer.lease.sessionId != state.sessionId || state.sessionId != pointer.snapshot.sessionId ||
+        state.trackingOrigin != pointer.snapshot.trackingOrigin) return activeLayers;
+    const XrSpace space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
+    XrSpaceLocation head{ XR_TYPE_SPACE_LOCATION };
+    if (XR_FAILED(xrLocateSpace(xr_gbl->viewSpace, space, predictedTime, &head)) ||
+        !(head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) return activeLayers;
+    for (int side = 0; side < 2; ++side) {
+        const auto& hand = state.hands[side];
+        if (!(ownedHands & (1u << side)) || !(hand.flags & ocu_pointer::RayValid) ||
+            !(pointer.lease.flags & (ocu_pointer::HasLeftHit << side))) continue;
+        beamLayer[side].space = space;
+        const XrVector3f origin{ hand.origin[0], hand.origin[1], hand.origin[2] };
+        const XrVector3f direction{ hand.direction[0], hand.direction[1], hand.direction[2] };
+        UpdateBeam(side, origin, direction, pointer.lease.hitDistance[side], head.pose.position);
+        beamLayer[side].subImage.imageRect = laserAtlas->GetImageRect(
+            (hand.flags & ocu_pointer::TriggerDown) ? LaserAtlasRegion::BeamClicked : LaserAtlasRegion::BeamIdle);
+        activeLayers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&beamLayer[side]));
+    }
+    return activeLayers;
 }

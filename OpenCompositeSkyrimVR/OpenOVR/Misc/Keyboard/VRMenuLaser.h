@@ -1,10 +1,14 @@
 #pragma once
 
 #include <d3d11.h>
+#include <memory>
 #include <vector>
 
 #include "Misc/xr_ext.h"
+#include "Misc/PointerState.h"
 #include "Misc/xrutil.h"
+
+class LaserTextureAtlas;
 
 // Renders laser pointers from VR controllers to a virtual menu quad.
 // Used for interacting with MCM/pause menus in Skyrim VR.
@@ -18,17 +22,10 @@ public:
 	void SetMenuQuad(XrPosef pose, XrExtent2Df size);
 
 	// Per-hand beam/dot visibility. Hits and trigger edges are still tracked
-	// for hidden hands (so the other hand can claim the pointer by clicking);
-	// only the rendering is suppressed. Both default to visible.
+	// for hidden hands; only rendering is suppressed. Flat menus normally show
+	// both hands while one active hand owns Skyrim's single Scaleform cursor.
 	void SetRenderHand(int side, bool show) { renderHand[side] = show; }
-
-	// MapMenu keeps Skyrim's native, depth-aware shaft. OCU supplies only the
-	// endpoint dot; the SKSE bridge recolors Skyrim's own shaft white/blue.
-	void SetMapVisualMode(bool enabled) { mapVisualMode = enabled; }
-	void SetMapVisualHit(bool valid, const XrVector3f& point) {
-		mapVisualHitValid = valid;
-		mapVisualHitPoint = point;
-	}
+	void SetActiveHand(int side) { activeHand = side == 0 ? 0 : 1; }
 
 	// Toggle debug quad visibility and set its opacity (0-100)
 	void SetShowDebugQuad(bool show);
@@ -58,6 +55,10 @@ public:
 	    const bool worldHitSide[2],
 	    const float worldHitDistanceMeters[2]);
 
+    // Draw exactly the externally published ray; the client owns its cursor dot.
+    const std::vector<XrCompositionLayerBaseHeader*>& UpdateExternal(
+        XrTime predictedTime, const ocu_pointer::Presentation& pointer);
+
 	// Query results after Update()
 	bool IsHit(int side) const { return hitActive[side]; }
 	bool IsRayValid(int side) const { return rayValid[side]; }
@@ -84,12 +85,10 @@ private:
 	ID3D11Device* dev;
 	ID3D11DeviceContext* ctx = nullptr;
 
-	// Beam textures are shared by both hand layers. State 0=idle, 1=clicked.
-	XrSwapchain beamChain[2] = {};
+	// Menu, console, and keyboard lasers share one immutable session atlas.
+	std::shared_ptr<LaserTextureAtlas> laserAtlas;
 	XrCompositionLayerQuad beamLayer[2] = {};
 
-	// Dot textures are shared by both hand layers. State 0=idle, 1=clicked.
-	XrSwapchain dotChain[2] = {};
 	XrCompositionLayerQuad dotLayer[2] = {};
 
 	// Debug quad overlay — semi-transparent rectangle showing the menu hit area
@@ -107,10 +106,7 @@ private:
 	XrPosef menuPose = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
 	XrExtent2Df menuSize = { 0, 0 };
 	bool menuValid = false;
-	bool showDebugQuad = true;
-	bool mapVisualMode = false;
-	bool mapVisualHitValid = false;
-	XrVector3f mapVisualHitPoint = {};
+	bool showDebugQuad = false;
 	int debugOpacityPercent = 20;
 	int debugColorR = 30, debugColorG = 100, debugColorB = 30; // fill color (default green)
 
@@ -119,9 +115,10 @@ private:
 	bool rayValid[2] = {};
 	float hitU[2] = {}, hitV[2] = {};
 
-	// Per-hand render visibility (pointer-ownership model: only the hand
-	// that last clicked draws its beam/dot)
+	// Both menu beams may render, but only activeHand publishes coordinates and
+	// trigger edges to Skyrim's single Scaleform cursor.
 	bool renderHand[2] = { true, true };
+	int activeHand = 1;
 
 	// Trigger tracking
 	bool triggerState[2] = {}, triggerLast[2] = {};

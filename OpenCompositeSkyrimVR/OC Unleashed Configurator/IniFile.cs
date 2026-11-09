@@ -33,6 +33,7 @@ namespace OpenCompositeConfigurator
 
         private static readonly Dictionary<string, string> RootKeySections = new(StringComparer.OrdinalIgnoreCase)
         {
+            ["logLevel"] = "debug",
             ["supersampleRatio"] = "general",
             ["renderCustomHands"] = "general",
             ["useLegacyGreyHands"] = "general",
@@ -42,6 +43,7 @@ namespace OpenCompositeConfigurator
             ["hapticStrength"] = "general",
             ["enableLayers"] = "general",
             ["dx10Mode"] = "general",
+            ["preserveControllerProfileOnSleep"] = "general",
             ["enableHiddenMeshFix"] = "general",
             ["hiddenMeshVerticalScale"] = "general",
             ["invertUsingShaders"] = "general",
@@ -69,6 +71,9 @@ namespace OpenCompositeConfigurator
             ["disableThumbrestTouch"] = "input",
             ["disableTrackPad"] = "input",
             ["enableVRIKKnucklesTrackPadSupport"] = "input",
+            ["indexGripCustom"] = "input",
+            ["indexGripGrabThreshold"] = "input",
+            ["indexGripReleaseThreshold"] = "input",
             ["leftDeadZoneSize"] = "input",
             ["leftDeadZoneXSize"] = "input",
             ["leftDeadZoneYSize"] = "input",
@@ -85,6 +90,9 @@ namespace OpenCompositeConfigurator
             ["walkInPlaceEnabled"] = "input",
             ["walkInPlaceSpeed"] = "input",
             ["walkInPlaceActivation"] = "input",
+            ["treadmillEnabled"] = "input",
+            ["treadmillPort"] = "input",
+            ["treadmillFullSpeed"] = "input",
             ["combatHapticShield"] = "input",
             ["combatHapticWeapon"] = "input",
             ["combatHapticBow"] = "input",
@@ -178,26 +186,14 @@ namespace OpenCompositeConfigurator
             ["actorMV"] = "motion_vectors",
 
             ["aswEnabled"] = "asw",
-            ["aswForceCustom"] = "asw",
             ["aswWarpStrength"] = "asw",
             ["aswRotationScale"] = "asw",
             ["aswTranslationScale"] = "asw",
             ["aswLocoScale"] = "asw",
-            ["aswFPControllerScale"] = "asw",
             ["aswDepthScale"] = "asw",
             ["aswEdgeFadeWidth"] = "asw",
             ["aswNearFadeDepth"] = "asw",
-            ["aswMVConfidence"] = "asw",
-            ["aswMVPixelScale"] = "asw",
             ["aswDebugMode"] = "asw",
-            ["aswCaptureEnabled"] = "asw",
-            ["aswForceLegacy"] = "asw",
-            ["aswExperimentalMode"] = "asw",
-            ["aswConcurrentFrameThread"] = "asw",
-            ["aswSpeculativeTrackingLead"] = "asw",
-            ["aswBufferEnabled"] = "asw",
-            ["aswUpscalerReset"] = "asw",
-            ["aswUpscalerReactiveMask"] = "asw",
 
             ["casEnabled"] = "cas",
             ["casSharpness"] = "cas",
@@ -212,12 +208,21 @@ namespace OpenCompositeConfigurator
 
             ["vrsEnabled"] = "vrs",
             ["vrsEyeTracked"] = "vrs",
+            ["foveationDebugRings"] = "vrs",
             ["vrsInnerRadius"] = "vrs",
             ["vrsMidRadius"] = "vrs",
+            ["vrsFixedInnerRadius"] = "vrs",
+            ["vrsFixedMidRadius"] = "vrs",
+            ["vrsEyeInnerRadius"] = "vrs",
+            ["vrsEyeMidRadius"] = "vrs",
+            ["vrsEyeCustomRates"] = "vrs",
+            ["vrsEyeInnerRate"] = "vrs",
+            ["vrsEyeMidRate"] = "vrs",
+            ["vrsEyeOuterRate"] = "vrs",
+            ["vrsCompatibilityMode"] = "vrs",
             ["vrsOuterRadius"] = "vrs",
             ["vrsFavorHorizontal"] = "vrs",
 
-            ["enableGpuTiming"] = "debug",
             ["logAllOpenVRCalls"] = "debug",
             ["logGetTrackedProperty"] = "debug",
             ["stopOnSoftAbort"] = "debug"
@@ -312,7 +317,17 @@ namespace OpenCompositeConfigurator
         {
             section = section.ToLowerInvariant();
             if (section == "")
+            {
                 section = RootKeySections.GetValueOrDefault(key, "general");
+                // Old root/default entries must not shadow a newly saved value
+                // in its organized section. Keep one canonical entry in place.
+                var canonical = _lines.Find(l => l.Type == IniLineType.KeyValue
+                    && l.Section == section && string.Equals(l.Key, key, StringComparison.OrdinalIgnoreCase));
+                var aliases = new HashSet<string>(OrganizedRootSections, StringComparer.OrdinalIgnoreCase)
+                    { "", "default", section };
+                _lines.RemoveAll(l => l != canonical && l.Type == IniLineType.KeyValue
+                    && aliases.Contains(l.Section) && string.Equals(l.Key, key, StringComparison.OrdinalIgnoreCase));
+            }
 
             // Try to update existing key
             foreach (var line in _lines)
@@ -421,6 +436,14 @@ namespace OpenCompositeConfigurator
 
         public void Save(string path)
         {
+            // Retired experimental rendering keys are removed on save, not exposed as controls.
+            foreach (string key in new[] {
+                "aswBufferEnabled", "aswExperimentalMode", "aswCaptureEnabled",
+                "aswForceLegacy", "aswConcurrentFrameThread", "aswSpeculativeTrackingLead",
+                "aswUpscalerReset", "aswUpscalerReactiveMask",
+                "aswForceCustom", "aswFPControllerScale", "aswMVConfidence", "aswMVPixelScale"
+            })
+                Remove("", key);
             _filePath = path;
             var sb = new StringBuilder();
             foreach (var line in _lines)

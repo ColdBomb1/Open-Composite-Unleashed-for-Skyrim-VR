@@ -5,6 +5,9 @@
 #pragma once
 
 #include "XrDriverPrivate.h"
+#include "InputSessionRecovery.h"
+#include "DapaTiming.h"
+#include "../OpenOVR/Misc/BodyTrackerDevices.h"
 
 #include "XrController.h"
 #include "XrGenericTracker.h"
@@ -39,6 +42,7 @@ public:
 	 * we call xrEndSession.
 	 */
 	bool sessionActive = false;
+	bool treadmillAttempted = false;
 
 	/**
 	 * To be called after xrCreateSession. Should only be used by DrvOpenXR.
@@ -69,12 +73,16 @@ private:
 	// identity and canonical waist/foot serials remain OCU-NET1/2/3.
 	std::vector<std::unique_ptr<XrGenericTracker>> htcxTrackerSources;
 	std::vector<std::unique_ptr<XrGenericTracker>> bodyTrackers; // public native roles not represented by an OCU-NET slot
-	std::vector<std::unique_ptr<XrNetworkTracker>> networkTrackers; // canonical HTCX/OSC mux devices after bodyTrackers
-	bool bodyTrackersAttempted = false;
+	std::vector<std::unique_ptr<XrNetworkTracker>> networkTrackers; // canonical HTCX/OSC mux devices with stable assigned indices
+	OcuBodyTrackerDiscovery bodyTrackerDiscovery;
 	bool networkTrackersAttempted = false; // one-shot device publication and optional UDP bind
 
 	void CheckOrInitCompositors(const vr::Texture_t* tex);
 	std::unique_ptr<Compositor> compositors[XruEyeCount];
+#if defined(SUPPORT_DX11)
+	std::unique_ptr<class FoveationDebugOverlay> foveationDebugOverlay;
+	std::unique_ptr<class CableTrackingOverlay> cableTrackingOverlay;
+#endif
 
 	/**
 	 * Updates the current interaction profile in use according to the runtime.
@@ -84,8 +92,7 @@ private:
 	 * Called from PumpEvents on an INTERACTION_PROFILE_CHANGED event.
 	 */
 	bool UpdateInteractionProfile();
-	bool interactionProfileRefreshPending = true;
-	std::chrono::steady_clock::time_point nextInteractionProfileRetry{};
+	OcuInputSession::ProfileRetry interactionProfileRetry;
 	XrPath lastReportedInteractionProfiles[2] = { XR_NULL_PATH, XR_NULL_PATH };
 	bool interactionProfileStateReported[2] = { false, false };
 
@@ -101,22 +108,7 @@ private:
 	void BindInfoSet();
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-	enum class AswSplitPhase {
-		None,
-		WarpFrameBegun,
-		RealFrameBegun,
-	};
-
-	void ResetAswSplitFrameState();
-	bool ShouldUseAswSplitPipeline() const;
 	void LatchViewsForDisplayTime(XrTime displayTime);
-	bool BeginAswWarpFrameForSplit();
-	void FinishAswWarpFrameAfterFirstEye(float cpuToFirstSubmitMs, float firstSubmitInvokeMs);
-	bool BeginRealFrameAfterAswWarp(float* outWaitMs = nullptr);
-	bool SubmitAswWarpFrame(const XrFrameState& frameState,
-	    XrCompositionLayerBaseHeader const* const* extraLayers,
-	    int extraLayerCount);
-	void EndActiveFrameEmpty(XrTime displayTime);
 #endif
 
 	// Whether we've restarted the session to use the application's rendering API yet
@@ -161,6 +153,9 @@ private:
 	float measuredCpuFrameMs = 0.0f; // app CPU time (WaitGetPoses return → Submit call)
 	float measuredFrameIntervalMs = 0.0f; // frame-to-frame interval
 	float predictedDisplayPeriodMs = 0.0f; // runtime-reported frame interval (from xrWaitFrame)
+	DapaTiming::PeriodBaseline dapaPeriodBaseline;
+	bool dapaResetPending = true;
+	bool realFrameShouldRender = false;
 	float compositorOverheadMs = 0.0f; // estimated compositor GPU time (residual calculation)
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
@@ -188,11 +183,6 @@ private:
 	// ASW split-frame reorder state:
 	// WaitForTrackingData claims/begins the warp slot, the first eye submit ends it
 	// and immediately waits/begins the real slot before the second eye renders.
-	AswSplitPhase aswSplitPhase = AswSplitPhase::None;
-	XrFrameState aswWarpFrameState{ XR_TYPE_FRAME_STATE };
-	XrFrameState aswRealFrameState{ XR_TYPE_FRAME_STATE };
-	XrTime aswEstimatedRealDisplayTime = 0;
-	int aswStallCount = 0;
 	bool aswDisableWarned = false;
 #endif
 

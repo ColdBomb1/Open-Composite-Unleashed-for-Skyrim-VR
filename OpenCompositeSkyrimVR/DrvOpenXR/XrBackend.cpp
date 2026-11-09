@@ -3,6 +3,12 @@
 //
 
 #include "XrBackend.h"
+#include "../OpenOVR/InputTrace.h"
+#include "DapaTiming.h"
+#include "FoveationDebugOverlay.h"
+#include "CableTrackingOverlay.h"
+#include "../OpenOVR/Misc/EffectFoveationState.h"
+#include "../OpenOVR/Misc/PointerState.h"
 #include "generated/interfaces/vrtypes.h"
 
 #ifdef _WIN32
@@ -31,6 +37,8 @@
 #include "generated/static_bases.gen.h"
 
 #include "../OpenOVR/Misc/NetworkTrackers.h"
+#include "../OpenOVR/Misc/Input/OscLocomotion.h"
+#include "../OpenOVR/Misc/Input/LocomotionHeading.h"
 #include "../OpenOVR/Misc/OVRPerfHook.h"
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
 #include "../OpenOVR/Compositor/AFWNativeSceneDepth.h"
@@ -38,6 +46,7 @@
 #include "../OpenOVR/Compositor/AFWRuntimeGpuTimer.h"
 #include "../OpenOVR/Compositor/AFWComparisonCapture.h"
 #include "ASWProvider.h"
+#include "DapaProvider.h"
 #include "../OpenOVR/Compositor/RenderTargetBridgeControl.h"
 #include <atomic>
 // Single render-thread producer; atomic fields make concurrent readers safe.
@@ -243,7 +252,8 @@ extern "C" __declspec(dllexport) bool __cdecl OCUAFWRenderIsolationSelectV1(uint
 #endif
 #include "../OpenOVR/Misc/LaserCalibration.h"
 #include "ASWProvider.h"
-#include "SpaceWarpProvider.h"
+#include "DapaProvider.h"
+#include "DapaCaptureControl.h"
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
 #include "../OpenOVR/Compositor/RenderTargetBridgeControl.h"
@@ -436,11 +446,12 @@ void XrBackend::CleanupGpuTiming()
 
 XrBackend::~XrBackend()
 {
+	OcuLocomotionHeading::Instance().Reset();
+	OscLocomotion::Instance().Stop();
 	// Stop the OSC listener before anything it could touch goes away
 	NetworkTrackerReceiver::Instance().Stop();
 
 	ShutdownOVRPerfHook();
-
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
 	CleanupGpuTiming();
 #endif
@@ -481,13 +492,9 @@ ITrackedDevice* XrBackend::GetDevice(
 	default: {
 		if (index < 3)
 			return nullptr;
-		vr::TrackedDeviceIndex_t i = index - 3;
-		if (i < (vr::TrackedDeviceIndex_t)bodyTrackers.size())
-			return bodyTrackers[i].get();
-		i -= (vr::TrackedDeviceIndex_t)bodyTrackers.size();
-		if (i < (vr::TrackedDeviceIndex_t)networkTrackers.size())
-			return networkTrackers[i].get();
-		return nullptr;
+		// Late tracker discovery may append native roles after existing NET
+		// devices. Resolve assigned indices instead of renumbering those devices.
+		return OcuFindPublishedTracker<ITrackedDevice>(index, bodyTrackers, networkTrackers);
 	}
 	}
 }
@@ -521,7 +528,7 @@ void XrBackend::GetDeviceToAbsoluteTrackingPose(
 		}
 	}
 
-	// ── Controller pose caching: used by ASW for hand detection + PrismaVR ──
+	// Controller pose caching for PrismaVR lasers.
 	// Read from poseArray (populated above for ALL games via legacy or action API).
 	// Device indices: 1 = left controller, 2 = right controller.
 	{
@@ -529,16 +536,16 @@ void XrBackend::GetDeviceToAbsoluteTrackingPose(
 		for (int h = 0; h < 2; h++) {
 			uint32_t devIdx = (h == 0) ? 1 : 2; // left=1, right=2
 			if (devIdx < poseArrayCount && poseArray[devIdx].bPoseIsValid) {
+				if (g_aswProvider) {
+					const auto& m=poseArray[devIdx].mDeviceToAbsoluteTracking;
+					g_aswProvider->SetControllerPos(h,m.m[0][3],m.m[1][3],m.m[2][3],true);
+				}
 				g_aimPoses.valid[h] = true;
 				g_aimPoses.matrix[h] = poseArray[devIdx].mDeviceToAbsoluteTracking;
 				oovr_laser_calibration::ApplyToPoseMatrix(h, g_aimPoses.matrix[h]);
-				if (g_aswProvider) {
-					auto& m = poseArray[devIdx].mDeviceToAbsoluteTracking;
-					g_aswProvider->SetControllerPos(h, m.m[0][3], m.m[1][3], m.m[2][3], true);
-				}
 			} else {
+				if (g_aswProvider) g_aswProvider->SetControllerPos(h,0,0,0,false);
 				g_aimPoses.valid[h] = false;
-				if (g_aswProvider) g_aswProvider->SetControllerPos(h, 0, 0, 0, false);
 			}
 		}
 		if (s_ctrlDbg++ < 3) {
@@ -809,40 +816,6 @@ namespace {
 constexpr float kAswWaitStallThresholdMs = 30.0f;
 }
 
-void XrBackend::ResetAswSplitFrameState()
-{
-	aswSplitPhase = AswSplitPhase::None;
-	aswWarpFrameState = XrFrameState{ XR_TYPE_FRAME_STATE };
-	aswRealFrameState = XrFrameState{ XR_TYPE_FRAME_STATE };
-	aswEstimatedRealDisplayTime = 0;
-}
-
-bool XrBackend::ShouldUseAswSplitPipeline() const
-{
-	// Split-frame pipeline is only for custom PC-side ASW, not Meta space warp.
-	// When g_spaceWarpProvider is active, the runtime handles reprojection —
-	// no warp frames needed from our side.
-	if (g_spaceWarpProvider && g_spaceWarpProvider->IsReady())
-		return false;
-
-	return g_aswProvider && g_aswProvider->IsReady() && g_aswProvider->HasPreviousCachedFrame()
-	    && !g_aswProvider->IsPaused()
-	    && oovr_global_configuration.ASWEnabled()
-	    && !oovr_global_configuration.AFWEnabled() && sessionActive
-	    && oovr_global_configuration.ASWBufferEnabled()
-	    && aswStallCount < 5;
-}
-
-void XrBackend::EndActiveFrameEmpty(XrTime displayTime)
-{
-	XrFrameEndInfo endInfo{ XR_TYPE_FRAME_END_INFO };
-	endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-	endInfo.displayTime = displayTime;
-	endInfo.layers = nullptr;
-	endInfo.layerCount = 0;
-	xrEndFrame(xr_session.get(), &endInfo);
-}
-
 void XrBackend::LatchViewsForDisplayTime(XrTime displayTime)
 {
 	xr_gbl->nextPredictedFrameTime = displayTime;
@@ -877,7 +850,7 @@ void XrBackend::LatchViewsForDisplayTime(XrTime displayTime)
 	xr_gbl->viewsLatched = true;
 	{
 		static bool s = false;
-		if (!s) {
+		if (!s && oovr_debug_logging_enabled()) {
 			s = true;
 			OOVR_LOGF("[diag] WaitForTrackingData: views LATCHED (viewsLatched=true)");
 #ifdef _WIN32
@@ -896,282 +869,6 @@ void XrBackend::LatchViewsForDisplayTime(XrTime displayTime)
 	}
 }
 
-bool XrBackend::SubmitAswWarpFrame(const XrFrameState& frameState,
-    XrCompositionLayerBaseHeader const* const* extraLayers,
-    int extraLayerCount)
-{
-	if (!g_aswProvider || !g_aswProvider->IsReady()) {
-		EndActiveFrameEmpty(frameState.predictedDisplayTime);
-		return false;
-	}
-
-	ID3D11DeviceContext* aswCtx = nullptr;
-	if (g_aswProvider->GetDevice())
-		g_aswProvider->GetDevice()->GetImmediateContext(&aswCtx);
-	if (!aswCtx) {
-		EndActiveFrameEmpty(frameState.predictedDisplayTime);
-		return false;
-	}
-
-	bool submittedWarp = false;
-
-	XrViewLocateInfo locateInfo = { XR_TYPE_VIEW_LOCATE_INFO };
-	locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-	locateInfo.displayTime = frameState.predictedDisplayTime;
-	locateInfo.space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
-	XrViewState viewState = { XR_TYPE_VIEW_STATE };
-	uint32_t viewCount = 0;
-	XrView views[XruEyeCount] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
-	xrLocateViews(xr_session.get(), &locateInfo, &viewState, XruEyeCount, &viewCount, views);
-
-	// Read thumbstick state at warp time. When sticks are idle, zero out the loco
-	// direction signal so forward scatter uses the correct fill direction, and zero
-	// yaw injection so poseDeltaMatrix doesn't include stale stick rotation.
-	// The game MV residual (totalMV - c2cHeadMV) naturally handles loco deceleration.
-	{
-		static constexpr float kStickDead = 0.10f;
-		auto readStick = [](XrAction action) -> float {
-			if (action == XR_NULL_HANDLE || xr_session.get() == XR_NULL_HANDLE) return 0.0f;
-			XrActionStateGetInfo info = { XR_TYPE_ACTION_STATE_GET_INFO };
-			info.action = action;
-			XrActionStateFloat state = { XR_TYPE_ACTION_STATE_FLOAT };
-			if (XR_SUCCEEDED(xrGetActionStateFloat(xr_session.get(), &info, &state)) && state.isActive)
-				return state.currentState;
-			return 0.0f;
-		};
-
-		float leftX = readStick(xr_leftStickX_action);
-		float leftY = readStick(xr_leftStickY_action);
-		float rightX = readStick(xr_rightStickX_action);
-
-		bool locoStickIdle = (leftX * leftX + leftY * leftY) < (kStickDead * kStickDead);
-		bool rotStickIdle = fabsf(rightX) < kStickDead;
-
-		if (locoStickIdle)
-			g_aswProvider->SetLocomotionTranslation(0.0f, 0.0f, 0.0f);
-		if (rotStickIdle)
-			g_aswProvider->SetLocomotionYaw(0.0f);
-
-		// Proportional MV scaling from live stick deflection at warp time.
-		// Instead of detecting stops after the fact (which causes jerk from
-		// overshoot), scale the MV correction by how much the stick is deflected.
-		// Analog stick → smooth transition → no jerk on release.
-		float locoStickMag = sqrtf(leftX * leftX + leftY * leftY);
-		float rotStickMag = fabsf(rightX);
-
-		// Compute per-stick scales with quick ramp (dead zone → 20% = proportional, above = 1.0)
-		auto rampScale = [](float mag, float dead) -> float {
-			if (mag < dead) return 0.0f;
-			if (mag < 0.2f) return (mag - dead) / (0.2f - dead);
-			return 1.0f;
-		};
-		float locoScale = rampScale(locoStickMag, kStickDead);
-		float rotScale = rampScale(rotStickMag, kStickDead);
-
-		// Track when each stick was last active for transition detection
-		static bool s_locoWasActive = false;
-		static bool s_rotWasActive = false;
-		static int s_locoReleaseFrames = 99;
-		static int s_rotReleaseFrames = 99;
-
-		if (locoScale > 0.5f) { s_locoWasActive = true; s_locoReleaseFrames = 99; }
-		else if (s_locoWasActive && locoScale < 0.1f) { s_locoWasActive = false; s_locoReleaseFrames = 0; }
-		if (s_locoReleaseFrames < 99) s_locoReleaseFrames++;
-
-		if (rotScale > 0.5f) { s_rotWasActive = true; s_rotReleaseFrames = 99; }
-		else if (s_rotWasActive && rotScale < 0.1f) { s_rotWasActive = false; s_rotReleaseFrames = 0; }
-		if (s_rotReleaseFrames < 99) s_rotReleaseFrames++;
-
-		// Combined scale: full when both active, suppressed when one just released.
-		// When one stick releases while the other is active, the cached MVs still
-		// contain the released component → brief suppression prevents overshoot.
-		float stickScale = std::max(locoScale, rotScale);
-		if (s_locoReleaseFrames < 3 || s_rotReleaseFrames < 3) {
-			stickScale = 0.0f; // suppress during transition
-		}
-		g_aswProvider->SetMVConfidenceScale(stickScale);
-	}
-
-	// When stick is near-idle, use the newest cache slot (N-0) instead of N-1.
-	// With reduced MV confidence, this shows the freshest content with minimal overshoot.
-	bool stopping = (g_aswProvider->GetMVConfidenceScale() < 0.5f);
-	int slotOverride = stopping ? g_aswProvider->GetPublishedSlot() : -1;
-
-	// Fetch FRESH controller positions at warp time using the same coordinate path
-	// as CacheFrame (GetDeviceToAbsoluteTrackingPose → g_aimPoses → SetControllerPos).
-	// This ensures the warp-time positions are in the same space as the cached UVs.
-	{
-		vr::TrackedDevicePose_t warpPoses[3] = {};
-		GetDeviceToAbsoluteTrackingPose(
-		    vr::TrackingUniverseStanding, 0.0f, warpPoses, 3);
-		// Device 1 = left, 2 = right (same as CacheFrame path)
-		for (int h = 0; h < 2; h++) {
-			uint32_t devIdx = (h == 0) ? 1 : 2;
-			if (warpPoses[devIdx].bPoseIsValid) {
-				auto& m = warpPoses[devIdx].mDeviceToAbsoluteTracking;
-				g_aswProvider->SetControllerPos(h, m.m[0][3], m.m[1][3], m.m[2][3], true);
-			}
-		}
-	}
-
-	bool warpOk = true;
-	for (int eye = 0; eye < 2; eye++) {
-		if (!g_aswProvider->WarpFrame(eye, views[eye].pose, slotOverride,
-		        frameState.predictedDisplayTime)) {
-			warpOk = false;
-			break;
-		}
-	}
-
-	if (warpOk && g_aswProvider->SubmitWarpedOutput(aswCtx)) {
-		XrCompositionLayerProjectionView warpedViews[2] = {};
-		XrCompositionLayerDepthInfoKHR depthInfo[2] = {};
-		bool hasDepth = (g_aswProvider->GetDepthSwapchain() != XR_NULL_HANDLE) && g_aswProvider->DepthLayerValid();
-
-		for (int eye = 0; eye < 2; eye++) {
-			warpedViews[eye].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
-			warpedViews[eye].pose = g_aswProvider->GetPrecompPose(eye);
-			warpedViews[eye].fov = g_aswProvider->GetCachedFov(eye);
-			warpedViews[eye].subImage.swapchain = g_aswProvider->GetOutputSwapchain();
-			warpedViews[eye].subImage.imageArrayIndex = 0;
-			warpedViews[eye].subImage.imageRect = g_aswProvider->GetOutputRect(eye);
-
-			if (hasDepth) {
-				depthInfo[eye].type = XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR;
-				depthInfo[eye].next = nullptr;
-				depthInfo[eye].subImage.swapchain = g_aswProvider->GetDepthSwapchain();
-				depthInfo[eye].subImage.imageArrayIndex = 0;
-				depthInfo[eye].subImage.imageRect = g_aswProvider->GetOutputRect(eye);
-				depthInfo[eye].minDepth = 0.0f;
-				depthInfo[eye].maxDepth = 1.0f;
-				depthInfo[eye].nearZ = g_aswProvider->GetCachedNear();
-				depthInfo[eye].farZ = g_aswProvider->GetCachedFar();
-				warpedViews[eye].next = &depthInfo[eye];
-			}
-		}
-
-		XrCompositionLayerProjection warpedLayer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
-		warpedLayer.space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
-		warpedLayer.views = warpedViews;
-		warpedLayer.viewCount = 2;
-
-		std::vector<XrCompositionLayerBaseHeader const*> aswLayers;
-		aswLayers.push_back((XrCompositionLayerBaseHeader*)&warpedLayer);
-		for (int i = 1; i < extraLayerCount; i++)
-			aswLayers.push_back(extraLayers[i]);
-
-		XrFrameEndInfo endInfo{ XR_TYPE_FRAME_END_INFO };
-		endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-		endInfo.displayTime = frameState.predictedDisplayTime;
-		endInfo.layers = aswLayers.data();
-		endInfo.layerCount = (uint32_t)aswLayers.size();
-		xrEndFrame(xr_session.get(), &endInfo);
-		submittedWarp = true;
-	} else {
-		EndActiveFrameEmpty(frameState.predictedDisplayTime);
-	}
-
-	aswCtx->Release();
-	return submittedWarp;
-}
-
-bool XrBackend::BeginAswWarpFrameForSplit()
-{
-	XrFrameWaitInfo waitInfo{ XR_TYPE_FRAME_WAIT_INFO };
-	aswWarpFrameState = XrFrameState{ XR_TYPE_FRAME_STATE };
-
-	QueryPerformanceCounter(&waitFrameStart);
-	XrResult waitRes = xrWaitFrame(xr_session.get(), &waitInfo, &aswWarpFrameState);
-	QueryPerformanceCounter(&waitFrameEnd);
-	measuredWaitFrameMs = (float)(waitFrameEnd.QuadPart - waitFrameStart.QuadPart) * 1000.0f / (float)qpcFrequency.QuadPart;
-
-	if (XR_FAILED(waitRes)) {
-		OOVR_LOGF("ASW split: xrWaitFrame(warp) failed result=%d", (int)waitRes);
-		return false;
-	}
-
-	if (aswWarpFrameState.predictedDisplayPeriod > 0) {
-		predictedDisplayPeriodMs = (float)(aswWarpFrameState.predictedDisplayPeriod / 1000000.0);
-		xr_gbl->nextPredictedFramePeriod.store(aswWarpFrameState.predictedDisplayPeriod, std::memory_order_release);
-	}
-
-	if (measuredWaitFrameMs > kAswWaitStallThresholdMs) {
-		aswStallCount++;
-		OOVR_LOGF("ASW split: xrWaitFrame(warp) stalled %.1fms (stall %d/5)",
-		    measuredWaitFrameMs, aswStallCount);
-		XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
-		xrBeginFrame(xr_session.get(), &beginInfo);
-		EndActiveFrameEmpty(aswWarpFrameState.predictedDisplayTime);
-		return false;
-	}
-
-	aswStallCount = 0;
-
-	XrDuration realOffset = aswWarpFrameState.predictedDisplayPeriod;
-	if (realOffset <= 0 && predictedDisplayPeriodMs > 0.0f)
-		realOffset = (XrDuration)(predictedDisplayPeriodMs * 1000000.0f);
-	if (realOffset <= 0) {
-		OOVR_LOG("ASW split: runtime gave no predicted display period; falling back to inline warp");
-		XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
-		xrBeginFrame(xr_session.get(), &beginInfo);
-		EndActiveFrameEmpty(aswWarpFrameState.predictedDisplayTime);
-		return false;
-	}
-
-	XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
-	OOVR_FAILED_XR_ABORT(xrBeginFrame(xr_session.get(), &beginInfo));
-
-	aswEstimatedRealDisplayTime = aswWarpFrameState.predictedDisplayTime + realOffset;
-	LatchViewsForDisplayTime(aswEstimatedRealDisplayTime);
-	aswSplitPhase = AswSplitPhase::WarpFrameBegun;
-
-	return true;
-}
-
-bool XrBackend::BeginRealFrameAfterAswWarp(float* outWaitMs)
-{
-	XrFrameWaitInfo waitInfo{ XR_TYPE_FRAME_WAIT_INFO };
-	aswRealFrameState = XrFrameState{ XR_TYPE_FRAME_STATE };
-	auto t0 = std::chrono::high_resolution_clock::now();
-	XrResult waitRes = xrWaitFrame(xr_session.get(), &waitInfo, &aswRealFrameState);
-	auto t1 = std::chrono::high_resolution_clock::now();
-	float realWaitMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
-	if (outWaitMs)
-		*outWaitMs = realWaitMs;
-
-	if (XR_FAILED(waitRes)) {
-		OOVR_LOGF("ASW split: xrWaitFrame(real) failed result=%d", (int)waitRes);
-		renderingFrame = false;
-		submittedEyeTextures = false;
-		ResetAswSplitFrameState();
-		return false;
-	}
-
-	if (aswRealFrameState.predictedDisplayPeriod > 0) {
-		predictedDisplayPeriodMs = (float)(aswRealFrameState.predictedDisplayPeriod / 1000000.0);
-		xr_gbl->nextPredictedFramePeriod.store(aswRealFrameState.predictedDisplayPeriod, std::memory_order_release);
-	}
-
-	XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
-	OOVR_FAILED_XR_ABORT(xrBeginFrame(xr_session.get(), &beginInfo));
-	QueryPerformanceCounter(&beginFrameQpc);
-
-	aswSplitPhase = AswSplitPhase::RealFrameBegun;
-	return true;
-}
-
-void XrBackend::FinishAswWarpFrameAfterFirstEye(float cpuToFirstSubmitMs, float firstSubmitInvokeMs)
-{
-	if (aswSplitPhase != AswSplitPhase::WarpFrameBegun)
-		return;
-
-	(void)cpuToFirstSubmitMs;
-	(void)firstSubmitInvokeMs;
-
-	SubmitAswWarpFrame(aswWarpFrameState, nullptr, 0);
-	BeginRealFrameAfterAswWarp(nullptr);
-}
-
 #endif
 
 void XrBackend::WaitForTrackingData()
@@ -1182,13 +879,13 @@ void XrBackend::WaitForTrackingData()
 #endif
 	// Make sure the OpenXR session is active before doing anything else, and if not then skip
 	if (!sessionActive) {
+		ocu_pointer::ResetPointerRuntime();
 		renderingFrame = false;
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
 		OCBridge_SetAFWRenderControl(false, afwSourceEye);
 		afw_isolation::state.Suspend();
 		afwNativeRecoveryFrames = 2;
 		afwMenuGate.Suspend();
-		ResetAswSplitFrameState();
 #endif
 		return;
 	}
@@ -1202,17 +899,10 @@ void XrBackend::WaitForTrackingData()
 		qpcInitialized = true;
 	}
 
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-	ResetAswSplitFrameState();
-#endif
 
 	{
 		auto lock = xr_session.lock_shared();
 
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-		if (ShouldUseAswSplitPipeline() && BeginAswWarpFrameForSplit())
-			goto wait_done;
-#endif
 
 		QueryPerformanceCounter(&waitFrameStart);
 		OOVR_FAILED_XR_ABORT(xrWaitFrame(xr_session.get(), &waitInfo, &state));
@@ -1223,10 +913,12 @@ void XrBackend::WaitForTrackingData()
 		}
 
 		xr_gbl->nextPredictedFrameTime = state.predictedDisplayTime;
+		realFrameShouldRender = state.shouldRender == XR_TRUE;
 
 		// Store the runtime's actual display period (nanoseconds → milliseconds)
 		if (state.predictedDisplayPeriod > 0) {
 			predictedDisplayPeriodMs = (float)(state.predictedDisplayPeriod / 1000000.0);
+			dapaPeriodBaseline.Observe(predictedDisplayPeriodMs);
 			xr_gbl->nextPredictedFramePeriod.store(state.predictedDisplayPeriod, std::memory_order_release);
 		}
 
@@ -1317,6 +1009,7 @@ wait_done:
 	}
 
 	// Mark CPU frame start — game gets control back now
+	ocu_pointer::PublishPointerFrame();
 	QueryPerformanceCounter(&cpuFrameStart);
 }
 
@@ -1342,6 +1035,15 @@ void XrBackend::StoreEyeTexture(
     }
 #endif
 
+	// WaitGetPoses may have begun a frame on the temporary graphics session.
+	// CheckOrInitCompositors replaces that session and clears renderingFrame.
+	// Begin the replacement frame before copying either eye, otherwise the
+	// first submitted eye is dropped and the first projection is incomplete.
+	if (deferredRenderingStart && usingApplicationGraphicsAPI) {
+		deferredRenderingStart = false;
+		WaitForTrackingData();
+	}
+
 	XrCompositionLayerProjectionView& layer = projectionViews[eye];
 	layer.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
 
@@ -1350,52 +1052,27 @@ void XrBackend::StoreEyeTexture(
 	Compositor& comp = *compPtr;
 
 	bool eyeStored = false;
-	float submitInvokeMs = 0.0f;
 
 	// If the session is inactive, we may be unable to write to the surface
 	if (sessionActive && renderingFrame) {
-		auto invokeStart = std::chrono::high_resolution_clock::now();
 		comp.Invoke((XruEye)eye, texture, bounds, submitFlags, layer);
-		auto invokeEnd = std::chrono::high_resolution_clock::now();
-		submitInvokeMs = std::chrono::duration<float, std::milli>(invokeEnd - invokeStart).count();
 		eyeStored = true;
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
         if(s_runtimeComparison.Active())s_compareEyeMask|=1u<<uint32_t(eye);
 #endif
 	}
 
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-	if (eyeStored && isFirstEye && aswSplitPhase == AswSplitPhase::WarpFrameBegun) {
-		float cpuToFirstSubmitMs = 0.0f;
-		if (qpcInitialized && cpuFrameStart.QuadPart > 0) {
-			LARGE_INTEGER firstSubmitQpc = {};
-			QueryPerformanceCounter(&firstSubmitQpc);
-			cpuToFirstSubmitMs = (float)(firstSubmitQpc.QuadPart - cpuFrameStart.QuadPart)
-			    * 1000.0f / (float)qpcFrequency.QuadPart;
-		}
-		FinishAswWarpFrameAfterFirstEye(cpuToFirstSubmitMs, submitInvokeMs);
-	}
-#endif
 
 	if (eyeStored && renderingFrame)
 		submittedEyeTextures = true;
 
 	// TODO store view somewhere and use it for submitting our frame
 
-	// If WaitGetPoses was called before the first texture was submitted, we're in a kinda weird state
-	// The application will expect it can submit it's frames (and we do too) however xrBeginFrame was
-	// never called for this session - it was called for the early session, then when the first texture
-	// was published we switched to that, but this new session hasn't had xrBeginFrame called yet.
-	// To get around this, we set a flag if we should begin a frame but are still in the early session. At
-	// this point we can check for that flag and call xrBeginFrame a second time, on the right session.
-	if (deferredRenderingStart && usingApplicationGraphicsAPI) {
-		deferredRenderingStart = false;
-		WaitForTrackingData();
-	}
 }
 
 void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 {
+	if (g_dapaProvider) g_dapaProvider->CaptureTick();
 	static std::mutex submitMutex;
 	std::lock_guard<std::mutex> lock(submitMutex);
 
@@ -1418,19 +1095,12 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 	// Note that if the session becomes ready after WaitGetTrackingPoses was called, then
 	// renderingFrame will still be false so this won't be a problem in that case.
 	if (!sessionActive) {
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-		ResetAswSplitFrameState();
-#endif
 		return;
 	}
 
 	XrFrameEndInfo info{ XR_TYPE_FRAME_END_INFO };
 	info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 	info.displayTime = xr_gbl->nextPredictedFrameTime;
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-	if (aswSplitPhase == AswSplitPhase::RealFrameBegun && aswRealFrameState.predictedDisplayTime != 0)
-		info.displayTime = aswRealFrameState.predictedDisplayTime;
-#endif
 
 	XrCompositionLayerBaseHeader const* const* headers = nullptr;
 	XrCompositionLayerBaseHeader* app_layer = nullptr;
@@ -1522,22 +1192,6 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 				app_layer = nullptr;
 		}
 
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-		// Chain XR_FB_space_warp info to each projection view when Meta space warp is active.
-		// The SpaceWarpProvider's info structs were filled during SubmitFrame() in dx11compositor.
-		if (!oovr_global_configuration.AFWEnabled()
-		    && g_spaceWarpProvider && g_spaceWarpProvider->IsReady() && app_layer) {
-			for (int i = 0; i < 2; i++) {
-				auto* swInfo = g_spaceWarpProvider->GetLayerInfo(i);
-				// Chain space warp after any existing next (e.g. depth info set by compositor)
-				swInfo->next = projectionViews[i].next;
-				projectionViews[i].next = swInfo;
-			}
-			static int s_log = 0;
-			if (s_log++ < 5)
-				OOVR_LOG("SpaceWarp: Chained layer info to projection views");
-		}
-#endif
 
 		submittedEyeTextures = false;
 	}
@@ -1595,7 +1249,70 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 	}
 
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-	// End GPU timing after _BuildLayers (if we extended through it)
+	std::vector<const XrCompositionLayerBaseHeader*> debugLayers;
+	const XrCompositionLayerBaseHeader* debugHeaders[FoveationDebugOverlay::LayerCount]{};
+	const bool sceneBlackout = ocu_effect_foveation::GetState().ReadBlackout().Active();
+	if ((oovr_global_configuration.FoveationDebugRings() ||
+	        (!sceneBlackout && oovr_global_configuration.VrsEyeTracked() && oovr_global_configuration.VrsEyeAnyBlackout())) && app_layer) {
+		const auto& limits = xr_gbl->systemProperties.graphicsProperties;
+		const auto* binding = static_cast<const XrBaseInStructure*>(GetCurrentGraphicsBinding());
+		if (binding && binding->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR &&
+		    uint32_t(layer_count) <= limits.maxLayerCount &&
+		    limits.maxLayerCount - uint32_t(layer_count) >= FoveationDebugOverlay::LayerCount &&
+		    limits.maxSwapchainImageWidth >= 1024 && limits.maxSwapchainImageHeight >= 512) {
+			if (!foveationDebugOverlay) foveationDebugOverlay = std::make_unique<FoveationDebugOverlay>();
+			const auto profile = ocu_effect_foveation::GetState().ReadForPresentation(ocu_effect_foveation::ClockTicks());
+			const bool tracked = profile.mode == ocu_effect_foveation::Mode::EyeTracked;
+			std::string shapeBackend = oovr_global_configuration.FoveatedBackend();
+			std::transform(shapeBackend.begin(), shapeBackend.end(), shapeBackend.begin(),
+			    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			const float horizontalScale = tracked && shapeBackend != "effects" ?
+			    oovr_global_configuration.VrsEyeHorizontalScale() : 1.f;
+			const auto* d3d = reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(binding);
+			if (foveationDebugOverlay->Update(xr_session.get(), d3d->device, profile, horizontalScale,
+			        oovr_global_configuration.FoveationDebugRings(),
+			        tracked && !sceneBlackout && oovr_global_configuration.VrsEyePeripheralMask(),
+			        oovr_global_configuration.VrsEyePeripheralMaskRadius(profile.midRadius),
+			        tracked && !sceneBlackout && oovr_global_configuration.VrsEyeMiddleBlackout(),
+			        tracked && !sceneBlackout && oovr_global_configuration.VrsEyeOuterBlackout()) &&
+			    foveationDebugOverlay->PositionOverScene(mainLayer)) {
+				for (uint32_t eye = 0; eye < FoveationDebugOverlay::LayerCount; ++eye)
+					debugHeaders[eye] = foveationDebugOverlay->Layer(eye);
+			}
+			OOVR_LOG_LIMITEDF(5000, "Eye-tracking overlay: %s; scene blackout culling=%s",
+			    foveationDebugOverlay->Status(), sceneBlackout ? "armed" : "off (visual masks only)");
+			if (debugHeaders[0] && debugHeaders[1]) {
+				debugLayers.assign(headers, headers + layer_count);
+				for (auto* header : debugHeaders) debugLayers.push_back(header);
+				headers = debugLayers.data();
+				layer_count = static_cast<int>(debugLayers.size());
+			}
+		} else {
+			OOVR_LOG_LIMITEDF(5000, "Eye-tracking overlay unavailable: D3D11 graphics and two spare OpenXR composition layers required");
+		}
+	}
+#endif
+
+#if defined(SUPPORT_DX11)
+	std::vector<const XrCompositionLayerBaseHeader*> cableLayers;
+	if (oovr_global_configuration.CableTracking().enabled) {
+		if (!cableTrackingOverlay) cableTrackingOverlay = std::make_unique<CableTrackingOverlay>();
+		const auto* binding = static_cast<const XrBaseInStructure*>(GetCurrentGraphicsBinding());
+		const auto* d3d = binding && binding->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR ?
+		    reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(binding) : nullptr;
+		const auto& limits = xr_gbl->systemProperties.graphicsProperties;
+		const bool room = app_layer && d3d && uint32_t(layer_count) < limits.maxLayerCount &&
+		    limits.maxSwapchainImageWidth >= 640 && limits.maxSwapchainImageHeight >= 192;
+		if (auto* layer = cableTrackingOverlay->Update(xr_session.get(), xr_gbl->viewSpace, xr_gbl->GetBestTime(),
+		        sessionState == XR_SESSION_STATE_FOCUSED, room, d3d ? d3d->device : nullptr,
+		        oovr_global_configuration.CableTracking())) {
+			if (layer_count) cableLayers.assign(headers, headers + layer_count);
+			cableLayers.push_back(layer); headers = cableLayers.data(); layer_count = static_cast<int>(cableLayers.size());
+		}
+	} else ocu_cable::requests.exchange(0, std::memory_order_relaxed);
+#endif
+
+#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
 	if (gpuTimingExtendedThroughOverlay && gpuTimingInFlight) {
 		gpuTimingContext->End(gpuTimestampEnd);
 		gpuTimingContext->End(gpuTimestampDisjoint);
@@ -1615,7 +1332,9 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 
 	// Compositor time: measure xrEndFrame duration
 	QueryPerformanceCounter(&endFrameStart);
-	OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
+	const XrResult realEndResult = xrEndFrame(xr_session.get(), &info);
+	const auto realEndDone = DapaTiming::Clock::now();
+	OOVR_FAILED_XR_SOFT_ABORT(realEndResult);
 	QueryPerformanceCounter(&endFrameEnd);
 	if (qpcInitialized) {
 		measuredEndFrameMs = (float)(endFrameEnd.QuadPart - endFrameStart.QuadPart) * 1000.0f / (float)qpcFrequency.QuadPart;
@@ -1626,16 +1345,12 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 		}
 		lastFrameSubmitQpc = endFrameEnd;
 
-		// Compositor overhead: residual = frame_interval - app_gpu - app_cpu - xrEndFrame_cpu
-		// This estimates the time the runtime spends on reprojection/distortion on the GPU.
-		// Clamped to [0, displayPeriod] to prevent garbage from measurement error.
+		// Coarse compositor residual. Direct D3D timestamp queries were removed
+		// because they introduced micro-stutter, so this fallback can include
+		// unmeasured application GPU work. Clamp it to the display period.
 		float frameInterval = predictedDisplayPeriodMs > 0.0f ? predictedDisplayPeriodMs : measuredFrameIntervalMs;
 		if (frameInterval > 0.0f) {
-			float appGpu = 0.0f;
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-			appGpu = (gpuTimingInitialized && measuredGpuTimeMs > 0.0f) ? measuredGpuTimeMs : 0.0f;
-#endif
-			float residual = frameInterval - measuredCpuFrameMs - appGpu - measuredEndFrameMs;
+			float residual = frameInterval - measuredCpuFrameMs - measuredEndFrameMs;
 			float maxClamp = frameInterval;
 			compositorOverheadMs = (residual < 0.0f) ? 0.0f : (residual > maxClamp ? maxClamp : residual);
 		}
@@ -1712,47 +1427,72 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 
 	// ── OCU ASW: Inject warped frame ──
 	// After the real frame is submitted, claim the next display slot and submit
-	// a warped version of the cached frame. This doubles the effective framerate
-	// sent to the VR runtime, eliminating the need for SSW.
+	// a warped version of the cached frame. One synthetic submission per real
+	// frame is possible; this is not proof of compositor presentation or doubled FPS.
 #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-	// Adaptive backoff: stalls/spikes skip injection for escalating durations;
-	// sustained clean injection de-escalates. Never permanently disables.
-	static int s_aswBackoffFrames = 0; // frames left to skip
-	static int s_aswBackoffLevel = 0; // escalation index
-	static int s_aswCleanStreak = 0; // consecutive clean injections
-	static constexpr int kAswBackoffFrames[] = { 8, 32, 128, 512 };
-	static constexpr int kAswBackoffMaxLevel = 3; // ≈ 11s max — aggressive re-engage, native fps during backoffs
-	static bool s_aswForceRelease = false; // chronic backpressure → auto-native releases the engagement
-	static int s_aswEngagedClean = 0; // engaged frames since last trouble (resets engage hold when sustained)
-	static int s_aswEngageHold = 270; // min native dwell before re-engaging; escalates per forced release
-	auto aswTrouble = [](const char* what, float ms) {
-		s_aswCleanStreak = 0;
-		s_aswEngagedClean = 0;
-		s_aswBackoffFrames = kAswBackoffFrames[s_aswBackoffLevel];
-		if (s_aswBackoffLevel < kAswBackoffMaxLevel)
-			s_aswBackoffLevel++;
-		// Second trouble within one engagement = the zone can't take 90 submits/s — release instead of grinding
-		if (s_aswBackoffLevel >= 2)
-			s_aswForceRelease = true;
-		OOVR_LOGF("ASW: %s %.1fms — backing off %d frames (level %d)",
-		    what, ms, s_aswBackoffFrames, s_aswBackoffLevel);
+	static DapaTiming::Recovery recovery;
+	static DapaTiming::PacingGuard pacing;
+	struct DapaStats {
+		uint64_t real = 0, synthetic = 0, errors = 0, empty = 0, attempts = 0;
+		uint64_t held = 0;
+		double waitMs = 0, endMs = 0, maxEndMs = 0;
+		uint64_t samples = 0, runtimeHidden = 0, syntheticHidden = 0;
+		double appMs = 0, maxAppMs = 0, realWaitMs = 0, maxRealWaitMs = 0;
+		double realEndMs = 0, maxRealEndMs = 0, intervalMs = 0, maxIntervalMs = 0;
 	};
-	if (s_aswBackoffFrames > 0)
-		s_aswBackoffFrames--;
+	static DapaStats dapaStats;
+	static auto statsStart = std::chrono::steady_clock::now();
+	if (DapaTiming::Accepted(realEndResult) && app_layer) ++dapaStats.real;
+	else if (!DapaTiming::Accepted(realEndResult)) ++dapaStats.errors;
+	if (app_layer) {
+		++dapaStats.samples;
+		dapaStats.appMs += measuredCpuFrameMs;
+		dapaStats.maxAppMs = std::max(dapaStats.maxAppMs, double(measuredCpuFrameMs));
+		dapaStats.realWaitMs += measuredWaitFrameMs;
+		dapaStats.maxRealWaitMs = std::max(dapaStats.maxRealWaitMs, double(measuredWaitFrameMs));
+		dapaStats.realEndMs += measuredEndFrameMs;
+		dapaStats.maxRealEndMs = std::max(dapaStats.maxRealEndMs, double(measuredEndFrameMs));
+		dapaStats.intervalMs += measuredFrameIntervalMs;
+		dapaStats.maxIntervalMs = std::max(dapaStats.maxIntervalMs, double(measuredFrameIntervalMs));
+		if (!realFrameShouldRender) ++dapaStats.runtimeHidden;
+	}
+	const auto recoveryNow = std::chrono::steady_clock::now();
+	static auto recoveryLast = recoveryNow;
+	const double recoveryElapsedMs = std::chrono::duration<double, std::milli>(recoveryNow - recoveryLast).count();
+	recoveryLast = recoveryNow;
+	recovery.Advance(recoveryElapsedMs, recoveryNow);
+	pacing.HoldRealFrame(recoveryNow);
+	const float dapaTimingPeriodMs = static_cast<float>(dapaPeriodBaseline.Get());
+	auto aswTrouble = [&](const char* what, float ms) {
+		++dapaStats.errors;
+		recovery.Trouble();
+		OOVR_LOGF("ASW: %s %.1fms — backing off %.0fms (level %d)",
+		    what, ms, recovery.backoffMs, recovery.level);
+	};
+	auto observePacing = [&](float waitMs, float endMs) {
+		if (pacing.Observe(waitMs, endMs, oovr_global_configuration.ASWEndSpikeMs(), dapaTimingPeriodMs)) {
+			static auto lastPacingLog = std::chrono::steady_clock::now() - std::chrono::seconds(2);
+			const auto now = std::chrono::steady_clock::now();
+			if (now - lastPacingLog >= std::chrono::seconds(1)) {
+				lastPacingLog = now;
+				OOVR_LOGF("DAPA PACING: wait=%.1fms end=%.1fms; yielding up to %.1fms / one real frame, then retry (timing guard)",
+				    waitMs, endMs, pacing.backoffMs);
+			}
+		}
+	};
 	// Canary: the real frame's xrEndFrame sees the same compositor backpressure as warp
 	// frames. Only gates re-entry during/after trouble episodes (backoffLevel > 0) —
 	// VD has routine isolated end-spikes even at native 90 that shouldn't park ASW.
-	static constexpr int kAswCanaryFrames = 8;
-	static int s_aswRealCleanStreak = kAswCanaryFrames;
+	static constexpr double kAswCanaryMs = 90.0;
 	{
-		// Spike thresholds are calibrated at 90Hz (11.1ms period); scale with actual refresh
-		float aswPeriodScale = (predictedDisplayPeriodMs > 0.0f) ? (predictedDisplayPeriodMs / 11.1f) : 1.0f;
-		float canaryMs = oovr_global_configuration.ASWEndSpikeMs() * aswPeriodScale;
+		// Scale thresholds with the session baseline, not missed-frame multiples.
+		float canaryMs = static_cast<float>(DapaTiming::EndPressureLimitMs(
+		    oovr_global_configuration.ASWEndSpikeMs(), dapaTimingPeriodMs));
 		if (canaryMs > 0.0f && measuredEndFrameMs > canaryMs) {
 			// Canary only acts in auto mode (gates re-entry after trouble). With auto off,
 			// injection policy is purely backoff-driven — inject whenever clean.
-			if (oovr_global_configuration.ASWAutoNative() && s_aswBackoffLevel > 0
-			    && s_aswRealCleanStreak >= kAswCanaryFrames) {
+			if (oovr_global_configuration.ASWAutoNative() && recovery.level > 0
+			    && recovery.realCleanMs >= kAswCanaryMs) {
 				static auto s_lastCanaryLog = std::chrono::steady_clock::now() - std::chrono::seconds(20);
 				auto cnow = std::chrono::steady_clock::now();
 				if (cnow - s_lastCanaryLog > std::chrono::seconds(10)) {
@@ -1760,9 +1500,9 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 					OOVR_LOGF("ASW: real xrEndFrame %.1fms — holding injection until clean", measuredEndFrameMs);
 				}
 			}
-			s_aswRealCleanStreak = 0;
-		} else if (s_aswRealCleanStreak < kAswCanaryFrames) {
-			s_aswRealCleanStreak++;
+			recovery.realCleanMs = 0.0;
+		} else {
+			recovery.realCleanMs = std::min(kAswCanaryMs, recovery.realCleanMs + recoveryElapsedMs);
 		}
 	}
 
@@ -1772,61 +1512,79 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 	// engage → native: idle time per pinned cycle (real wait + warp wait) shows the game
 	//                   could comfortably run at refresh, or it can't even hold half-rate.
 	static bool s_aswEngaged = true;
-	static int s_aswInjectCount = 1; // cadence ladder: 1 = pin refresh/2, 2 = pin refresh/3 (e.g. 30→90)
+	static constexpr int s_aswInjectCount = 1; // At most one synthetic slot between real frames.
 	static float s_aswIntervalEma = 0.0f;
 	static float s_aswIdleEma = 0.0f;
-	static int s_aswDwell = 0;
 	static float s_aswLastWarpWaitMs = 0.0f; // sum of warp slot waits this frame (injection block below)
+	static bool lastDapaEnabled = false;
+	static bool lastDapaAuto = false;
+	if (dapaResetPending || lastDapaEnabled != oovr_global_configuration.ASWEnabled() ||
+	    lastDapaAuto != oovr_global_configuration.ASWAutoNative()) {
+		recovery = {};
+		pacing = {};
+		s_aswIntervalEma = s_aswIdleEma = s_aswLastWarpWaitMs = 0.0f;
+		s_aswEngaged = true;
+		lastDapaEnabled = oovr_global_configuration.ASWEnabled();
+		lastDapaAuto = oovr_global_configuration.ASWAutoNative();
+		dapaResetPending = false;
+		OOVR_LOGF("DAPA CONFIG: enabled=%d auto=%d runtimePeriod=%.3fms baseline=%.3fms translation=%.3f loco=%.3f; build=render-permission-v4 captureCompiled=%d",
+		    (int)lastDapaEnabled, (int)lastDapaAuto, predictedDisplayPeriodMs, dapaTimingPeriodMs,
+		    oovr_global_configuration.ASWTranslationScale(), oovr_global_configuration.ASWLocoScale(), int(DapaCaptureControl::Enabled));
+	}
 	{
-		float period = (predictedDisplayPeriodMs > 0.0f) ? predictedDisplayPeriodMs : 11.1f;
+		float period = dapaTimingPeriodMs;
 		if (measuredFrameIntervalMs > 0.0f && measuredFrameIntervalMs < 200.0f)
 			s_aswIntervalEma = (s_aswIntervalEma <= 0.0f) ? measuredFrameIntervalMs
 			                                              : s_aswIntervalEma * 0.92f + measuredFrameIntervalMs * 0.08f;
-		if (s_aswDwell < 1000000)
-			s_aswDwell++;
 
-		if (!oovr_global_configuration.ASWAutoNative()) {
+		if (!oovr_global_configuration.ASWEnabled()) {
+			s_aswEngaged = false;
+			s_aswIntervalEma = s_aswIdleEma = 0.0f;
+			recovery.forceRelease = false;
+		} else if (!oovr_global_configuration.ASWAutoNative()) {
 			s_aswEngaged = true; // legacy: always pin while enabled
-			s_aswForceRelease = false;
+			recovery.forceRelease = false;
 		} else if (!s_aswEngaged) {
 			// Native mode: engage only when natural fps drops below aswAutoEngageFps (hold escalates per chronic zone)
-			float engageFps = oovr_global_configuration.ASWAutoEngageFps();
-			engageFps = (engageFps < 20.0f) ? 20.0f : engageFps;
+			float engageFps = static_cast<float>(DapaTiming::AutoEngageFps(
+			    oovr_global_configuration.ASWAutoEngageFps(), period));
 			float engageIntervalMs = 1000.0f / engageFps;
 			if (engageIntervalMs < period * 1.15f)
 				engageIntervalMs = period * 1.15f;
-			if (s_aswDwell > s_aswEngageHold && s_aswIntervalEma > engageIntervalMs && s_aswIntervalEma < period * 2.05f) {
+			if (recovery.dwellMs > recovery.engageHoldMs && s_aswIntervalEma > engageIntervalMs && s_aswIntervalEma < period * 2.05f) {
 				s_aswEngaged = true;
-				s_aswDwell = 0;
+				recovery.dwellMs = 0.0;
 				s_aswIdleEma = 0.0f;
-				s_aswEngagedClean = 0;
+				recovery.engagedCleanMs = 0.0;
 				OOVR_LOGF("ASW AUTO: engaging half-rate (interval %.1fms, period %.1fms)",
 				    s_aswIntervalEma, period);
 			}
-		} else if (s_aswForceRelease) {
+		} else if (recovery.forceRelease) {
 			// Chronic backpressure: go native and stay there longer each time this zone proves hostile
-			s_aswForceRelease = false;
+			recovery.forceRelease = false;
 			s_aswEngaged = false;
-			s_aswDwell = 0;
-			s_aswBackoffFrames = 0;
-			s_aswBackoffLevel = 0;
-			s_aswEngageHold = (s_aswEngageHold < 10800) ? s_aswEngageHold * 4 : 10800;
-			OOVR_LOGF("ASW AUTO: chronic backpressure — native, re-engage hold %d frames", s_aswEngageHold);
+			recovery.dwellMs = 0.0;
+			recovery.Clear();
+			recovery.level = 0;
+			recovery.engageHoldMs = std::min(120000.0, recovery.engageHoldMs * 4.0);
+			OOVR_LOGF("ASW AUTO: chronic backpressure — native, re-engage hold %.0fms", recovery.engageHoldMs);
 		} else {
 			// Sustained clean engagement → zone is fine, reset the escalating hold
-			if (s_aswBackoffLevel == 0 && ++s_aswEngagedClean >= 1350)
-				s_aswEngageHold = 270;
+			if (recovery.level == 0) {
+				recovery.engagedCleanMs = std::min(30000.0, recovery.engagedCleanMs + recoveryElapsedMs);
+				if (recovery.engagedCleanMs >= 30000.0) recovery.engageHoldMs = 3000.0;
+			}
 			// Release when estimated game work fits ~10fps above the engage point (hysteresis),
 			// not only at full refresh — otherwise a 65fps-capable town stays pinned forever.
-			float engageFps = oovr_global_configuration.ASWAutoEngageFps();
-			engageFps = (engageFps < 20.0f) ? 20.0f : engageFps;
+			float engageFps = static_cast<float>(DapaTiming::AutoEngageFps(
+			    oovr_global_configuration.ASWAutoEngageFps(), period));
 			float releaseWorkMs = 1000.0f / (engageFps + 10.0f);
 			float releaseIdleMs = 2.0f * period - releaseWorkMs - 1.5f; // 1.5ms ≈ injection cpu overhead
 			bool aboveBand = s_aswIdleEma > releaseIdleMs;
 			bool belowHalfRate = s_aswIntervalEma > period * 2.3f; // can't hold the pin — release
-			if (s_aswDwell > 270 && (aboveBand || belowHalfRate)) {
+			if (recovery.dwellMs > 6000.0 && (aboveBand || belowHalfRate)) {
 				s_aswEngaged = false;
-				s_aswDwell = 0;
+				recovery.dwellMs = 0.0;
 				OOVR_LOGF("ASW AUTO: releasing to native (%s: idle %.1fms, interval %.1fms)",
 				    aboveBand ? "above engage band" : "below half-rate",
 				    s_aswIdleEma, s_aswIntervalEma);
@@ -1835,64 +1593,97 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 
 		// ── Cadence rule: max ONE warp between two real frames (multi-warp field-tested worse).
 		// Engaged = pin refresh/2 at whatever refresh the headset runs; below that, release.
-		s_aswInjectCount = 1;
 		if (s_aswEngaged) {
 			float idle = measuredWaitFrameMs + s_aswLastWarpWaitMs;
 			s_aswIdleEma = (s_aswIdleEma <= 0.0f) ? idle : s_aswIdleEma * 0.92f + idle * 0.08f;
 		}
 	}
-	if (g_aswProvider)
-		g_aswProvider->SetInjectionWanted(oovr_global_configuration.AFWEnabled()
-		    || (s_aswEngaged && oovr_global_configuration.ASWEnabled()
-		        && !oovr_global_configuration.ASWBufferEnabled()));
+	// The next real frame must not inherit a warp wait from a skipped attempt.
+	s_aswLastWarpWaitMs = 0.0f;
+	// VISIBLE sessions may still render: use the real wait's permission, not focus.
+	const bool runtimeAllowsSynthetic = sessionActive && realFrameShouldRender;
+	const bool prepareInjection = !oovr_global_configuration.AFWEnabled() && oovr_global_configuration.ASWEnabled() && runtimeAllowsSynthetic && s_aswEngaged
+	    && recovery.backoffMs == 0.0
+	    && (!oovr_global_configuration.ASWAutoNative() || recovery.level == 0 || recovery.realCleanMs >= kAswCanaryMs);
+	const bool canInject = prepareInjection && pacing.backoffMs == 0.0;
+	// Re-read the menu signal after the real submit and before claiming a slot.
+	// Once claimed, finish that one in-flight slot normally; canceling its layers
+	// can flash black. The next boundary invalidates the pair and stops DAPA.
+	auto refreshDapaMenuPause = []() {
+		if (!g_dapaProvider) return false;
+		const bool paused = OCBridge_DapaMenuPaused();
+		g_dapaProvider->SetPaused(paused);
+		return paused;
+	};
+	refreshDapaMenuPause();
+	// A one-frame pacing yield keeps caching REAL frames. Invalidating here would
+	// add a cache warm-up gap and reset motion history every time pressure occurs.
+	if (g_dapaProvider)
+		g_dapaProvider->SetInjectionWanted(prepareInjection && !g_dapaProvider->IsPaused());
+	if (!canInject) ++dapaStats.held;
 
-	if (g_aswProvider && g_aswProvider->IsReady() && g_aswProvider->HasCachedFrame()
-	    && oovr_global_configuration.ASWEnabled() && sessionActive
-	    && !oovr_global_configuration.AFWEnabled()
-	    && !g_aswProvider->IsPaused()
-	    && !oovr_global_configuration.ASWBufferEnabled()
-	    && s_aswEngaged
-	    && s_aswBackoffFrames == 0
-	    && (!oovr_global_configuration.ASWAutoNative()
-	        || s_aswBackoffLevel == 0
-	        || s_aswRealCleanStreak >= kAswCanaryFrames)) {
+	if (g_dapaProvider && g_dapaProvider->IsReady() && g_dapaProvider->HasCachedFrame()
+	    && canInject && DapaTiming::Accepted(realEndResult) && app_layer
+	    && !g_dapaProvider->IsPaused()) {
 
 		// Get D3D11 context from ASWProvider's device (independent of GPU timing)
 		ID3D11DeviceContext* aswCtx = nullptr;
-		if (g_aswProvider->GetDevice()) {
-			g_aswProvider->GetDevice()->GetImmediateContext(&aswCtx);
+		if (g_dapaProvider->GetDevice()) {
+			g_dapaProvider->GetDevice()->GetImmediateContext(&aswCtx);
 		}
 		if (aswCtx) {
 			auto lock = xr_session.lock_shared();
 
 			s_aswLastWarpWaitMs = 0.0f;
-			// Cadence ladder: claim 1 or 2 warp slots per real frame (pin refresh/2 or refresh/3)
+			// Claim only one slot. No synthetic frame is used as another warp's input.
 			for (int aswInj = 0; aswInj < s_aswInjectCount; aswInj++) {
-			if (s_aswBackoffFrames > 0)
+			if (refreshDapaMenuPause())
+				break;
+			if (recovery.backoffMs > 0.0)
 				break; // trouble on a previous injection this frame — stop claiming slots
+			if (!OCBridge_DapaMaskCacheValid()) {
+				g_dapaProvider->InvalidateCachedFrame();
+				break; // Incomplete player coverage: retry on the next real frame, no cooldown.
+			}
 
 			// 1. Claim next display slot (measure time — xrWaitFrame can block the game)
-			auto t0 = std::chrono::high_resolution_clock::now();
+			auto t0 = DapaTiming::Clock::now();
 			XrFrameWaitInfo aswWaitInfo{ XR_TYPE_FRAME_WAIT_INFO };
 			XrFrameState aswState{ XR_TYPE_FRAME_STATE };
+			++dapaStats.attempts;
 			XrResult res = xrWaitFrame(xr_session.get(), &aswWaitInfo, &aswState);
-			auto t1 = std::chrono::high_resolution_clock::now();
+			auto t1 = DapaTiming::Clock::now();
 			float waitMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
 			s_aswLastWarpWaitMs += waitMs; // feeds the auto-native idle estimate
+			dapaStats.waitMs += waitMs;
 
 			if (XR_SUCCEEDED(res)) {
-				// Check if xrWaitFrame took unreasonably long (>30ms = missed a whole frame)
-				if (waitMs > 30.0f) {
+				// A synthetic wait may expose the base cadence while real frames run
+				// at a multiple. Learn it for subsequent decisions, without a reset.
+				dapaPeriodBaseline.Observe(double(aswState.predictedDisplayPeriod) * 1e-6);
+				// Preserve the 90Hz tolerance in display intervals at every refresh rate.
+				if (waitMs > DapaTiming::StallLimitMs(dapaTimingPeriodMs)
+				    || aswState.shouldRender != XR_TRUE || res != XR_SUCCESS) {
+					if (aswState.shouldRender != XR_TRUE) ++dapaStats.syntheticHidden;
 					// Submit empty frame to keep runtime in sync, then back off
 					XrFrameBeginInfo aswBeginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
-					xrBeginFrame(xr_session.get(), &aswBeginInfo);
+					const XrResult beginResult = xrBeginFrame(xr_session.get(), &aswBeginInfo);
 					XrFrameEndInfo aswEndInfo{ XR_TYPE_FRAME_END_INFO };
 					aswEndInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 					aswEndInfo.displayTime = aswState.predictedDisplayTime;
 					aswEndInfo.layers = nullptr;
 					aswEndInfo.layerCount = 0;
-					xrEndFrame(xr_session.get(), &aswEndInfo);
-					aswTrouble("xrWaitFrame stall", waitMs);
+					if (XR_SUCCEEDED(beginResult)) {
+						const auto emptyEndStart = DapaTiming::Clock::now();
+						const XrResult emptyResult = xrEndFrame(xr_session.get(), &aswEndInfo);
+						const float emptyEndMs = std::chrono::duration<float, std::milli>(DapaTiming::Clock::now() - emptyEndStart).count();
+						dapaStats.endMs += emptyEndMs;
+						dapaStats.maxEndMs = std::max(dapaStats.maxEndMs, double(emptyEndMs));
+						++dapaStats.empty;
+						if (!DapaTiming::Accepted(emptyResult)) aswTrouble("empty xrEndFrame error/status", emptyEndMs);
+					} else aswTrouble("xrBeginFrame error", 0);
+					if (res != XR_SUCCESS) aswTrouble("xrWaitFrame status", waitMs);
+					else if (waitMs > DapaTiming::StallLimitMs(dapaTimingPeriodMs)) observePacing(waitMs, 0);
 					aswCtx->Release();
 					goto asw_done;
 				}
@@ -1900,6 +1691,7 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 				// 2. Begin frame
 				XrFrameBeginInfo aswBeginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
 				res = xrBeginFrame(xr_session.get(), &aswBeginInfo);
+				const auto tBeginDone = DapaTiming::Clock::now();
 
 				if (XR_SUCCEEDED(res)) {
 					// 3. Get new head pose at the new predicted display time
@@ -1911,8 +1703,9 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 					uint32_t viewCount = 0;
 					XrView views[XruEyeCount] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
 					XrResult locateRes = xrLocateViews(xr_session.get(), &locateInfo, &viewState, XruEyeCount, &viewCount, views);
+					const auto tLocateDone = DapaTiming::Clock::now();
 
-					// 4. Warp cached frame — translation/parallax only (rotation=0, handled by runtime ATW)
+					// 4. Warp cached frame with actor translation and stick yaw; tracked head rotation belongs to ATW.
 					bool warpOk = true;
 					bool poseValid = XR_SUCCEEDED(locateRes)
 					    && viewCount == XruEyeCount
@@ -1926,12 +1719,9 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 						}
 						warpOk = false;
 					} else {
-						// Loco shift scales with where this warp sits in the game frame (¼, ½, ¾...)
-						g_aswProvider->SetWarpSlotFraction(
-						    (float)(aswInj + 1) / (float)(s_aswInjectCount + 1));
+						g_dapaProvider->SetWarpDisplayTime(aswState.predictedDisplayTime);
 						for (int eye = 0; eye < 2; eye++) {
-							if (!g_aswProvider->WarpFrame(eye, views[eye].pose, -1,
-							        aswState.predictedDisplayTime)) {
+							if (!g_dapaProvider->WarpFrame(eye, aswCtx, views[eye].pose)) {
 								warpOk = false;
 								break;
 							}
@@ -1939,35 +1729,35 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 					}
 
 					// 5. Submit warped frame to XR swapchain
-					auto tWarpDone = std::chrono::high_resolution_clock::now();
-					bool submitOk = warpOk && g_aswProvider->SubmitWarpedOutput(aswCtx);
-					auto tSubmitDone = std::chrono::high_resolution_clock::now();
+					auto tWarpDone = DapaTiming::Clock::now();
+					bool submitOk = warpOk && g_dapaProvider->SubmitWarpedOutput(aswCtx, dapaTimingPeriodMs);
+					auto tSubmitDone = DapaTiming::Clock::now();
 					if (submitOk) {
 						// 6. Build projection layer — use CACHED pose so runtime ATW corrects to current
 						XrCompositionLayerProjectionView warpedViews[2] = {};
 
 						// Attach depth info if depth swapchain is available
 						XrCompositionLayerDepthInfoKHR depthInfo[2] = {};
-						bool hasDepth = (g_aswProvider->GetDepthSwapchain() != XR_NULL_HANDLE) && g_aswProvider->DepthLayerValid();
+						bool hasDepth = (g_dapaProvider->GetDepthSwapchain() != XR_NULL_HANDLE) && g_dapaProvider->HasSubmittedDepth();
 
 						for (int eye = 0; eye < 2; eye++) {
 							warpedViews[eye].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
-							warpedViews[eye].pose = g_aswProvider->GetPrecompPose(eye);
-							warpedViews[eye].fov = g_aswProvider->GetCachedFov(eye);
-							warpedViews[eye].subImage.swapchain = g_aswProvider->GetOutputSwapchain();
+							warpedViews[eye].pose = g_dapaProvider->GetCachedPose(eye);
+							warpedViews[eye].fov = g_dapaProvider->GetCachedFov(eye);
+							warpedViews[eye].subImage.swapchain = g_dapaProvider->GetOutputSwapchain();
 							warpedViews[eye].subImage.imageArrayIndex = 0;
-							warpedViews[eye].subImage.imageRect = g_aswProvider->GetOutputRect(eye);
+							warpedViews[eye].subImage.imageRect = g_dapaProvider->GetOutputRect(eye);
 
 							if (hasDepth) {
 								depthInfo[eye].type = XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR;
 								depthInfo[eye].next = nullptr;
-								depthInfo[eye].subImage.swapchain = g_aswProvider->GetDepthSwapchain();
+								depthInfo[eye].subImage.swapchain = g_dapaProvider->GetDepthSwapchain();
 								depthInfo[eye].subImage.imageArrayIndex = 0;
-								depthInfo[eye].subImage.imageRect = g_aswProvider->GetOutputRect(eye);
+								depthInfo[eye].subImage.imageRect = g_dapaProvider->GetOutputRect(eye);
 								depthInfo[eye].minDepth = 0.0f;
 								depthInfo[eye].maxDepth = 1.0f;
-								depthInfo[eye].nearZ = g_aswProvider->GetCachedNear();
-								depthInfo[eye].farZ = g_aswProvider->GetCachedFar();
+								depthInfo[eye].nearZ = g_dapaProvider->GetCachedNear();
+								depthInfo[eye].farZ = g_dapaProvider->GetCachedFar();
 								warpedViews[eye].next = &depthInfo[eye];
 							}
 						}
@@ -1976,12 +1766,15 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 						warpedLayer.space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
 						warpedLayer.views = warpedViews;
 						warpedLayer.viewCount = 2;
+						const bool syntheticDebug = debugHeaders[0] && foveationDebugOverlay &&
+							foveationDebugOverlay->PositionOverScene(warpedLayer);
 
 						// Build ASW layer array: warped projection + overlay layers from real frame
 						// (overlay layers = keyboard quad, laser beams, etc. at index 1+ of headers)
 						std::vector<XrCompositionLayerBaseHeader const*> aswLayers;
 						aswLayers.push_back((XrCompositionLayerBaseHeader*)&warpedLayer);
 						for (int i = 1; i < layer_count; i++) {
+							if (!syntheticDebug && (headers[i] == debugHeaders[0] || headers[i] == debugHeaders[1])) continue;
 							aswLayers.push_back(headers[i]);
 						}
 
@@ -1991,13 +1784,14 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 						aswEndInfo.layers = aswLayers.data();
 						aswEndInfo.layerCount = (uint32_t)aswLayers.size();
 
-						auto tEndStart = std::chrono::high_resolution_clock::now();
+						auto tEndStart = DapaTiming::Clock::now();
 						XrResult endRes = xrEndFrame(xr_session.get(), &aswEndInfo);
-						auto tEndDone = std::chrono::high_resolution_clock::now();
+						auto tEndDone = DapaTiming::Clock::now();
+						g_dapaProvider->CaptureSubmission(aswState.predictedDisplayTime, endRes);
 						{
 							static int s = 0;
 							if (s++ < 5)
-								OOVR_LOGF("ASW: Warped frame injected (result=%d)", (int)endRes);
+								OOVR_LOGF("ASW: Warped frame submission accepted=%d (result=%d)", (int)DapaTiming::Accepted(endRes), (int)endRes);
 						}
 						{
 							auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
@@ -2007,36 +1801,55 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 							auto totalUs = waitUs + warpUs + submitUs + endUs;
 							static auto s_lastAswLatencyLog = std::chrono::steady_clock::now() - std::chrono::seconds(2);
 							auto now = std::chrono::steady_clock::now();
-							if (totalUs > 8000 && now - s_lastAswLatencyLog > std::chrono::seconds(1)) {
+							const bool stageStall=warpUs>2000 || submitUs>2000
+							    || double(waitUs)/1000>DapaTiming::StallLimitMs(dapaTimingPeriodMs)
+							    || double(endUs)/1000>DapaTiming::EndPressureLimitMs(12.0,dapaTimingPeriodMs);
+							if (oovr_global_configuration.DebugLogging() && (stageStall || totalUs>8000)
+							    && now-s_lastAswLatencyLog>std::chrono::seconds(1)) {
 								s_lastAswLatencyLog = now;
-								OOVR_LOGF("ASW LATENCY: wait=%lldus warp=%lldus submit=%lldus end=%lldus total=%lldus result=%d",
+								OOVR_LOGF("DAPA CPU LATENCY: wait=%lldus warpDispatch=%lldus swapchainCopy=%lldus end=%lldus total=%lldus result=%d realEnd=%.2fms captureBusy=%d recording=%d (CPU call times, not GPU execution or encoder latency)",
 								    (long long)waitUs, (long long)warpUs, (long long)submitUs,
-								    (long long)endUs, (long long)totalUs, (int)endRes);
+								    (long long)endUs, (long long)totalUs, (int)endRes,measuredEndFrameMs,
+								    int(g_dapaProvider->CaptureBusy()),int(g_dapaProvider->CaptureRecording()));
+								OOVR_LOGF("DAPA FRAME TIMING: realPeriod=%.3fms syntheticPeriod=%.3fms baseline=%.3fms targetStep=%.3fms sinceRealEnd=%.3fms begin=%.3fms locate=%.3fms layerBuild=%.3fms",
+								    predictedDisplayPeriodMs, double(aswState.predictedDisplayPeriod) * 1e-6, dapaTimingPeriodMs,
+								    double(aswState.predictedDisplayTime - info.displayTime) * 1e-6,
+								    std::chrono::duration<double, std::milli>(tEndStart - realEndDone).count(),
+								    std::chrono::duration<double, std::milli>(tBeginDone - t1).count(),
+								    std::chrono::duration<double, std::milli>(tLocateDone - tBeginDone).count(),
+								    std::chrono::duration<double, std::milli>(tEndStart - tSubmitDone).count());
 							}
 
-							// Slow warp xrEndFrame = compositor backpressure; pushing more warp frames compounds it
-							// (threshold calibrated at 90Hz — scale with actual refresh)
-							float spikeMs = oovr_global_configuration.ASWEndSpikeMs()
-							    * ((predictedDisplayPeriodMs > 0.0f) ? (predictedDisplayPeriodMs / 11.1f) : 1.0f);
-							if (spikeMs > 0.0f && endUs > (long long)(spikeMs * 1000.0f)) {
-								aswTrouble("xrEndFrame backpressure", (float)endUs / 1000.0f);
-							} else if (++s_aswCleanStreak >= 450 && s_aswBackoffLevel > 0) {
-								// ~10s clean at 45fps → step escalation back down
-								s_aswBackoffLevel--;
-								s_aswCleanStreak = 0;
-							}
+							const float endMs = (float)endUs / 1000.0f;
+							dapaStats.endMs += endMs;
+							dapaStats.maxEndMs = std::max(dapaStats.maxEndMs, (double)endMs);
+							if (DapaTiming::Accepted(endRes)) {
+								++dapaStats.synthetic;
+								observePacing(waitMs, endMs);
+								// A cooldown cannot count as successful injection time.
+								recovery.CleanInjection(std::min(recoveryElapsedMs, 2.0 * dapaTimingPeriodMs));
+							} else aswTrouble("synthetic xrEndFrame error/status", endMs);
 						}
 					} else {
+						aswTrouble("warp output unavailable", std::chrono::duration<float, std::milli>(tSubmitDone - tWarpDone).count());
 						// Warp failed — submit empty frame to keep runtime in sync
 						XrFrameEndInfo aswEndInfo{ XR_TYPE_FRAME_END_INFO };
 						aswEndInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
 						aswEndInfo.displayTime = aswState.predictedDisplayTime;
 						aswEndInfo.layers = nullptr;
 						aswEndInfo.layerCount = 0;
-						xrEndFrame(xr_session.get(), &aswEndInfo);
+						const auto emptyEndStart = DapaTiming::Clock::now();
+						const XrResult emptyResult = xrEndFrame(xr_session.get(), &aswEndInfo);
+						const float emptyEndMs = std::chrono::duration<float, std::milli>(DapaTiming::Clock::now() - emptyEndStart).count();
+						dapaStats.endMs += emptyEndMs;
+						dapaStats.maxEndMs = std::max(dapaStats.maxEndMs, double(emptyEndMs));
+						++dapaStats.empty;
+						if (!DapaTiming::Accepted(emptyResult))
+							OOVR_LOGF("DAPA: failed warp cleanup xrEndFrame result=%d duration=%.2fms (already in error recovery)", int(emptyResult), emptyEndMs);
 					}
-				}
+				} else aswTrouble("xrBeginFrame error", 0);
 			} else {
+				aswTrouble("xrWaitFrame error", waitMs);
 				static int s = 0;
 				if (s++ < 3)
 					OOVR_LOGF("ASW: xrWaitFrame for warped slot failed result=%d", (int)res);
@@ -2047,6 +1860,42 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
 		}
 	}
 asw_done:
+	// API-error recovery stops cache work; short pacing yields preserve history.
+	if (g_dapaProvider && recovery.backoffMs > 0)
+		g_dapaProvider->SetInjectionWanted(false);
+	{
+		const auto now = std::chrono::steady_clock::now();
+		const double seconds = std::chrono::duration<double>(now - statsStart).count();
+		if (seconds >= 5.0) {
+			if (oovr_global_configuration.ASWEnabled() && oovr_global_configuration.DebugLogging()) {
+				const char* state = !sessionActive ? "inactive" : !runtimeAllowsSynthetic ? "runtime-not-rendering"
+				    : !g_dapaProvider ? "no-provider"
+				    : !g_dapaProvider->IsReady() ? "not-ready" : g_dapaProvider->IsPaused() ? "paused"
+				    : recovery.backoffMs > 0 ? "error-backoff" : pacing.backoffMs > 0 ? "pacing-yield"
+				    : !s_aswEngaged ? "auto-native" : !canInject ? "waiting-clean-real-frame"
+				    : !g_dapaProvider->HasCachedFrame() ? "waiting-cache"
+				    : dapaStats.synthetic == 0 && dapaStats.syntheticHidden > 0 ? "runtime-declined-synthetic" : "injecting";
+				OOVR_LOGF("DAPA STATUS: %s runtime=%.2fHz period=%.3fms window=%.2fs realAccepted=%.1f/s syntheticAccepted=%.1f/s attempts=%llu errors=%llu empty=%llu held=%llu errorHold=%.0fms pacingHold=%.0fms waitCpuTotal=%.1fms endCpuTotal=%.1fms maxEndCpu=%.1fms (submitted, NOT presented FPS)",
+				    state, 1000.0 / DapaTiming::PeriodMs(predictedDisplayPeriodMs), predictedDisplayPeriodMs, seconds,
+				    dapaStats.real / seconds, dapaStats.synthetic / seconds,
+				    (unsigned long long)dapaStats.attempts, (unsigned long long)dapaStats.errors,
+				    (unsigned long long)dapaStats.empty, (unsigned long long)dapaStats.held,
+				    recovery.backoffMs, pacing.backoffMs, dapaStats.waitMs, dapaStats.endMs, dapaStats.maxEndMs);
+				OOVR_LOGF("DAPA TIMING POLICY: baseline=%.3fms (fastest observed this session, not panel Hz) pacingMax=25ms/one real frame captureCompiled=%d",
+				    dapaTimingPeriodMs, int(DapaCaptureControl::Enabled));
+				const double samples = double(std::max<uint64_t>(1, dapaStats.samples));
+				OOVR_LOGF("DAPA REAL TIMING: appToSubmit=%.2f/%.2fms realWait=%.2f/%.2fms realEnd=%.2f/%.2fms interval=%.2f/%.2fms (mean/max CPU wall times; appToSubmit includes game work and eye copies, NOT GPU timings) realNoRender=%llu syntheticNoRender=%llu sessionState=%d",
+				    dapaStats.appMs / samples, dapaStats.maxAppMs,
+				    dapaStats.realWaitMs / samples, dapaStats.maxRealWaitMs,
+				    dapaStats.realEndMs / samples, dapaStats.maxRealEndMs,
+				    dapaStats.intervalMs / samples, dapaStats.maxIntervalMs,
+				    (unsigned long long)dapaStats.runtimeHidden, (unsigned long long)dapaStats.syntheticHidden,
+				    int(sessionState));
+			}
+			dapaStats = {};
+			statsStart = now;
+		}
+	}
 #endif
 
 	BaseSystem* sys = GetUnsafeBaseSystem();
@@ -2062,9 +1911,6 @@ asw_done:
 	// Release pose latch so next frame gets fresh xrLocateViews data
 	xr_gbl->viewsLatched = false;
 	xr_gbl->viewSpaceViewsLatched = false;
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-	ResetAswSplitFrameState();
-#endif
 }
 
 IBackend::openvr_enum_t XrBackend::SetSkyboxOverride(const vr::Texture_t* pTextures, uint32_t unTextureCount)
@@ -2185,15 +2031,7 @@ bool XrBackend::GetFrameTiming(OOVR_Compositor_FrameTiming* pTiming, uint32_t un
 			pTiming->m_flPreSubmitGpuMs = ovrPerf.appGpuMs;
 			pTiming->m_flPostSubmitGpuMs = measuredEndFrameMs;
 			pTiming->m_flTotalRenderGpuMs = ovrPerf.appGpuMs + measuredEndFrameMs;
-		} else
-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
-		    if (gpuTimingInitialized && measuredGpuTimeMs > 0.0f) {
-			pTiming->m_flPreSubmitGpuMs = measuredGpuTimeMs;
-			pTiming->m_flPostSubmitGpuMs = measuredEndFrameMs;
-			pTiming->m_flTotalRenderGpuMs = measuredGpuTimeMs + measuredEndFrameMs;
-		} else
-#endif
-		{
+		} else {
 			pTiming->m_flPreSubmitGpuMs = displayPeriod * 0.7f;
 			pTiming->m_flPostSubmitGpuMs = displayPeriod * 0.1f;
 			pTiming->m_flTotalRenderGpuMs = displayPeriod * 0.8f;
@@ -2317,32 +2155,51 @@ void XrBackend::ForceBoundsVisible(bool status)
 
 bool XrBackend::IsInputAvailable()
 {
-	return sessionState == XR_SESSION_STATE_FOCUSED;
+	if (sessionState == XR_SESSION_STATE_FOCUSED) return true;
+	// Bridge recovery can begin a real session without receiving its state events.
+	// Use fresh successful action sync as proof, not a guessed FOCUSED state.
+	const auto* input = GetUnsafeBaseInput();
+	return sessionActive && OcuInputSession::CanQueryProfiles(sessionState, sessionActive)
+	    && input && input->HasFocusedActionSync(xr_session.get());
 }
 
 void XrBackend::PumpEvents()
 {
+	if (oovr_global_configuration.TreadmillEnabled()) {
+		if (!treadmillAttempted) {
+			treadmillAttempted = true;
+			OscLocomotion::Instance().Start(oovr_global_configuration.TreadmillPort(),
+			    oovr_global_configuration.TreadmillFullSpeed());
+		}
+	}
 	BaseInput* input = GetUnsafeBaseInput();
 
 	// Build raw HTCX role readers after actions are attached. These never become
 	// public devices themselves: the publication pass below gives each physical
 	// pose exactly one stable identity and keeps OCU-NET1/2/3 compatible with
 	// existing SkyrimVR-FBT serial pins in both physical and camera modes.
-	if (input && sessionState == XR_SESSION_STATE_FOCUSED && !bodyTrackersAttempted
-	    && input->AreActionsLoaded()) {
-		bodyTrackersAttempted = true;
+	const bool trackerInputsReady = input && IsInputAvailable() && input->AreActionsLoaded()
+	    && input->AreActionsAttachedToSession(xr_session.get());
+	if (trackerInputsReady && bodyTrackerDiscovery.Claim(input->GetTrackerSpaceGeneration())) {
 		if (xr_htcxViveTrackers && oovr_global_configuration.BodyTrackersEnabled()) {
+			const auto previousSources = htcxTrackerSources.size();
 			for (int i = 0; i < OCU_TRACKER_ROLE_COUNT; i++) {
 				XrSpace space = XR_NULL_HANDLE;
 				input->GetTrackerSpace(i, space);
 				if (space == XR_NULL_HANDLE)
 					continue;
+				const bool known = std::any_of(htcxTrackerSources.begin(), htcxTrackerSources.end(),
+				    [i](const auto& source) { return source->GetRoleIndex() == i; });
+				if (known)
+					continue;
 
 				htcxTrackerSources.push_back(std::make_unique<XrGenericTracker>(i));
 			}
-			if (!htcxTrackerSources.empty())
+			if (htcxTrackerSources.size() != previousSources) {
+				networkTrackersAttempted = false;
 				OOVR_LOGF("Body trackers: discovered %d private HTCX role sources",
 				    (int)htcxTrackerSources.size());
+			}
 		}
 	}
 
@@ -2351,8 +2208,7 @@ void XrBackend::PumpEvents()
 	// existing FBT calibration pins. With OSC active, the remaining camera slots
 	// also mux matching HTCX chest/knee/elbow roles. Physical roles without a
 	// network slot retain their native OCU-* identity. No pose is exposed twice.
-	if (input && sessionState == XR_SESSION_STATE_FOCUSED && !networkTrackersAttempted
-	    && input->AreActionsLoaded()) {
+	if (trackerInputsReady && !networkTrackersAttempted) {
 		networkTrackersAttempted = true;
 		const bool wantOsc = oovr_global_configuration.NetworkTrackersEnabled();
 		bool oscReady = false;
@@ -2374,8 +2230,8 @@ void XrBackend::PumpEvents()
 		};
 
 		const bool hasCanonicalHtcx = findHtcxRole(0) || findHtcxRole(1) || findHtcxRole(2);
-		const int trackerCount = oscReady ? NetworkTrackerReceiver::MAX_TRACKERS
-		                                  : (hasCanonicalHtcx ? 3 : 0);
+		const int trackerCount = std::max(static_cast<int>(networkTrackers.size()),
+		    oscReady ? NetworkTrackerReceiver::MAX_TRACKERS : (hasCanonicalHtcx ? 3 : 0));
 		auto roleUsesNetworkIdentity = [&](int role) {
 			for (int slot = 0; slot < trackerCount; slot++) {
 				if (htcxRoleForNetworkSlot[slot] == role)
@@ -2384,12 +2240,17 @@ void XrBackend::PumpEvents()
 			return false;
 		};
 
-		// GetDevice enumerates native extras before OCU-NET, so assign those
-		// indices first. Canonical waist/feet are always withheld for NET1..3.
-		vr::TrackedDeviceIndex_t nextIndex = 3;
+		// Allocate only missing identities. Existing devices keep their assigned
+		// indices when a new action set recovers previously rejected HTCX roles.
+		vr::TrackedDeviceIndex_t nextIndex = 3 + static_cast<vr::TrackedDeviceIndex_t>(
+		    bodyTrackers.size() + networkTrackers.size());
+		auto hasPublicNativeRole = [&](int role) {
+			return std::any_of(bodyTrackers.begin(), bodyTrackers.end(),
+			    [role](const auto& tracker) { return tracker->GetRoleIndex() == role; });
+		};
 		for (auto& source : htcxTrackerSources) {
 			const int role = source->GetRoleIndex();
-			if (roleUsesNetworkIdentity(role))
+			if (roleUsesNetworkIdentity(role) || hasPublicNativeRole(role))
 				continue;
 			bodyTrackers.push_back(std::make_unique<XrGenericTracker>(role, nextIndex));
 			input->RegisterBodyTrackerDevice(nextIndex, role);
@@ -2399,20 +2260,24 @@ void XrBackend::PumpEvents()
 		}
 
 		if (trackerCount > 0) {
-			const vr::TrackedDeviceIndex_t networkFirstIndex = nextIndex;
-			for (int i = 0; i < trackerCount; i++, nextIndex++) {
+			for (int i = 0; i < trackerCount; i++) {
 				const int htcxRole = htcxRoleForNetworkSlot[i];
-				ITrackedDevice* htcxRoleSource = findHtcxRole(htcxRole);
-				networkTrackers.push_back(std::make_unique<XrNetworkTracker>(i, nextIndex, htcxRoleSource));
+				ITrackedDevice* htcxRoleSource = hasPublicNativeRole(htcxRole) ? nullptr : findHtcxRole(htcxRole);
+				if (i < static_cast<int>(networkTrackers.size()))
+					networkTrackers[i]->SetHtcxRoleSource(htcxRoleSource);
+				else
+					networkTrackers.push_back(std::make_unique<XrNetworkTracker>(i, nextIndex++, htcxRoleSource));
 				if (htcxRoleSource)
-					input->RegisterBodyTrackerDevice(nextIndex, htcxRole);
+					input->RegisterBodyTrackerDevice(networkTrackers[i]->DeviceIndex(), htcxRole);
 			}
+			const auto networkFirstIndex = networkTrackers.front()->DeviceIndex();
+			const auto networkLastIndex = networkTrackers.back()->DeviceIndex();
 			if (oscReady) {
 				OOVR_LOGF("Network trackers: listening on UDP %d, exposing %d fused trackers (devices %u-%u)",
-				    port, trackerCount, (unsigned)networkFirstIndex, (unsigned)(nextIndex - 1));
+				    port, trackerCount, (unsigned)networkFirstIndex, (unsigned)networkLastIndex);
 			} else {
 				OOVR_LOGF("Body trackers: OSC disabled/unavailable; exposing canonical HTCX-backed OCU-NET1-3 (devices %u-%u)",
-				    (unsigned)networkFirstIndex, (unsigned)(nextIndex - 1));
+				    (unsigned)networkFirstIndex, (unsigned)networkLastIndex);
 			}
 		} else if (wantOsc && !oscReady) {
 			OOVR_LOGF("Network trackers: could not open UDP port %d and no HTCX roles are available", port);
@@ -2630,7 +2495,8 @@ void XrBackend::PumpEvents()
 		    quickStartArmed);
 	}
 	// Poll for OpenXR events
-	// TODO filter by session?
+	// Drain the queue before querying profiles. A profile change may precede a
+	// visibility/focus event, and old-session events must not affect its replacement.
 	while (true) {
 		XrEventDataBuffer ev = { XR_TYPE_EVENT_DATA_BUFFER };
 		XrResult res;
@@ -2642,8 +2508,19 @@ void XrBackend::PumpEvents()
 
 		if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
 			auto* changed = (XrEventDataSessionStateChanged*)&ev;
-			OOVR_FALSE_ABORT(changed->session == xr_session.get());
+			if (!OcuInputSession::Matches(xr_session.get(), changed->session)) {
+				if (oovr_debug_logging_enabled()) {
+					OOVR_LOG_LIMITEDF(1000, "[INPUT-TRACE] Ignored stale state event: eventSession=%p currentSession=%p state=%s",
+					    (void*)changed->session, (void*)xr_session.get(), OcuInputTrace::State(changed->state));
+				}
+				continue;
+			}
+			if (sessionState != changed->state
+			    && (changed->state == XR_SESSION_STATE_READY || changed->state == XR_SESSION_STATE_FOCUSED))
+				interactionProfileRetry.Request();
 			sessionState = changed->state;
+			if (oovr_global_configuration.TreadmillEnabled())
+				OcuLocomotionHeading::Instance().SetFocused(IsInputAvailable());
 
 			// Monado bug: it returns 0 for this value (at least for the first two states)
 			// Make sure this is actually greater than 0, otherwise this will mess up xr_gbl->GetBestTime()
@@ -2651,9 +2528,14 @@ void XrBackend::PumpEvents()
 				xr_gbl->latestTime = changed->time;
 
 			OOVR_LOGF("Switch to OpenXR state %d", sessionState);
+			OOVR_DEBUG_LOGF("[INPUT-TRACE] State session=%p state=%s eventTime=%lld attached=%d leftResolved=%d rightResolved=%d",
+			    (void*)xr_session.get(), OcuInputTrace::State(sessionState), (long long)changed->time,
+			    input && input->AreActionsAttachedToSession(xr_session.get()), !!hand_left, !!hand_right);
 
 			switch (sessionState) {
 			case XR_SESSION_STATE_READY: {
+				// A delayed READY can follow a successful bridge-startup recovery.
+				if (sessionActive) break;
 				OOVR_LOG("Hit ready state, begin session...");
 				// Start the session running - this means we're supposed to start submitting frames
 				XrSessionBeginInfo beginInfo{ XR_TYPE_SESSION_BEGIN_INFO };
@@ -2666,7 +2548,8 @@ void XrBackend::PumpEvents()
 				// End the session. The session is still valid and we can still query some information
 				// from it, but we're not allowed to submit frames anymore. This is done when the engagement
 				// sensor detects the user has taken off the headset, for example.
-				OOVR_FAILED_XR_ABORT(xrEndSession(xr_session.get()));
+				if (sessionActive)
+					OOVR_FAILED_XR_ABORT(xrEndSession(xr_session.get()));
 				sessionActive = false;
 				renderingFrame = false;
 				break;
@@ -2688,51 +2571,84 @@ void XrBackend::PumpEvents()
 				// suppress clion warning about missing branches
 				break;
 			}
+		} else if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+			const auto* changed = reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&ev);
+            if (changed->session == xr_session.get() &&
+                changed->referenceSpaceType == GetUnsafeBaseSystem()->currentSpace)
+                ocu_pointer::SchedulePointerReferenceChange(changed->changeTime);
+#if defined(SUPPORT_DX11)
+			if (cableTrackingOverlay && changed->session == xr_session.get() &&
+			    changed->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL)
+				cableTrackingOverlay->ReferenceChange(changed->changeTime);
+#endif
+			if (oovr_global_configuration.TreadmillEnabled() && OcuInputSession::Matches(xr_session.get(), changed->session)) {
+				if (changed->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE) {
+					const auto q = changed->poseValid ? changed->poseInPreviousSpace.orientation : XrQuaternionf{};
+					const bool preserve = OcuLocomotionHeading::Instance().QueueStageChange(changed->changeTime,
+					    changed->poseValid != XR_FALSE, q.x, q.y, q.z, q.w);
+					OscLocomotion::Instance().SuspendHeading();
+					OOVR_LOG_LIMITEDF(1000, "Locomotion: STAGE recenter queued time=%lld poseValid=%d preserveHeading=%d",
+					    (long long)changed->changeTime, (int)changed->poseValid, preserve);
+				} else {
+					OOVR_LOG_LIMITEDF(1000, "Locomotion: reference change type=%d leaves STAGE heading unchanged",
+					    (int)changed->referenceSpaceType);
+				}
+			}
 		} else if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
-			interactionProfileRefreshPending = !UpdateInteractionProfile();
-			nextInteractionProfileRetry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-			break;
+			const auto* changed = reinterpret_cast<const XrEventDataInteractionProfileChanged*>(&ev);
+			if (OcuInputSession::Matches(xr_session.get(), changed->session))
+				interactionProfileRetry.Request();
+			else if (oovr_debug_logging_enabled()) {
+				OOVR_LOG_LIMITEDF(1000, "[INPUT-TRACE] Ignored stale profile event: eventSession=%p currentSession=%p",
+				    (void*)changed->session, (void*)xr_session.get());
+			}
 		}
 
 	} // while loop
+	// Observe suppression even when Skyrim temporarily stops querying movement
+	// actions, so a menu or focus transition cannot replay a cached command.
+	if (input && oovr_global_configuration.TreadmillEnabled()) {
+		OcuLocomotionHeading::Instance().SetFocused(IsInputAvailable());
+		input->ReadExternalMovement(0, 0);
+	}
 
-	/*
-	   We check for AreActionsLoaded here because:
-	   1. Games using legacy input call xrSyncActions every frame anyway, so the runtime should
-	      give us an interaction profile without us forcing it
-	   2. Games using an action manifest should be calling UpdateActionState every frame, which calls xrSyncActions.
-	      This means the only games we wouldn't be able to confidently grab an interaction profile from
-	      would be ones where an action manifest is loaded but UpdateActionState is not being called
-	      (because the game checks IsTrackedDeviceConnected or something),
-	      and hopefully no game like that exists.
-	   Some runtimes do not instantly return an interaction profile, and some
-	   SteamVR controller drivers can publish the two hands on different frames.
-	   Do not rely solely on the change event: retry the current session after
-	   input focus until both hands have independently resolved.
-
-	   Note that we check that the session is focused because this means that the application
-	   has already submitted a frame, that frame is visible, and we have input focus.
-	   Waiting until the application has input focus allows us to avoid unnecessarily restarting the
-	   session when we can't even receive input anyway, as well as before the session is restarted for
-	   the temporary session.
-	 */
-	if (sessionState == XR_SESSION_STATE_FOCUSED && input && input->AreActionsLoaded()
-	    && (interactionProfileRefreshPending || !hand_left || !hand_right)) {
-		const auto now = std::chrono::steady_clock::now();
-		if (now >= nextInteractionProfileRetry) {
-			interactionProfileRefreshPending = !UpdateInteractionProfile();
-			nextInteractionProfileRetry = now + std::chrono::seconds(1);
+	// xrGetCurrentInteractionProfile requires attached actions, NOT input focus.
+	// Resolve hands independently even if no change event arrives during startup
+	// or session recreation. xrSyncActions still enforces focus for actual input.
+	// Retry at most once/second when unresolved; events/wake request an immediate check.
+	const auto now = std::chrono::steady_clock::now();
+	if (input && interactionProfileRetry.Due(now, sessionState,
+	        input->AreActionsAttachedToSession(xr_session.get()), !!hand_left, !!hand_right, sessionActive)) {
+		interactionProfileRetry.Complete(now, UpdateInteractionProfile());
+	}
+	if (oovr_debug_logging_enabled()) {
+		const bool attached = input && input->AreActionsAttachedToSession(xr_session.get());
+		const bool running = OcuInputSession::CanQueryProfiles(sessionState, sessionActive);
+		const char* reason = !input ? "waiting-for-input-system" : !attached ? "waiting-for-current-session-attachment"
+		    : !running ? "waiting-for-running-session" : (!hand_left || !hand_right) ? "retrying-unresolved-profiles"
+		    : !IsInputAvailable() ? "profiles-resolved-waiting-for-runtime-focus" : "profiles-resolved-input-focused";
+		thread_local OcuInputTrace::ChangeGate recoveryTrace;
+		if (recoveryTrace.Allow(true, { OcuInputTrace::Handle(xr_session.get()), (uint64_t)sessionState,
+		        attached ? 1u : 0u, (hand_left ? 1u : 0u) | (hand_right ? 2u : 0u), input ? 1u : 0u }, OcuLogging::NowMs())) {
+			OOVR_LOGF("[INPUT-TRACE] Recovery v5 session=%p state=%s begun=%d attached=%d leftResolved=%d rightResolved=%d reason=%s",
+			    (void*)xr_session.get(), OcuInputTrace::State(sessionState), sessionActive, attached, !!hand_left, !!hand_right, reason);
 		}
 	}
 }
 
 void XrBackend::OnSessionCreated()
 {
+	OcuLocomotionHeading::Instance().Reset();
+	dapaPeriodBaseline = {};
+	dapaResetPending = true;
+	realFrameShouldRender = false;
+	predictedDisplayPeriodMs = 0.0f;
+	OOVR_DEBUG_LOGF("[INPUT-TRACE] Session created/reset session=%p graphics=%s",
+	    (void*)xr_session.get(), usingApplicationGraphicsAPI ? "application" : "temporary");
 	sessionState = XR_SESSION_STATE_UNKNOWN;
 	sessionActive = false;
 	renderingFrame = false;
-	interactionProfileRefreshPending = true;
-	nextInteractionProfileRetry = {};
+	interactionProfileRetry.Request();
 	interactionProfileStateReported[0] = false;
 	interactionProfileStateReported[1] = false;
 	lastReportedInteractionProfiles[0] = XR_NULL_PATH;
@@ -2740,12 +2656,13 @@ void XrBackend::OnSessionCreated()
 
 	PumpEvents();
 
-	// Wait until we transition to the idle state.
-	// This sets the time, so OpenXR calls which use that will work correctly.
-	while (sessionState == XR_SESSION_STATE_UNKNOWN) {
+	// Bound missing IDLE/READY delivery, including IDLE followed by a lost READY.
+	// Normal runtimes begin through PumpEvents. No synthetic focus/pose state.
+	OcuInputSession::StartupWait startup(std::chrono::steady_clock::now());
+	while (startup.Waiting(std::chrono::steady_clock::now(), sessionState, sessionActive)) {
 		const int durationMs = 250;
 
-		OOVR_LOGF("No session transition yet received, waiting %dms ...", durationMs);
+		OOVR_LOG_LIMITEDF(1000, "OpenXR startup: waiting for READY (state=%d)", sessionState);
 
 #ifdef _WIN32
 		Sleep(durationMs);
@@ -2756,6 +2673,28 @@ void XrBackend::OnSessionCreated()
 
 		PumpEvents();
 	}
+	if (!sessionActive && (sessionState == XR_SESSION_STATE_UNKNOWN || sessionState == XR_SESSION_STATE_IDLE)) {
+		bool compatibilityPlatform = true;
+#ifdef _WIN32
+		const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+		compatibilityPlatform = ntdll && GetProcAddress(ntdll, "wine_get_version");
+#endif
+		XrInstanceProperties properties{ XR_TYPE_INSTANCE_PROPERTIES };
+		const bool compatible = xrGetInstanceProperties(xr_instance, &properties) == XR_SUCCESS &&
+		    OcuInputSession::NeedsBridgeStartupRecovery(compatibilityPlatform, properties.runtimeName);
+		if (startup.ClaimRecovery(std::chrono::steady_clock::now(), sessionState, sessionActive, compatible)) {
+			// The runtime may already be READY even though its bridge lost the event.
+			// Ask once; a rejection leaves the session inactive for ordinary events.
+			XrSessionBeginInfo beginInfo{ XR_TYPE_SESSION_BEGIN_INFO };
+			beginInfo.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+			const auto result = xrBeginSession(xr_session.get(), &beginInfo);
+			sessionActive = result == XR_SUCCESS || result == XR_ERROR_SESSION_RUNNING;
+			OOVR_LOGF("OpenXR bridge startup recovery v1: runtime=%s session=%p result=%d active=%d; focus remains event-driven",
+			    properties.runtimeName, (void*)xr_session.get(), int(result), int(sessionActive));
+		}
+		if (!sessionActive)
+			OOVR_LOG("OpenXR startup wait expired; session inactive, continuing to poll for its READY event");
+	}
 
 	// OVR perf hook disabled: MinHook + mutex per-frame overhead causes micro stutter.
 	// if (InitOVRPerfHook()) {
@@ -2765,6 +2704,15 @@ void XrBackend::OnSessionCreated()
 
 void XrBackend::PrepareForSessionShutdown()
 {
+	ocu_pointer::ReleasePointerRenderer();
+	ocu_pointer::ResetPointerRuntime();
+	OcuLocomotionHeading::Instance().Reset();
+	OscLocomotion::Instance().Invalidate();
+#if defined(SUPPORT_DX11)
+	foveationDebugOverlay.reset();
+	cableTrackingOverlay.reset();
+	ocu_cable::requests.exchange(0, std::memory_order_relaxed);
+#endif
 	// Body-tracker actions live in the instance-owned legacy action set, while
 	// their XrSpaces belong to this session. Destroy only the spaces here;
 	// published device objects and device->role haptic routing remain stable and
@@ -2833,7 +2781,17 @@ bool XrBackend::UpdateInteractionProfile()
 		XrInteractionProfileState state{ XR_TYPE_INTERACTION_PROFILE_STATE };
 		XrPath path;
 		OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, info.pathstr, &path));
-		OOVR_FAILED_XR_ABORT(xrGetCurrentInteractionProfile(xr_session.get(), path, &state));
+		const XrResult profileResult = xrGetCurrentInteractionProfile(xr_session.get(), path, &state);
+		if (oovr_debug_logging_enabled() || XR_FAILED(profileResult)) {
+			thread_local OcuInputTrace::ChangeGate profileTrace[2];
+			if (profileTrace[info.index].Allow(true, { OcuInputTrace::Handle(xr_session.get()), state.interactionProfile,
+			        OcuInputTrace::Code(profileResult), 0, 0 }, OcuLogging::NowMs())) {
+				OOVR_LOGF("[INPUT-TRACE] Profile session=%p hand=%s profilePathId=%llu result=%s(%d)",
+				    (void*)xr_session.get(), info.pathstr, (unsigned long long)state.interactionProfile,
+				    OcuInputTrace::Result(profileResult), (int)profileResult);
+			}
+		}
+		OOVR_FAILED_XR_ABORT(profileResult);
 
 		// Resolve each hand independently. Previously an already-created controller
 		// on one hand masked an unsupported/missing profile on the other hand, which
@@ -2864,6 +2822,28 @@ bool XrBackend::UpdateInteractionProfile()
 				continue;
 			}
 
+			// SteamVR can temporarily report the generic Vive controller profile while
+			// a sleeping controller is disappearing or waking. Rebuilding an already
+			// valid Quest/Index/PSVR controller from that transient report changes its
+			// bindings and render model into Vive wands. Keep the last valid identity
+			// and retry until the runtime restores the real interaction profile.
+			const InteractionProfile* currentProfile =
+			    info.controller ? info.controller->GetInteractionProfile() : nullptr;
+			const bool temporaryViveFallback = currentProfile
+			    && currentProfile->GetPath() != "/interaction_profiles/htc/vive_controller"
+			    && matchedProfile->GetPath() == "/interaction_profiles/htc/vive_controller";
+			if (oovr_global_configuration.PreserveControllerProfileOnSleep() && temporaryViveFallback) {
+				allHandsResolved = false;
+				if (!interactionProfileStateReported[info.index]
+				    || lastReportedInteractionProfiles[info.index] != state.interactionProfile) {
+					OOVR_LOGF("%s - Ignoring temporary Vive interaction profile while the controller sleeps; preserving %s",
+					    info.pathstr, currentProfile->GetPath().c_str());
+				}
+				lastReportedInteractionProfiles[info.index] = state.interactionProfile;
+				interactionProfileStateReported[info.index] = true;
+				continue;
+			}
+
 			const bool profileChanged = !info.controller
 			    || info.controller->GetInteractionProfile() != matchedProfile;
 			if (profileChanged) {
@@ -2887,9 +2867,19 @@ bool XrBackend::UpdateInteractionProfile()
 			interactionProfileStateReported[info.index] = true;
 		} else {
 			allHandsResolved = false;
+			if (oovr_global_configuration.PreserveControllerProfileOnSleep() && info.controller) {
+				if (!interactionProfileStateReported[info.index]
+				    || lastReportedInteractionProfiles[info.index] != XR_NULL_PATH) {
+					OOVR_LOGF("%s - Controller interaction profile temporarily unavailable; preserving %s while OCU retries",
+					    info.pathstr, info.controller->GetInteractionProfile()->GetPath().c_str());
+				}
+				lastReportedInteractionProfiles[info.index] = XR_NULL_PATH;
+				interactionProfileStateReported[info.index] = true;
+				continue;
+			}
 			if (!interactionProfileStateReported[info.index]
 			    || lastReportedInteractionProfiles[info.index] != XR_NULL_PATH) {
-				OOVR_LOGF("%s - No interaction profile detected; OCU will retry after input focus", info.pathstr);
+				OOVR_LOGF("%s - No interaction profile detected; OCU will retry while the session runs (state=%d)", info.pathstr, sessionState);
 			}
 			deactivateController(info);
 			lastReportedInteractionProfiles[info.index] = XR_NULL_PATH;

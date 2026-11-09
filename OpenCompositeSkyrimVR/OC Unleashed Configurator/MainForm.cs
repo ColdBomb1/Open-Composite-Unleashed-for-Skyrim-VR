@@ -12,6 +12,11 @@ using System.Windows.Forms;
 
 namespace OpenCompositeConfigurator
 {
+    internal sealed record KeyboardDesignOption(string Id, string Name, string? SourcePath, bool IsParchment)
+    {
+        public override string ToString() => Name;
+    }
+
     public partial class MainForm : Form
     {
         // INI data
@@ -32,10 +37,13 @@ namespace OpenCompositeConfigurator
         private Button _btnTabVideo = null!;
         private Button _btnTabSteamHelp = null!;
         private Button _btnTabHaptics = null!;
+        private Button _btnTabTreadmill = null!;
+        private Panel _tabTreadmill = null!;
         private Panel _tabSettings = null!;
         private Panel _tabKeyboard = null!;
         private Panel _tabVideo = null!;
         private Panel _tabSteamHelp = null!;
+        private CheckBox _chkDiagnosticLogging = null!;
         private Panel _tabHaptics = null!;
 
         // Video tab controls
@@ -44,10 +52,6 @@ namespace OpenCompositeConfigurator
         private CheckBox _chkMotionVectorsEnabled = null!;
         private CheckBox _chkActorMV = null!;
         private CheckBox _chkAswEnabled = null!;
-        private CheckBox _chkAswExperimentalMode = null!;
-        private CheckBox _chkAswBufferEnabled = null!;
-        private CheckBox _chkAswUpscalerReset = null!;
-        private CheckBox _chkAswUpscalerReactiveMask = null!;
         private NumericUpDown _nudAswWarpStrength = null!;
         private NumericUpDown _nudAswRotationScale = null!;
         private NumericUpDown _nudAswTranslationScale = null!;
@@ -57,11 +61,8 @@ namespace OpenCompositeConfigurator
         private NumericUpDown _nudAswAutoEngageFps = null!;
         private CheckBox _chkAswDebugMode = null!;
         // Advanced ASW + trigger settings (no UI controls — preserved through saves)
-        private float _aswNearFadeDepth = 0.0f;
-        private float _aswFPControllerScale = 0.45f;
-        private float _aswEdgeFadeWidth = 3.0f;
-        private float _aswMVConfidence = 0.0f;
-        private float _aswMVPixelScale = 1.0f;
+        private float _aswNearFadeDepth = (float)DapaNearFadeDefault;
+        private float _aswEdgeFadeWidth = (float)DapaEdgeFadeDefault;
         private float _triggerDeadzone = 0.0f;
         private float _triggerMax = 1.0f;
         private NumericUpDown _nudFsr3Sharpness = null!;
@@ -101,14 +102,23 @@ namespace OpenCompositeConfigurator
         // VRS controls
         private CheckBox _chkVrsFixedEnabled = null!;
         private CheckBox _chkVrsEyeTracked = null!;
+        private CheckBox _chkFoveationDebugRings = null!;
+		private ComboBox _cboFoveatedBackend = null!;
         private NumericUpDown _nudVrsInnerRadius = null!;
         private NumericUpDown _nudVrsMidRadius = null!;
-        private NumericUpDown _nudVrsOuterRadius = null!;
+        private NumericUpDown _nudVrsEyeInnerRadius = null!;
+        private NumericUpDown _nudVrsEyeMidRadius = null!;
+        private ComboBox _cboVrsEyePreset = null!;
+        private CheckBox _chkVrsEyeCustomRates = null!;
+        private ComboBox _cboVrsEyeInnerRate = null!;
+        private ComboBox _cboVrsEyeMidRate = null!;
+        private ComboBox _cboVrsEyeOuterRate = null!;
+        private Label _lblVrsEffectiveRates = null!;
+        private CheckBox _chkVrsCompatibilityMode = null!;
+        private CheckBox _chkVrsEyeCompatibilityMode = null!;
         private CheckBox _chkVrsFavorHorizontal = null!;
-        private Label _lblVrsInnerRadius = null!;
-        private Label _lblVrsMidRadius = null!;
-        private Label _lblVrsOuterRadius = null!;
         private ComboBox _cboVrsPreset = null!;
+        private bool _updatingVrsPreset;
         private Label _lblFsrStatus = null!;
         private Label _lblVideoStatus = null!;
 
@@ -146,7 +156,7 @@ namespace OpenCompositeConfigurator
         private NumericUpDown _nudHapticStrength = null!;
         private CheckBox _chkHiddenMesh = null!;
         private CheckBox _chkInvertShaders = null!;
-        private CheckBox _chkDx10 = null!;
+        private CheckBox _chkPreserveControllerProfileOnSleep = null!;
         private CheckBox _chkAudioSwitch = null!;
         private TextBox _txtAudioDevice = null!;
 
@@ -163,11 +173,12 @@ namespace OpenCompositeConfigurator
         private Label _lblPosBeta = null!;
         private Label _lblRotCutoff = null!;
         private Label _lblRotBeta = null!;
+        private ToolTip _skyrimSettingsTip = null!;
         private CheckBox _chkDisableTriggerTouch = null!;
         private CheckBox _chkDisableThumbrestTouch = null!;
         private CheckBox _chkDisableTrackpad = null!;
         private CheckBox _chkVRIKKnuckles = null!;
-        private CheckBox _chkGpuTiming = null!;
+        private IndexGripControl _indexGrip = null!;
         private CheckBox _chkCombatHapticShield = null!;
         private CheckBox _chkCombatHapticWeapon = null!;
         private CheckBox _chkCombatHapticBow = null!;
@@ -175,14 +186,15 @@ namespace OpenCompositeConfigurator
         private NumericUpDown _nudCombatHapticStrength = null!;
 
         // Keyboard display settings
+        private ComboBox _cmbKeyboardDesign = null!;
+        private readonly List<KeyboardDesignOption> _keyboardDesigns = new();
+        private bool _refreshingKeyboardDesigns;
         private NumericUpDown _nudDisplayTilt = null!;
         private NumericUpDown _nudDisplayOpacity = null!;
         private NumericUpDown _nudDisplayScale = null!;
-        private ComboBox _cmbKbTheme = null!;
 
         // Keyboard sound settings
         private CheckBox _chkSoundsEnabled = null!;
-        private NumericUpDown _nudHoverVolume = null!;
         private NumericUpDown _nudPressVolume = null!;
         private NumericUpDown _nudKbHapticStrength = null!;
 
@@ -227,13 +239,13 @@ namespace OpenCompositeConfigurator
         private NumericUpDown _nudRightLaserRotZ = null!;
 
         // Support footer
-        private PictureBox _picKofi = null!;
+        private Image? _coffeeImage;
         private Image? _kofiImage;
-        private readonly List<Control> _footerControls = new();
 
         // Bottom buttons
         private Button _btnSave = null!;
         private Button _btnReload = null!;
+        private ModernPillButton _btnKeyboardStudio = null!;
 
         // Unsaved-changes indicator: breathing overlay banner + on-close save prompt
         private GlowingBannerLabel _lblUnsavedBanner = null!;
@@ -242,6 +254,7 @@ namespace OpenCompositeConfigurator
         private float _saveShinePosition;
         private System.Windows.Forms.Timer _activeGlowTimer = null!;
         private double _activeGlowPhase = -Math.PI / 2.0;
+        private long _keyboardStudioShineEpoch;
         private bool _dirty = false;
         private readonly HashSet<Control> _dirtyTrackedControls = new();
         private readonly HashSet<Control> _independentlySavedControls = new();
@@ -286,7 +299,6 @@ namespace OpenCompositeConfigurator
         private Label _lblKbStatus = null!;
         private Button _btnSaveBindings = null!;
         private Button _btnVRDefaults = null!;
-        private Button _btnVRIKDefaults = null!;  // legacy, retained for binary compat — UI replaced by _cmbBindingPreset
         private Button _btnResetDefaults = null!;
         private Button _btnValidateBindings = null!;
         private ComboBox _cmbBindingPreset = null!;
@@ -445,7 +457,7 @@ namespace OpenCompositeConfigurator
             _gameName = gameType == "skyrim" ? "Skyrim VR" : "Fallout 4 VR";
 
             LoadControllerImage();
-            LoadKofiImage();
+            LoadCoffeeImage();
             LoadWindowIcon();
             LoadConfiguratorSettings();
             InitializeUI();
@@ -467,7 +479,12 @@ namespace OpenCompositeConfigurator
             // the sole operation that writes it to the live controlmap.
             TrackIndependentDirtyControl(_cmbBindingPreset);
             CaptureSavedState();
+            _keyboardStudioShineEpoch = Environment.TickCount64;
             _activeGlowTimer.Start();
+            Activated += (_, _) => RefreshKeyboardDesignChoices();
+            FormClosed += (_, _) => _skyrimSettingsTip?.Dispose();
+            _dpiDesignClientSize = ClientSize;
+            DpiLayout.Popup(this);
         }
 
         private void LoadControllerImage()
@@ -477,14 +494,25 @@ namespace OpenCompositeConfigurator
             if (stream != null)
                 _controllerImage = Image.FromStream(stream);
             LoadKnucklesImage();
+            LoadPsvr2Image();
+            LoadFrameImage();
         }
 
-        private void LoadKofiImage()
+        private void LoadCoffeeImage()
         {
             var assembly = Assembly.GetExecutingAssembly();
-            using var stream = assembly.GetManifestResourceStream("OpenCompositeConfigurator.Resources.kofi.png");
+            using var stream = assembly.GetManifestResourceStream("OpenCompositeConfigurator.Resources.buymeacoffee.png");
             if (stream != null)
-                _kofiImage = Image.FromStream(stream);
+            {
+                using var source = Image.FromStream(stream);
+                _coffeeImage = new Bitmap(source);
+            }
+            using var kofiStream = assembly.GetManifestResourceStream("OpenCompositeConfigurator.Resources.kofi.png");
+            if (kofiStream != null)
+            {
+                using var source = Image.FromStream(kofiStream);
+                _kofiImage = new Bitmap(source);
+            }
         }
 
         private void LoadWindowIcon()
@@ -521,8 +549,8 @@ namespace OpenCompositeConfigurator
 
         private void InitializeUI()
         {
-            Text = "OpenComposite Configurator";
-            Size = new Size(1280, 1060);
+            Text = "OpenComposite Unleashed 5 - Configurator";
+            ClientSize = new Size(1264, 1021);
             MinimumSize = new Size(1260, 800);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(30, 30, 35);
@@ -662,10 +690,14 @@ namespace OpenCompositeConfigurator
             _btnTabSteamHelp.Click += (s, e) => SwitchTab(4);
             Controls.Add(_btnTabSteamHelp);
 
+            _btnTabTreadmill = MakeButton("KAT VR / Trackers", leftMargin + 575, y, 150, 30);
+            _btnTabTreadmill.Click += (s, e) => SwitchTab(7);
+            Controls.Add(_btnTabTreadmill);
+
             _btnTabHaptics = new ModernPillButton
             {
                 Text = "Haptics",
-                Location = new Point(leftMargin + 575, y),
+                Location = new Point(leftMargin + 730, y),
                 Size = new Size(90, 30),
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 10f),
@@ -682,7 +714,7 @@ namespace OpenCompositeConfigurator
             _btnTabBody = new ModernPillButton
             {
                 Text = "Body Tracking",
-                Location = new Point(leftMargin + (ShowDevTools ? 670 : 575), y),
+                Location = new Point(leftMargin + 825, y),
                 Size = new Size(115, 30),
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 10f),
@@ -780,6 +812,15 @@ namespace OpenCompositeConfigurator
             };
             Controls.Add(_tabBody);
 
+            _tabTreadmill = new Panel
+            {
+                Location = new Point(leftMargin, y),
+                Size = new Size(rightEdge - leftMargin, 800),
+                BackColor = ModernUiTheme.Surface,
+                Visible = false,
+            };
+            Controls.Add(_tabTreadmill);
+
             // Build content for each tab (each auto-sizes its panel)
             BuildSettingsTab();
             BuildKeyboardTab();
@@ -788,91 +829,101 @@ namespace OpenCompositeConfigurator
             BuildSteamVrHelpTab();
             BuildHapticsTab();
             BuildBodyTrackingTab();
+            BuildTreadmillTab();
 
             // Sync all tabs to the same height (tallest content)
-            var tabs = new[] { _tabSettings, _tabKeyboard, _tabGestures, _tabVideo, _tabSteamHelp, _tabHaptics, _tabBody };
-            int tallestTab = tabs.Max(tab => tab.Height);
+            var tabs = new[] { _tabSettings, _tabKeyboard, _tabGestures, _tabVideo, _tabSteamHelp, _tabHaptics, _tabBody, _tabTreadmill };
+            int tallestTab = tabs.Max(tab => Math.Max(tab.Height,
+                tab.Controls.Cast<Control>().Select(c => c.Bottom + 12).DefaultIfEmpty(0).Max()));
             foreach (Panel tab in tabs)
                 tab.Size = new Size(tab.Width, tallestTab);
 
             // Support footer right after the tabs
-            int kofiY = _tabSettings.Location.Y + tallestTab + 4;
-            const string supportUrl = "https://buymeacoffee.com/coldbomb1f";
-
-            // Support footer
-            var kofiSep = new Label
+            int footerY = _tabSettings.Location.Y + tallestTab + 8;
+            var supportSeparator = new Label
             {
-                Location = new Point(leftMargin, kofiY),
+                Location = new Point(leftMargin, footerY),
                 Size = new Size(rightEdge - leftMargin, 1),
                 BackColor = Color.FromArgb(60, 60, 65)
             };
-            Controls.Add(kofiSep);
-            _footerControls.Add(kofiSep);
-            kofiY += 6;
-
-            // One line: italic text + bold link + icon
-            var lblKofiMsg = new Label
+            Controls.Add(supportSeparator);
+            var supportFooter = new FlowLayoutPanel
             {
-                Text = "OCU is maintained for the VR community. If you want to support ColdBomb,",
-                Location = new Point(leftMargin, kofiY),
+                Name = "SupportFooter",
+                Location = new Point(leftMargin, footerY + 7),
+                Size = new Size(rightEdge - leftMargin, 44),
+                WrapContents = false,
+                AutoScroll = false,
+                BackColor = Color.Transparent
+            };
+            supportFooter.Controls.Add(new Label
+            {
+                Text = "If you want to support us at OCU:",
                 AutoSize = true,
+                Margin = new Padding(0, 10, 12, 0),
                 Font = new Font("Segoe UI", 9f, FontStyle.Italic),
-                ForeColor = Color.FromArgb(160, 160, 160)
-            };
-            Controls.Add(lblKofiMsg);
-            _footerControls.Add(lblKofiMsg);
+                ForeColor = ModernUiTheme.TextSecondary
+            });
+            void AddSupportLink(string name, string url, Image? image)
+            {
+                void OpenLink()
+                {
+                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+                    catch { }
+                }
+                var icon = new PictureBox
+                {
+                    Size = new Size(28, 28), Margin = new Padding(0, 4, 6, 0),
+                    SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent,
+                    Image = image, Cursor = Cursors.Hand,
+                    AccessibleName = $"Support {name}", Tag = url
+                };
+                icon.Click += (_, _) => OpenLink();
+                var link = new LinkLabel
+                {
+                    Text = $"Support {name}", AutoSize = true,
+                    Margin = new Padding(0, 9, 20, 0),
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                    LinkColor = ModernUiTheme.KeyGlowBright,
+                    ActiveLinkColor = ModernUiTheme.KeyGlowHover,
+                    VisitedLinkColor = ModernUiTheme.KeyGlowBright,
+                    Tag = url
+                };
+                link.LinkClicked += (_, _) => OpenLink();
+                supportFooter.Controls.Add(icon);
+                supportFooter.Controls.Add(link);
+            }
+            AddSupportLink("Wondernutts", "https://ko-fi.com/wondernutts", _kofiImage);
+            AddSupportLink("ColdBomb1", "https://buymeacoffee.com/coldbomb1f", _coffeeImage);
+            Controls.Add(supportFooter);
 
-            int linkX = leftMargin + lblKofiMsg.PreferredWidth + 4;
-            var lblKofiLink = new LinkLabel
-            {
-                Text = "buy him a coffee",
-                Location = new Point(linkX, kofiY),
-                AutoSize = true,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                LinkColor = Color.FromArgb(41, 171, 226),
-                ActiveLinkColor = Color.FromArgb(80, 200, 255),
-                VisitedLinkColor = Color.FromArgb(41, 171, 226)
-            };
-            lblKofiLink.LinkClicked += (s, e) =>
-            {
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(supportUrl) { UseShellExecute = true }); }
-                catch { }
-            };
-            Controls.Add(lblKofiLink);
-            _footerControls.Add(lblKofiLink);
-
-            int iconX = linkX + lblKofiLink.PreferredWidth + 4;
-            _picKofi = new PictureBox
-            {
-                Location = new Point(iconX, kofiY - 2),
-                Size = new Size(22, 22),
-                SizeMode = PictureBoxSizeMode.Zoom,
-                BackColor = Color.Transparent,
-                Image = _kofiImage,
-                Cursor = Cursors.Hand
-            };
-            _picKofi.Click += (s, e) =>
-            {
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(supportUrl) { UseShellExecute = true }); }
-                catch { }
-            };
-            Controls.Add(_picKofi);
-            _footerControls.Add(_picKofi);
-
-            // Size form to fit tabs + support footer
-            ClientSize = new Size(ClientSize.Width, kofiY + 26);
+            // Reserve the entire footer plus bottom padding before DPI fitting.
+            ClientSize = new Size(ClientSize.Width, supportFooter.Bottom + 12);
+            supportSeparator.Anchor = supportFooter.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            FitWindowToScreen();
 
             // Vortex / manual installs: sync the game-root runtime files from
             // the mod's root payload (install on first run, update on change).
             // Under MO2 this is strictly read-only - Root Builder owns root
             // deployment and the mod folder is never touched.
             string runtimeStatus = RuntimeInstaller.RunStartupCheck(this, GetConfiguratorDir());
+
+            // Vortex deploys the whole package under SkyrimVR\Data, including
+            // its root payload. RunStartupCheck copies that payload into the
+            // actual game root. Reload after the copy so a first Vortex launch
+            // displays the live INI instead of the pre-deployment defaults.
+            // This branch deliberately does not apply to MO2 mod folders or to
+            // standalone/manual package locations.
+            if (!string.IsNullOrEmpty(GetVortexGameRootDir()))
+            {
+                LoadFromDir();
+                CaptureSavedState();
+            }
+
             if (!string.IsNullOrEmpty(runtimeStatus))
             {
                 _lblStatus.Text = runtimeStatus;
@@ -880,38 +931,10 @@ namespace OpenCompositeConfigurator
             }
         }
 
-        // Keep the entire window, including the support footer at the very bottom,
-        // inside the screen's usable area. Runs after the form is shown and placed,
-        // so it reads the real position and the actual monitor. If the content is
-        // taller than the working area, shrink the TAB PANELS (they scroll
-        // internally) and pull the footer up so it is always visible — scrolling
-        // the whole form hid the footer below the fold.
-        private void FitWindowToScreen()
-        {
-            Rectangle wa = Screen.FromControl(this).WorkingArea;
-            int overflow = Height - wa.Height;
-            if (overflow > 0)
-            {
-                if (MinimumSize.Height > wa.Height)
-                    MinimumSize = new Size(MinimumSize.Width, wa.Height);
+        private Size _dpiDesignClientSize;
 
-                int newTabH = Math.Max(300, _tabSettings.Height - overflow);
-                int delta = _tabSettings.Height - newTabH;
-                foreach (var tab in new[] { _tabSettings, _tabKeyboard, _tabGestures, _tabVideo, _tabSteamHelp, _tabHaptics, _tabBody })
-                {
-                    tab.AutoScroll = true;
-                    tab.Height = newTabH;
-                }
-                foreach (Control c in _footerControls)
-                    c.Top -= delta;
-                Height -= delta;
-            }
-            if (Bottom > wa.Bottom)
-                Top = wa.Bottom - Height;
-            if (Top < wa.Top)
-                Top = wa.Top;
-        }
-
+        internal void FitWindowToArea(Rectangle area, float scale)
+            => DpiLayout.FitPopup(this, (Panel)Controls["DpiContent"]!, _dpiDesignClientSize, area, scale);
         // ═══════════════════════════════════════════════════════════════════════
         // SETTINGS TAB
         // ═══════════════════════════════════════════════════════════════════════
@@ -933,7 +956,7 @@ namespace OpenCompositeConfigurator
             btnSettingsMasterReset.Click += BtnSettingsMasterReset_Click;
             container.Controls.Add(btnSettingsMasterReset);
 
-            _btnSave = MakeButton("Save opencomposite.ini", rightEdge - 310, y, 200, 30);
+            _btnSave = MakeButton("Save settings", rightEdge - 310, y, 200, 30);
             _btnSave.BackColor = Color.FromArgb(40, 120, 40);
             _btnSave.ForeColor = Color.White;
             _btnSave.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -1138,58 +1161,75 @@ namespace OpenCompositeConfigurator
             container.Controls.Add(MakeLabel("%", rx + 363, ry + 3, 20));
             ry += 30;
 
-            // Row 2: Keyboard theme (applies live — the DLL hot-swaps on save)
-            container.Controls.Add(MakeLabel("Theme:", rx, ry + 3, 50));
-            _cmbKbTheme = new ComboBox
+            // Complete designs are created/imported by Studio and selected here.
+            // Parchment is always first and needs no external .kb or artwork.
+            container.Controls.Add(MakeLabel("Keyboard:", rx, ry + 4, 72));
+            _cmbKeyboardDesign = new ComboBox
             {
-                Location = new Point(rx + 55, ry),
-                Width = 160,
+                Location = new Point(rx + 74, ry),
+                Size = new Size(244, 28),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = Color.FromArgb(50, 50, 55),
                 ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.5f),
+                FlatStyle = FlatStyle.Flat
             };
-            // Only Parchment has passed in-headset review; the other skins
-            // return with devtools.on until they are release-ready.
-            _cmbKbTheme.Items.AddRange(ShowDevTools
-                ? new object[] { "Parchment", "SkyUI Dark", "Dwemer", "Sovngarde" }
-                : new object[] { "Parchment" });
-            _cmbKbTheme.SelectedIndex = 0;
-            container.Controls.Add(_cmbKbTheme);
-            ry += 28;
+            _cmbKeyboardDesign.SelectedIndexChanged += (_, _) =>
+            {
+                if (!_refreshingKeyboardDesigns && !_isLoading
+                    && _cmbKeyboardDesign.SelectedItem is KeyboardDesignOption option)
+                {
+                    _lblStatus.Text = option.IsParchment
+                        ? "Parchment selected. Save settings to activate the built-in keyboard."
+                        : $"{option.Name} selected. Save settings to install and activate it.";
+                    _lblStatus.ForeColor = Color.FromArgb(132, 242, 158);
+                }
+            };
+            container.Controls.Add(_cmbKeyboardDesign);
 
-            // Row 3: Feedback checkbox
-            _chkSoundsEnabled = MakeCheckBox("Keyboard feedback", rx, ry);
+            _btnKeyboardStudio = (ModernPillButton)MakeButton("Open Keyboard Studio", rx + 328, ry, 172, 30);
+            _btnKeyboardStudio.BackColor = ModernUiTheme.Accent;
+            _btnKeyboardStudio.ForeColor = Color.White;
+            _btnKeyboardStudio.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            _btnKeyboardStudio.VisualRole = ModernButtonRole.Positive;
+            _btnKeyboardStudio.Click += (_, _) => LaunchKeyboardStudio();
+            container.Controls.Add(_btnKeyboardStudio);
+            ry += 34;
+
+            _chkSoundsEnabled = MakeCheckBox("Keyboard Feedback", rx, ry + 4);
             _chkSoundsEnabled.Checked = true;
             container.Controls.Add(_chkSoundsEnabled);
-            ry += 26;
+            ry += 30;
 
-            // Row 4: The runtime has separate hover and key-press volumes.
-            // Inset this row from the column edge so DPI scaling cannot clip the
-            // Hover label against the controller/feedback layout boundary.
-            int feedbackX = rx + 56;
-            container.Controls.Add(MakeLabel("Hover:", feedbackX, ry + 3, 58));
-            _nudHoverVolume = new NumericUpDown
-            {
-                Location = new Point(feedbackX + 60, ry), Width = 55,
-                Minimum = 0, Maximum = 100, Increment = 5, Value = 50,
-                BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
-            };
-            container.Controls.Add(_nudHoverVolume);
-            container.Controls.Add(MakeLabel("%", feedbackX + 118, ry + 3, 20));
-
-            container.Controls.Add(MakeLabel("Press:", feedbackX + 158, ry + 3, 48));
+            // Hover audio is disabled in the runtime. Expose only active feedback
+            // settings, keeping both rows aligned and clear of the controller hints.
+            int feedbackX = rx + 90;
+            int feedbackInputX = feedbackX + 148;
+            container.Controls.Add(MakeLabel("Press sound:", feedbackX, ry + 3, 140));
             _nudPressVolume = new NumericUpDown
             {
-                Location = new Point(feedbackX + 208, ry), Width = 55,
+                Location = new Point(feedbackInputX, ry), Width = 55,
                 Minimum = 0, Maximum = 100, Increment = 5, Value = 50,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             container.Controls.Add(_nudPressVolume);
-            container.Controls.Add(MakeLabel("%", feedbackX + 266, ry + 3, 20));
+            container.Controls.Add(MakeLabel("%", feedbackInputX + 59, ry + 3, 20));
+            ry += 36;
 
-            // Keyboard haptic strength moved to the dedicated Haptics tab
+            container.Controls.Add(MakeLabel("Keyboard haptics:", feedbackX, ry + 3, 140));
+            _nudKbHapticStrength = new NumericUpDown
+            {
+                Location = new Point(feedbackInputX, ry), Width = 55,
+                Minimum = 0, Maximum = 100, Increment = 5, Value = 50,
+                BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White,
+                AccessibleName = "Keyboard haptics",
+                AccessibleDescription = "Vibration strength for hovering over and pressing keyboard keys. Zero disables keyboard vibration."
+            };
+            container.Controls.Add(_nudKbHapticStrength);
+            container.Controls.Add(MakeLabel("%", feedbackInputX + 59, ry + 3, 20));
+            var keyboardFeedbackTip = new ToolTip { AutoPopDelay = 12000, InitialDelay = 350 };
+            keyboardFeedbackTip.SetToolTip(_nudKbHapticStrength, _nudKbHapticStrength.AccessibleDescription);
+            keyboardFeedbackTip.SetToolTip(_chkSoundsEnabled, "Enables keyboard sounds. Keyboard haptics remain independent.");
+            container.Disposed += (_, _) => keyboardFeedbackTip.Dispose();
             ry += 36;
 
             // No reset-position control: the keyboard spawns head-relative and clamped to
@@ -1218,11 +1258,12 @@ namespace OpenCompositeConfigurator
 
             int gc1 = leftMargin;
             int gc2 = leftMargin + 220;
+            int generalFieldX = gc1 + 140;
 
             container.Controls.Add(MakeLabel("Supersampling:", gc1, y + 3, 120));
             _nudSuperSample = new NumericUpDown
             {
-                Location = new Point(gc1 + 120, y), Width = 75,
+                Location = new Point(generalFieldX, y), Width = 75,
                 DecimalPlaces = 1, Increment = 0.1m, Minimum = 0.5m, Maximum = 2.0m, Value = 1.0m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
@@ -1234,8 +1275,8 @@ namespace OpenCompositeConfigurator
             container.Controls.Add(MakeLabel("Controller models:", gc1, y + 3, 120));
             _cmbControllerModels = new ComboBox
             {
-                Location = new Point(gc1 + 120, y),
-                Width = 260,
+                Location = new Point(generalFieldX, y),
+                Width = 240,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = Color.FromArgb(50, 50, 55),
                 ForeColor = Color.White
@@ -1257,8 +1298,13 @@ namespace OpenCompositeConfigurator
             container.Controls.Add(_chkInvertShaders);
             y += 24;
 
-            _chkDx10 = MakeCheckBox("DX10 mode (compatibility)", gc1, y);
-            container.Controls.Add(_chkDx10);
+            _chkPreserveControllerProfileOnSleep = MakeCheckBox("Keep player hands when controllers sleep", gc1, y);
+            _chkPreserveControllerProfileOnSleep.Width = 320;
+            container.Controls.Add(_chkPreserveControllerProfileOnSleep);
+            new ToolTip { AutoPopDelay = 12000, InitialDelay = 350 }.SetToolTip(
+                _chkPreserveControllerProfileOnSleep,
+                "Keeps the player's existing left/right hand profile, bindings, and model when a controller sleeps, " +
+                "instead of temporarily replacing that hand with a Vive wand. This does not prevent hardware power saving.");
             y += 28;
 
             int generalBottom = y;
@@ -1280,62 +1326,85 @@ namespace OpenCompositeConfigurator
             _pnlSkyrimOnly.Controls.Add(lblSkyrim);
             sy += 26;
 
-            _chkInputSmoothing = MakeCheckBox("Input smoothing", sc1, sy);
+            _skyrimSettingsTip = new ToolTip
+            {
+                AutoPopDelay = 16000,
+                InitialDelay = 300,
+                ReshowDelay = 100
+            };
+
+            _chkInputSmoothing = MakeCheckBox("Input dropout protection", sc1, sy);
             _pnlSkyrimOnly.Controls.Add(_chkInputSmoothing);
-            _pnlSkyrimOnly.Controls.Add(MakeLabel("Window:", sc2, sy + 3, 60));
+            _pnlSkyrimOnly.Controls.Add(MakeLabel("Hold samples:", sc2, sy + 3, 88));
             _nudInputWindow = new NumericUpDown
             {
-                Location = new Point(sc2 + 60, sy), Width = 55,
+                Location = new Point(sc2 + 88, sy), Width = 55,
                 Minimum = 1, Maximum = 20, Value = 5,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             _pnlSkyrimOnly.Controls.Add(_nudInputWindow);
+            _skyrimSettingsTip.SetToolTip(_chkInputSmoothing,
+                "Keeps the strongest recent stick, trigger, grip, button, and touch sample. " +
+                "This prevents momentary dropouts; it is not an averaging filter and can make releases linger slightly.");
+            _skyrimSettingsTip.SetToolTip(_nudInputWindow,
+                "Number of recent samples retained. Start at 3-5; higher values resist longer dropouts but add release latency.");
             sy += 26;
 
             _chkControllerSmoothing = MakeCheckBox("Controller smoothing", sc1, sy);
             _pnlSkyrimOnly.Controls.Add(_chkControllerSmoothing);
+            _skyrimSettingsTip.SetToolTip(_chkControllerSmoothing,
+                "Adaptive filtering for controller position and rotation. This stabilizes virtual hands; " +
+                "it does not smooth sticks, buttons, or the headset.");
             sy += 26;
 
             // Controller smoothing fine-tuning (1€ filter parameters)
             int smIndent = 16; // indent under the checkbox
-            _lblPosCutoff = MakeLabel("Pos cutoff:", sc1 + smIndent, sy + 3, 80);
+            _lblPosCutoff = MakeLabel("Pos base Hz:", sc1 + smIndent, sy + 3, 92);
             _pnlSkyrimOnly.Controls.Add(_lblPosCutoff);
             _nudPosSmoothMinCutoff = new NumericUpDown
             {
-                Location = new Point(sc1 + smIndent + 80, sy), Width = 65,
+                Location = new Point(sc1 + smIndent + 92, sy), Width = 65,
                 DecimalPlaces = 2, Increment = 0.25m, Minimum = 0.01m, Maximum = 20.0m, Value = 1.25m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             _pnlSkyrimOnly.Controls.Add(_nudPosSmoothMinCutoff);
-            _lblPosBeta = MakeLabel("Pos beta:", sc2, sy + 3, 70);
+            _lblPosBeta = MakeLabel("Pos response:", sc2, sy + 3, 90);
             _pnlSkyrimOnly.Controls.Add(_lblPosBeta);
             _nudPosSmoothBeta = new NumericUpDown
             {
-                Location = new Point(sc2 + 70, sy), Width = 65,
+                Location = new Point(sc2 + 90, sy), Width = 65,
                 DecimalPlaces = 1, Increment = 1.0m, Minimum = 0.0m, Maximum = 100.0m, Value = 20.0m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             _pnlSkyrimOnly.Controls.Add(_nudPosSmoothBeta);
+            _skyrimSettingsTip.SetToolTip(_nudPosSmoothMinCutoff,
+                "Position base frequency: lower is steadier at rest; higher is more immediate but preserves more jitter.");
+            _skyrimSettingsTip.SetToolTip(_nudPosSmoothBeta,
+                "Position response: higher values let fast movement break through the filter sooner.");
             sy += 26;
 
-            _lblRotCutoff = MakeLabel("Rot cutoff:", sc1 + smIndent, sy + 3, 80);
+            _lblRotCutoff = MakeLabel("Rot base Hz:", sc1 + smIndent, sy + 3, 92);
             _pnlSkyrimOnly.Controls.Add(_lblRotCutoff);
             _nudRotSmoothMinCutoff = new NumericUpDown
             {
-                Location = new Point(sc1 + smIndent + 80, sy), Width = 65,
+                Location = new Point(sc1 + smIndent + 92, sy), Width = 65,
                 DecimalPlaces = 2, Increment = 0.25m, Minimum = 0.01m, Maximum = 20.0m, Value = 1.50m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             _pnlSkyrimOnly.Controls.Add(_nudRotSmoothMinCutoff);
-            _lblRotBeta = MakeLabel("Rot beta:", sc2, sy + 3, 70);
+            _lblRotBeta = MakeLabel("Rot response:", sc2, sy + 3, 90);
             _pnlSkyrimOnly.Controls.Add(_lblRotBeta);
             _nudRotSmoothBeta = new NumericUpDown
             {
-                Location = new Point(sc2 + 70, sy), Width = 65,
+                Location = new Point(sc2 + 90, sy), Width = 65,
                 DecimalPlaces = 1, Increment = 0.1m, Minimum = 0.0m, Maximum = 10.0m, Value = 0.2m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             _pnlSkyrimOnly.Controls.Add(_nudRotSmoothBeta);
+            _skyrimSettingsTip.SetToolTip(_nudRotSmoothMinCutoff,
+                "Rotation base frequency: lower is steadier at rest; higher makes aiming and wrist movement more immediate.");
+            _skyrimSettingsTip.SetToolTip(_nudRotSmoothBeta,
+                "Rotation response: higher values reduce filtering sooner during fast controller rotation.");
             sy += 26;
 
             // Enable/disable smoothing controls based on checkbox
@@ -1359,6 +1428,8 @@ namespace OpenCompositeConfigurator
 
             _chkDisableTriggerTouch = MakeCheckBox("Disable trigger touch", sc3, sy2);
             _pnlSkyrimOnly.Controls.Add(_chkDisableTriggerTouch);
+            _skyrimSettingsTip.SetToolTip(_chkDisableTriggerTouch,
+                "Ignores merely resting a finger on the capacitive trigger sensor. Pulling and clicking the trigger still work.");
             _chkDisableThumbrestTouch = MakeCheckBox("Disable thumbrest touch", sc4, sy2);
             _chkDisableThumbrestTouch.CheckedChanged += (s, e) =>
             {
@@ -1372,40 +1443,70 @@ namespace OpenCompositeConfigurator
                 _picBindingsController?.Invalidate();
             };
             _pnlSkyrimOnly.Controls.Add(_chkDisableThumbrestTouch);
+            _skyrimSettingsTip.SetToolTip(_chkDisableThumbrestTouch,
+                "Prevents the capacitive thumbrest sensor from being exposed as the bindable legacy D-pad Up input.");
             sy2 += 26;
 
-            _chkDisableTrackpad = MakeCheckBox("Disable trackpad", sc3, sy2);
+            _chkDisableTrackpad = MakeCheckBox("Disable legacy trackpad routing", sc3, sy2);
+            _chkDisableTrackpad.Width = 300;
             _pnlSkyrimOnly.Controls.Add(_chkDisableTrackpad);
-            _chkVRIKKnuckles = MakeCheckBox("VRIK Knuckles support", sc4, sy2);
+            _skyrimSettingsTip.SetToolTip(_chkDisableTrackpad,
+                "Disables Skyrim's legacy upper/lower physical-trackpad click routing. This is not thumbstick emulation.");
+            sy2 += 26;
+
+            _chkVRIKKnuckles = MakeCheckBox("Use trackpad press for VRIK gestures", sc3, sy2);
+            _chkVRIKKnuckles.Width = 300;
             _pnlSkyrimOnly.Controls.Add(_chkVRIKKnuckles);
+            _skyrimSettingsTip.SetToolTip(_chkVRIKKnuckles,
+                "Index only: sends trackpad pressure as A-touch for VRIK gestures instead of upper/lower button assignments. Having VRIK installed does not require this. " +
+                "For Spell Wheel versions with the VRIK Index Touchpad Press option, enable this and select that exact Button in MCM > Spell Wheel > General for each desired hand; set Button Combination to -Empty- unless you want a modifier. This requires pressing the pad, not merely touching it. " +
+                "Index grip touch for HIGGS is automatic and independent of this option. Turn off to assign trackpad halves; saved assignments are retained.");
+            var indexSpellWheelHelp = MakeButton("Help", sc3 + 310, sy2 - 1, 60, 24);
+            indexSpellWheelHelp.AccessibleName = "Spell Wheel / Index setup help";
+            indexSpellWheelHelp.AccessibleDescription = "Shows the matching Spell Wheel MCM settings for a physical Index trackpad press. Changes no settings.";
+            indexSpellWheelHelp.Click += (_, _) =>
+            {
+                using var help = new IndexSpellWheelHelpDialog();
+                help.ShowDialog(this);
+            };
+            _skyrimSettingsTip.SetToolTip(indexSpellWheelHelp, "Spell Wheel / Index setup: matching MCM button and trackpad-press guidance.");
+            _pnlSkyrimOnly.Controls.Add(indexSpellWheelHelp);
+            _chkVRIKKnuckles.CheckedChanged += (_, _) => RefreshSelectedControllerBinding(updateStatus: true);
+            _chkDisableTrackpad.CheckedChanged += (_, _) => RefreshSelectedControllerBinding(updateStatus: true);
             sy2 += 26;
 
-            _chkGpuTiming = MakeCheckBox("GPU frame timing", sc3, sy2);
-            _chkGpuTiming.Checked = true;
-            _pnlSkyrimOnly.Controls.Add(_chkGpuTiming);
-            sy2 += 26;
-
-            _pnlSkyrimOnly.Controls.Add(MakeLabel("L dead zone:", sc3, sy2 + 3, 90));
+            _pnlSkyrimOnly.Controls.Add(MakeLabel("L dead zone:", sc3, sy2 + 3, 100));
             _nudLeftDeadZone = new NumericUpDown
             {
-                Location = new Point(sc3 + 90, sy2), Width = 65,
+                Location = new Point(sc3 + 112, sy2), Width = 65,
                 DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.0m, Maximum = 1.0m, Value = 0.0m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             _pnlSkyrimOnly.Controls.Add(_nudLeftDeadZone);
-            _pnlSkyrimOnly.Controls.Add(MakeLabel("R:", sc3 + 165, sy2 + 3, 20));
+            _skyrimSettingsTip.SetToolTip(_nudLeftDeadZone,
+                "Ignores small X/Y movement from the physical left stick. Raise only until left-stick drift stops.");
+            _pnlSkyrimOnly.Controls.Add(MakeLabel("R:", sc3 + 191, sy2 + 3, 20));
             _nudRightDeadZone = new NumericUpDown
             {
-                Location = new Point(sc3 + 185, sy2), Width = 65,
+                Location = new Point(sc3 + 220, sy2), Width = 65,
                 DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.0m, Maximum = 1.0m, Value = 0.0m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
             _pnlSkyrimOnly.Controls.Add(_nudRightDeadZone);
+            _skyrimSettingsTip.SetToolTip(_nudRightDeadZone,
+                "Ignores small X/Y movement from the physical right stick. Raise only until right-stick drift stops.");
             sy2 += 28;
 
             _chkSwapThumbsticks = MakeCheckBox("Swap sticks: right moves, left turns", sc3, sy2);
             _pnlSkyrimOnly.Controls.Add(_chkSwapThumbsticks);
+            _skyrimSettingsTip.SetToolTip(_chkSwapThumbsticks,
+                "Swaps only stick axes and their touch state. Stick clicks and all other buttons remain on their physical hands.");
             sy2 += 24;
+
+            _indexGrip = new IndexGripControl { Location = new Point(sc3, sy2) };
+            _indexGrip.SetIndexSelected(_controllerModelKey == "knuckles");
+            _pnlSkyrimOnly.Controls.Add(_indexGrip);
+            sy2 += _indexGrip.Height + 6;
 
             // Combat haptics moved to the dedicated Haptics tab (BuildHapticsTab)
 
@@ -1451,6 +1552,8 @@ namespace OpenCompositeConfigurator
                 int ay = 0;
                 int ax1 = 0;        // left group start
                 int ax2 = 620;      // right group start
+                // Shared columns keep tilt, rotation, position and laser rows aligned.
+                const int axisLabelX = 140, axisFieldX = 175, axisStride = 115;
 
                 var lblAxisSection = MakeSectionLabel("Controller Axis Adjustments", ax1, ay);
                 _pnlAxisAdjust.Controls.Add(lblAxisSection);
@@ -1465,29 +1568,29 @@ namespace OpenCompositeConfigurator
                 lblAxisWarn.ForeColor = Color.FromArgb(160, 160, 160);
                 lblAxisWarn.Font = new Font("Segoe UI", 8.5f, FontStyle.Italic);
                 _pnlAxisAdjust.Controls.Add(lblAxisWarn);
-                ay += 24;
+                ay += 28;
 
                 // Row 1: Tilt
                 _chkAdjustTilt = MakeCheckBox("Adjust tilt", ax1, ay);
                 _pnlAxisAdjust.Controls.Add(_chkAdjustTilt);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Tilt:", ax1 + 140, ay + 3, 35));
-                _nudTiltDeg = MakeAxisNud(ax1 + 175, ay, -90m, 90m, 0.5m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Tilt:", ax1 + axisLabelX, ay + 3, 26));
+                _nudTiltDeg = MakeAxisNud(ax1 + axisFieldX, ay, -90m, 90m, 0.5m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudTiltDeg);
                 _pnlAxisAdjust.Controls.Add(MakeLabel("\u00B0 (degrees)", ax1 + 245, ay + 3, 80));
                 _chkAdjustTilt.CheckedChanged += (s, e) => _nudTiltDeg.Enabled = _chkAdjustTilt.Checked;
-                ay += 24;
+                ay += 28;
 
                 // Row 2: Left rotation + Left position
                 _chkLeftRotation = MakeCheckBox("Left rotation", ax1, ay);
                 _pnlAxisAdjust.Controls.Add(_chkLeftRotation);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax1 + 140, ay + 3, 16));
-                _nudLeftRotX = MakeAxisNud(ax1 + 158, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax1 + axisLabelX, ay + 3, 26));
+                _nudLeftRotX = MakeAxisNud(ax1 + axisFieldX, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudLeftRotX);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax1 + 230, ay + 3, 16));
-                _nudLeftRotY = MakeAxisNud(ax1 + 248, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax1 + axisLabelX + axisStride, ay + 3, 26));
+                _nudLeftRotY = MakeAxisNud(ax1 + axisFieldX + axisStride, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudLeftRotY);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax1 + 320, ay + 3, 16));
-                _nudLeftRotZ = MakeAxisNud(ax1 + 338, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax1 + axisLabelX + 2 * axisStride, ay + 3, 26));
+                _nudLeftRotZ = MakeAxisNud(ax1 + axisFieldX + 2 * axisStride, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudLeftRotZ);
                 _chkLeftRotation.CheckedChanged += (s, e) =>
                 {
@@ -1497,33 +1600,33 @@ namespace OpenCompositeConfigurator
 
                 _chkLeftPosition = MakeCheckBox("Left position", ax2, ay);
                 _pnlAxisAdjust.Controls.Add(_chkLeftPosition);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax2 + 140, ay + 3, 16));
-                _nudLeftPosX = MakeAxisNud(ax2 + 158, ay, -0.50m, 0.50m, 0.005m, 3);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax2 + axisLabelX, ay + 3, 26));
+                _nudLeftPosX = MakeAxisNud(ax2 + axisFieldX, ay, -0.50m, 0.50m, 0.005m, 3);
                 _pnlAxisAdjust.Controls.Add(_nudLeftPosX);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax2 + 230, ay + 3, 16));
-                _nudLeftPosY = MakeAxisNud(ax2 + 248, ay, -0.50m, 0.50m, 0.005m, 3);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax2 + axisLabelX + axisStride, ay + 3, 26));
+                _nudLeftPosY = MakeAxisNud(ax2 + axisFieldX + axisStride, ay, -0.50m, 0.50m, 0.005m, 3);
                 _pnlAxisAdjust.Controls.Add(_nudLeftPosY);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax2 + 320, ay + 3, 16));
-                _nudLeftPosZ = MakeAxisNud(ax2 + 338, ay, -0.50m, 0.50m, 0.005m, 3);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax2 + axisLabelX + 2 * axisStride, ay + 3, 26));
+                _nudLeftPosZ = MakeAxisNud(ax2 + axisFieldX + 2 * axisStride, ay, -0.50m, 0.50m, 0.005m, 3);
                 _pnlAxisAdjust.Controls.Add(_nudLeftPosZ);
                 _chkLeftPosition.CheckedChanged += (s, e) =>
                 {
                     bool en = _chkLeftPosition.Checked;
                     _nudLeftPosX.Enabled = en; _nudLeftPosY.Enabled = en; _nudLeftPosZ.Enabled = en;
                 };
-                ay += 24;
+                ay += 28;
 
                 // Row 3: Right rotation + Right position
                 _chkRightRotation = MakeCheckBox("Right rotation", ax1, ay);
                 _pnlAxisAdjust.Controls.Add(_chkRightRotation);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax1 + 140, ay + 3, 16));
-                _nudRightRotX = MakeAxisNud(ax1 + 158, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax1 + axisLabelX, ay + 3, 26));
+                _nudRightRotX = MakeAxisNud(ax1 + axisFieldX, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudRightRotX);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax1 + 230, ay + 3, 16));
-                _nudRightRotY = MakeAxisNud(ax1 + 248, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax1 + axisLabelX + axisStride, ay + 3, 26));
+                _nudRightRotY = MakeAxisNud(ax1 + axisFieldX + axisStride, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudRightRotY);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax1 + 320, ay + 3, 16));
-                _nudRightRotZ = MakeAxisNud(ax1 + 338, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax1 + axisLabelX + 2 * axisStride, ay + 3, 26));
+                _nudRightRotZ = MakeAxisNud(ax1 + axisFieldX + 2 * axisStride, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudRightRotZ);
                 _chkRightRotation.CheckedChanged += (s, e) =>
                 {
@@ -1533,21 +1636,21 @@ namespace OpenCompositeConfigurator
 
                 _chkRightPosition = MakeCheckBox("Right position", ax2, ay);
                 _pnlAxisAdjust.Controls.Add(_chkRightPosition);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax2 + 140, ay + 3, 16));
-                _nudRightPosX = MakeAxisNud(ax2 + 158, ay, -0.50m, 0.50m, 0.005m, 3);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax2 + axisLabelX, ay + 3, 26));
+                _nudRightPosX = MakeAxisNud(ax2 + axisFieldX, ay, -0.50m, 0.50m, 0.005m, 3);
                 _pnlAxisAdjust.Controls.Add(_nudRightPosX);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax2 + 230, ay + 3, 16));
-                _nudRightPosY = MakeAxisNud(ax2 + 248, ay, -0.50m, 0.50m, 0.005m, 3);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax2 + axisLabelX + axisStride, ay + 3, 26));
+                _nudRightPosY = MakeAxisNud(ax2 + axisFieldX + axisStride, ay, -0.50m, 0.50m, 0.005m, 3);
                 _pnlAxisAdjust.Controls.Add(_nudRightPosY);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax2 + 320, ay + 3, 16));
-                _nudRightPosZ = MakeAxisNud(ax2 + 338, ay, -0.50m, 0.50m, 0.005m, 3);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax2 + axisLabelX + 2 * axisStride, ay + 3, 26));
+                _nudRightPosZ = MakeAxisNud(ax2 + axisFieldX + 2 * axisStride, ay, -0.50m, 0.50m, 0.005m, 3);
                 _pnlAxisAdjust.Controls.Add(_nudRightPosZ);
                 _chkRightPosition.CheckedChanged += (s, e) =>
                 {
                     bool en = _chkRightPosition.Checked;
                     _nudRightPosX.Enabled = en; _nudRightPosY.Enabled = en; _nudRightPosZ.Enabled = en;
                 };
-                ay += 24;
+                ay += 28;
 
                 var lblLaserSection = MakeSectionLabel("Laser Aim Calibration", ax1, ay);
                 _pnlAxisAdjust.Controls.Add(lblLaserSection);
@@ -1556,36 +1659,36 @@ namespace OpenCompositeConfigurator
                 lblLaserWarn.ForeColor = Color.FromArgb(255, 185, 70);
                 lblLaserWarn.Font = new Font("Segoe UI", 8.5f, FontStyle.Italic);
                 _pnlAxisAdjust.Controls.Add(lblLaserWarn);
-                ay += 24;
+                ay += 28;
 
                 _chkMenuLaserEnabled = MakeCheckBox(
                     "Enable menu lasers (uncheck for classic controller-only menus; Save + game restart required)", ax1, ay);
                 _chkMenuLaserEnabled.Checked = true;
                 _pnlAxisAdjust.Controls.Add(_chkMenuLaserEnabled);
-                ay += 24;
+                ay += 28;
 
                 _chkLaserSmoothing = MakeCheckBox("Smooth laser aim", ax1, ay);
                 _chkLaserSmoothing.Checked = true;
                 _pnlAxisAdjust.Controls.Add(_chkLaserSmoothing);
-                var lblLaserPosHz = MakeLabel("Pos Hz:", ax1 + 190, ay + 3, 52);
+                var lblLaserPosHz = MakeLabel("Pos Hz:", ax1 + 190, ay + 3, 55);
                 _pnlAxisAdjust.Controls.Add(lblLaserPosHz);
-                _nudLaserPosSmoothMinCutoff = MakeAxisNud(ax1 + 242, ay, 0.01m, 20m, 0.25m, 2);
+                _nudLaserPosSmoothMinCutoff = MakeAxisNud(ax1 + 255, ay, 0.01m, 20m, 0.25m, 2);
                 _nudLaserPosSmoothMinCutoff.Value = 6m;
                 _pnlAxisAdjust.Controls.Add(_nudLaserPosSmoothMinCutoff);
-                var lblLaserPosResponse = MakeLabel("Pos response:", ax1 + 320, ay + 3, 88);
+                var lblLaserPosResponse = MakeLabel("Pos response:", ax1 + 340, ay + 3, 100);
                 _pnlAxisAdjust.Controls.Add(lblLaserPosResponse);
-                _nudLaserPosSmoothBeta = MakeAxisNud(ax1 + 408, ay, 0m, 100m, 0.5m, 2);
+                _nudLaserPosSmoothBeta = MakeAxisNud(ax1 + 455, ay, 0m, 100m, 0.5m, 2);
                 _nudLaserPosSmoothBeta.Value = 12m;
                 _pnlAxisAdjust.Controls.Add(_nudLaserPosSmoothBeta);
 
-                var lblLaserAimHz = MakeLabel("Aim Hz:", ax2, ay + 3, 55);
+                var lblLaserAimHz = MakeLabel("Aim Hz:", ax2 + 190, ay + 3, 55);
                 _pnlAxisAdjust.Controls.Add(lblLaserAimHz);
-                _nudLaserRotSmoothMinCutoff = MakeAxisNud(ax2 + 55, ay, 0.01m, 20m, 0.25m, 2);
+                _nudLaserRotSmoothMinCutoff = MakeAxisNud(ax2 + 255, ay, 0.01m, 20m, 0.25m, 2);
                 _nudLaserRotSmoothMinCutoff.Value = 4m;
                 _pnlAxisAdjust.Controls.Add(_nudLaserRotSmoothMinCutoff);
-                var lblLaserAimResponse = MakeLabel("Aim response:", ax2 + 135, ay + 3, 92);
+                var lblLaserAimResponse = MakeLabel("Aim response:", ax2 + 340, ay + 3, 100);
                 _pnlAxisAdjust.Controls.Add(lblLaserAimResponse);
-                _nudLaserRotSmoothBeta = MakeAxisNud(ax2 + 227, ay, 0m, 10m, 0.05m, 2);
+                _nudLaserRotSmoothBeta = MakeAxisNud(ax2 + 455, ay, 0m, 10m, 0.05m, 2);
                 _nudLaserRotSmoothBeta.Value = 0.35m;
                 _pnlAxisAdjust.Controls.Add(_nudLaserRotSmoothBeta);
                 _chkLaserSmoothing.CheckedChanged += (_, _) =>
@@ -1604,18 +1707,18 @@ namespace OpenCompositeConfigurator
                 _nudLaserPosSmoothBeta.Enabled = true;
                 _nudLaserRotSmoothMinCutoff.Enabled = true;
                 _nudLaserRotSmoothBeta.Enabled = true;
-                ay += 26;
+                ay += 30;
 
                 _chkLeftLaserRotation = MakeCheckBox("Left laser", ax1, ay);
                 _pnlAxisAdjust.Controls.Add(_chkLeftLaserRotation);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax1 + 140, ay + 3, 16));
-                _nudLeftLaserRotX = MakeAxisNud(ax1 + 158, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax1 + axisLabelX, ay + 3, 26));
+                _nudLeftLaserRotX = MakeAxisNud(ax1 + axisFieldX, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudLeftLaserRotX);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax1 + 230, ay + 3, 16));
-                _nudLeftLaserRotY = MakeAxisNud(ax1 + 248, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax1 + axisLabelX + axisStride, ay + 3, 26));
+                _nudLeftLaserRotY = MakeAxisNud(ax1 + axisFieldX + axisStride, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudLeftLaserRotY);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax1 + 320, ay + 3, 16));
-                _nudLeftLaserRotZ = MakeAxisNud(ax1 + 338, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax1 + axisLabelX + 2 * axisStride, ay + 3, 26));
+                _nudLeftLaserRotZ = MakeAxisNud(ax1 + axisFieldX + 2 * axisStride, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudLeftLaserRotZ);
                 _chkLeftLaserRotation.CheckedChanged += (s, e) =>
                 {
@@ -1625,14 +1728,14 @@ namespace OpenCompositeConfigurator
 
                 _chkRightLaserRotation = MakeCheckBox("Right laser", ax2, ay);
                 _pnlAxisAdjust.Controls.Add(_chkRightLaserRotation);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax2 + 140, ay + 3, 16));
-                _nudRightLaserRotX = MakeAxisNud(ax2 + 158, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("X:", ax2 + axisLabelX, ay + 3, 26));
+                _nudRightLaserRotX = MakeAxisNud(ax2 + axisFieldX, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudRightLaserRotX);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax2 + 230, ay + 3, 16));
-                _nudRightLaserRotY = MakeAxisNud(ax2 + 248, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Y:", ax2 + axisLabelX + axisStride, ay + 3, 26));
+                _nudRightLaserRotY = MakeAxisNud(ax2 + axisFieldX + axisStride, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudRightLaserRotY);
-                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax2 + 320, ay + 3, 16));
-                _nudRightLaserRotZ = MakeAxisNud(ax2 + 338, ay, -90m, 90m, 1m, 1);
+                _pnlAxisAdjust.Controls.Add(MakeLabel("Z:", ax2 + axisLabelX + 2 * axisStride, ay + 3, 26));
+                _nudRightLaserRotZ = MakeAxisNud(ax2 + axisFieldX + 2 * axisStride, ay, -90m, 90m, 1m, 1);
                 _pnlAxisAdjust.Controls.Add(_nudRightLaserRotZ);
                 _chkRightLaserRotation.CheckedChanged += (s, e) =>
                 {
@@ -1765,6 +1868,19 @@ namespace OpenCompositeConfigurator
             container.Controls.Add(lblInstallHelp);
             y += 28;
 
+            _chkDiagnosticLogging = MakeCheckBox("Turn on logging", leftMargin, y);
+            _chkDiagnosticLogging.Name = "DiagnosticLogging";
+            container.Controls.Add(_chkDiagnosticLogging);
+            y += 28;
+            var loggingHelp = MakeLabel(
+                "Detailed OCU runtime + SKSE diagnostics. Off keeps basic startup/error logs. Save, then restart Skyrim.\nDoes not enable DAPA recording or change CSX / other mods' logging.",
+                leftMargin, y, rightEdge - leftMargin);
+            loggingHelp.Font = new Font("Segoe UI", 8.5f);
+            loggingHelp.ForeColor = Color.FromArgb(175, 175, 180);
+            loggingHelp.Height = 36;
+            container.Controls.Add(loggingHelp);
+            y += 42;
+
             container.Size = new Size(container.Width, y + 10);
         }
 
@@ -1775,6 +1891,9 @@ namespace OpenCompositeConfigurator
         private void ParseControlmapTemplate()
         {
             LoadControlmapTemplateModel(resetContextNames: true);
+            _contextNames.Sort((left, right) => StringComparer.CurrentCultureIgnoreCase.Compare(
+                ContextDisplayNames.GetValueOrDefault(left, left),
+                ContextDisplayNames.GetValueOrDefault(right, right)));
         }
 
         private void LoadControlmapTemplateModel(bool resetContextNames)
@@ -1801,6 +1920,7 @@ namespace OpenCompositeConfigurator
 
                 if (line.TrimStart().StartsWith("//"))
                 {
+                    if (line.TrimStart().StartsWith(TrackpadMetadata, StringComparison.Ordinal)) continue;
                     string comment = line.TrimStart().TrimStart('/').Trim();
                     // Strip column headers after context name (e.g. "(Vive---) (Oculus---)")
                     int tabIdx = comment.IndexOf('\t');
@@ -1980,7 +2100,7 @@ namespace OpenCompositeConfigurator
                 string display = ContextDisplayNames.GetValueOrDefault(ctx, ctx);
                 _cmbContext.Items.Add(display);
             }
-            if (_cmbContext.Items.Count > 0) _cmbContext.SelectedIndex = 0;
+            if (_cmbContext.Items.Count > 0) _cmbContext.SelectedIndex = Math.Max(0, _contextNames.IndexOf("Main Gameplay"));
             container.Controls.Add(_cmbContext);
 
             // Disable mouse checkbox
@@ -2111,9 +2231,15 @@ namespace OpenCompositeConfigurator
                 string display = ContextDisplayNames.GetValueOrDefault(ctx, ctx);
                 _cmbCtrlType.Items.Add(display);
             }
-            if (_cmbCtrlType.Items.Count > 0) _cmbCtrlType.SelectedIndex = 0;
+            if (_cmbCtrlType.Items.Count > 0) _cmbCtrlType.SelectedIndex = Math.Max(0, _contextNames.IndexOf("Main Gameplay"));
             _cmbCtrlType.SelectedIndexChanged += CmbCtrlType_SelectedIndexChanged;
             container.Controls.Add(_cmbCtrlType);
+
+            var btnInventoryDrop = MakeButton("Drop on left A/X", rightEdge - 185, y, 175, 24);
+            btnInventoryDrop.BackColor = Color.FromArgb(40, 120, 40);
+            btnInventoryDrop.Font = new Font("Segoe UI", 8f);
+            btnInventoryDrop.Click += (_, _) => BindInventoryDropToLeftFaceButton();
+            container.Controls.Add(btnInventoryDrop);
 
             var tipCtrlType = new ToolTip { AutoPopDelay = 12000, InitialDelay = 400 };
             tipCtrlType.SetToolTip(_cmbCtrlType,
@@ -2160,16 +2286,14 @@ namespace OpenCompositeConfigurator
             _cmbBindingPreset.SelectedIndexChanged += CmbBindingPreset_SelectedIndexChanged;
             container.Controls.Add(_cmbBindingPreset);
 
-            _btnApplyBindingPreset = MakeButton("Apply Preset", rightEdge - 365, y, 105, 24);
-            _btnApplyBindingPreset.BackColor = Color.FromArgb(120, 80, 40);
+            _btnApplyBindingPreset = MakeButton("Use Preset", rightEdge - 365, y, 95, 24);
+            _btnApplyBindingPreset.BackColor = Color.FromArgb(40, 120, 40);
             _btnApplyBindingPreset.Font = new Font("Segoe UI", 8f);
             _btnApplyBindingPreset.Click += BtnApplyBindingPreset_Click;
             container.Controls.Add(_btnApplyBindingPreset);
 
-            // Save As — captures the currently-applied controlmapvr.txt as a named
-            // user preset under %AppData%\OpenCompositeConfigurator\Presets\ so the
-            // user's edits survive across sessions and reappear in the dropdown.
-            _btnSaveAsBindingPreset = MakeButton("Save As…", rightEdge - 255, y, 80, 24);
+            // Save current editor changes before capturing a reusable preset.
+            _btnSaveAsBindingPreset = MakeButton("Save Custom…", rightEdge - 265, y, 110, 24);
             _btnSaveAsBindingPreset.BackColor = Color.FromArgb(40, 120, 40);
             _btnSaveAsBindingPreset.Font = new Font("Segoe UI", 8f);
             _btnSaveAsBindingPreset.Click += BtnSaveAsBindingPreset_Click;
@@ -2178,7 +2302,7 @@ namespace OpenCompositeConfigurator
             // Delete removes a Save-As preset from disk and the dropdown.
             // Disabled when a built-in preset is selected (those are embedded in the
             // EXE and can't be deleted from outside).
-            _btnDeleteBindingPreset = MakeButton("Remove", rightEdge - 170, y, 80, 24);
+            _btnDeleteBindingPreset = MakeButton("Remove", rightEdge - 150, y, 80, 24);
             _btnDeleteBindingPreset.BackColor = Color.FromArgb(140, 50, 50);
             _btnDeleteBindingPreset.ForeColor = Color.White;
             _btnDeleteBindingPreset.Font = new Font("Segoe UI", 8f);
@@ -2193,25 +2317,11 @@ namespace OpenCompositeConfigurator
             // can actually finish reading.
             var tipPreset = new ToolTip { AutoPopDelay = 12000, InitialDelay = 400 };
             tipPreset.SetToolTip(_cmbBindingPreset,
-                "Built-in presets ship with the EXE.\n" +
-                "User presets created with Save As live under\n" +
-                "%AppData%\\OpenCompositeConfigurator\\Presets\\\n" +
-                "and can be deleted.");
+                "Choose a starting preset, then click Use Preset.\nEdit buttons below and click Save Custom to keep your own layout.");
             tipPreset.SetToolTip(_btnApplyBindingPreset,
-                "Writes the selected preset's controller bindings\n" +
-                "to your live controlmapvr.txt.\n\n" +
-                "Your keyboard / mouse / gamepad bindings\n" +
-                "are preserved (merge mode).\n\n" +
-                "Restart the game to apply.");
+                "Use the selected controller layout.\nKeyboard, mouse, gamepad and combos stay unchanged.\nRestart Skyrim to use the changes.");
             tipPreset.SetToolTip(_btnSaveAsBindingPreset,
-                "Captures your current controlmapvr.txt\n" +
-                "as a named user preset.\n\n" +
-                "Saved to:\n" +
-                "  %AppData%\\OpenCompositeConfigurator\\Presets\\\n\n" +
-                "Captures EVERYTHING in the file —\n" +
-                "keyboard, mouse, gamepad, AND controllers.\n\n" +
-                "Click 'Save All Bindings' first if you\n" +
-                "have unsaved edits in the UI.");
+                "Save your current edits and name your controller preset in one step.\nNo separate Save Bindings step needed.\nCombos are saved for this installation, not included in the preset.");
             tipPreset.SetToolTip(_btnDeleteBindingPreset,
                 "Removes the selected user preset\n" +
                 "from disk and the dropdown.\n\n" +
@@ -2231,16 +2341,17 @@ namespace OpenCompositeConfigurator
             {
                 Text = "(click a button)",
                 Location = new Point(splitX + 65, y + 2),
-                Size = new Size(120, 20),
+                Size = new Size(150, 20),
                 ForeColor = Color.FromArgb(255, 200, 40),
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                AutoEllipsis = true
             };
             container.Controls.Add(_lblCtrlButton);
 
-            container.Controls.Add(MakeLabel("Action:", splitX + 200, y + 2, 50));
+            container.Controls.Add(MakeLabel("Action:", splitX + 225, y + 2, 50));
             _cmbCtrlAction = new ComboBox
             {
-                Location = new Point(splitX + 250, y),
+                Location = new Point(splitX + 280, y),
                 Width = 200,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = Color.FromArgb(50, 50, 55),
@@ -2250,7 +2361,7 @@ namespace OpenCompositeConfigurator
                 Enabled = false
             };
             _cmbCtrlAction.Items.Add("(none)");
-            PopulateActionComboFromTemplate(_cmbCtrlAction);
+            RefreshControllerActionChoices();
             _cmbCtrlAction.SelectedIndex = 0;
             _cmbCtrlAction.SelectedIndexChanged += CmbCtrlAction_SelectedIndexChanged;
             container.Controls.Add(_cmbCtrlAction);
@@ -2591,7 +2702,7 @@ namespace OpenCompositeConfigurator
                     // Look up current binding
                     string? ctx = GetSelectedContextName(_cmbCtrlType);
                     string? action = null;
-                    if (ctx != null && ControllerButtonHex.TryGetValue(hit, out var hex))
+                    if (ctx != null && TryGetControllerBindingHex(hit, out var hex))
                     {
                         if (!string.IsNullOrEmpty(hex.hexRight))
                             action = FindActionForHexInContext(ctx, 6, hex.hexRight);
@@ -2623,7 +2734,7 @@ namespace OpenCompositeConfigurator
         {
             var actions = new List<string>();
             if (_selectedCtrlButton == null) return actions;
-            if (!ControllerButtonHex.TryGetValue(_selectedCtrlButton, out var hex)) return actions;
+            if (!TryGetControllerBindingHex(_selectedCtrlButton, out var hex)) return actions;
             string? ctx = GetSelectedContextName(_cmbCtrlType);
             if (ctx == null) return actions;
 
@@ -2636,20 +2747,22 @@ namespace OpenCompositeConfigurator
 
         private void RefreshSelectedControllerBinding(bool updateStatus)
         {
+            RefreshControllerActionChoices();
             if (_selectedCtrlButton == null) return;
             if (!_activeControllerButtons.TryGetValue(_selectedCtrlButton, out var info)) return;
 
             _lblCtrlButton.Text = info.display;
 
-            if (IsTrackpadButton(_selectedCtrlButton))
+            if (IsTrackpadButton(_selectedCtrlButton) && (_chkVRIKKnuckles.Checked || _chkDisableTrackpad.Checked))
             {
-                // Index trackpad: behavior is fixed by OCU's input translation,
-                // not by controlmap hex, so show what it does instead of a combo.
+                // VRIK gesture mode and disabled routing override the saved halves.
                 _cmbCtrlAction.Enabled = false;
                 SelectActionInCombo(_cmbCtrlAction, null);
                 if (updateStatus)
                 {
-                    _lblKbStatus.Text = $"{info.display}: click = A Button (lower half) or B/Menu (upper half). With VRIK Knuckles support enabled it feeds VRIK gestures instead. Not separately remappable.";
+                    _lblKbStatus.Text = _chkVRIKKnuckles.Checked
+                        ? "Trackpad presses currently activate VRIK gestures. Turn that option off to edit upper/lower assignments."
+                        : "Trackpad button routing is disabled. Uncheck Disable legacy trackpad routing to assign these halves.";
                     _lblKbStatus.ForeColor = Color.FromArgb(255, 200, 100);
                 }
                 _picBindingsController.Invalidate();
@@ -2693,6 +2806,10 @@ namespace OpenCompositeConfigurator
                     ? $"{info.display}: {string.Join(" + ", boundActions)}"
                     : $"{info.display}: Not Used";
                 _lblKbStatus.ForeColor = Color.FromArgb(255, 200, 100);
+                if (_controllerModelKey == "knuckles" && _selectedCtrlButton is "l_grip" or "r_grip")
+                    _lblKbStatus.Text += " | Squeeze = this binding. Grip touch is automatic for HIGGS (GripInputMethod 0/Auto or 2/Touch).";
+                if (IsTrackpadButton(_selectedCtrlButton))
+                    _lblKbStatus.Text += " — choose an action for this half; face-button assignments stay unchanged. Save settings or Save All Bindings, then restart Skyrim.";
             }
 
             _picBindingsController.Invalidate();
@@ -2704,7 +2821,7 @@ namespace OpenCompositeConfigurator
         {
             if (_suppressCtrlActionChange) return;
             if (_selectedCtrlButton == null) return;
-            if (!ControllerButtonHex.TryGetValue(_selectedCtrlButton, out var hex)) return;
+            if (!TryGetControllerBindingHex(_selectedCtrlButton, out var hex)) return;
 
             string? ctx = GetSelectedContextName(_cmbCtrlType);
             if (ctx == null || !_contextBindings.TryGetValue(ctx, out var actions)) return;
@@ -2713,6 +2830,20 @@ namespace OpenCompositeConfigurator
             if (newAction.StartsWith("Multiple: ", StringComparison.Ordinal))
                 return;
             bool isNone = newAction == "(none)";
+            // Reject stale/foreign context choices before clearing any binding.
+            if (!isNone && !actions.Any(fields => fields.Length > 9 && fields[0] == newAction))
+            {
+                RefreshSelectedControllerBinding(updateStatus: false);
+                _lblKbStatus.Text = $"{newAction} is unavailable in {ctx}; existing bindings were kept.";
+                return;
+            }
+            bool trackpad = IsTrackpadButton(_selectedCtrlButton);
+            if (trackpad)
+            {
+                if (_chkVRIKKnuckles.Checked || _chkDisableTrackpad.Checked) return;
+                EnsureIndependentTrackpadRegion(_selectedCtrlButton);
+                TryGetControllerBindingHex(_selectedCtrlButton, out hex);
+            }
 
             // Determine which fields this button affects
             bool hasRight = !string.IsNullOrEmpty(hex.hexRight);
@@ -2766,16 +2897,16 @@ namespace OpenCompositeConfigurator
                     {
                         foreach (int f in rightVrFields)
                         {
-                            fields[f] = hex.hexRight;
-                            RecordControllerChange(ctx, newAction, f, hex.hexRight);
+                            fields[f] = (trackpad || _selectedCtrlButton.StartsWith("frame_")) ? AppendTrackpadHex(fields[f], hex.hexRight) : hex.hexRight;
+                            RecordControllerChange(ctx, newAction, f, fields[f]);
                         }
                     }
                     if (hasLeft)
                     {
                         foreach (int f in leftVrFields)
                         {
-                            fields[f] = hex.hexLeft;
-                            RecordControllerChange(ctx, newAction, f, hex.hexLeft);
+                            fields[f] = (trackpad || _selectedCtrlButton.StartsWith("frame_")) ? AppendTrackpadHex(fields[f], hex.hexLeft) : hex.hexLeft;
+                            RecordControllerChange(ctx, newAction, f, fields[f]);
                         }
                     }
                     break;
@@ -2787,6 +2918,7 @@ namespace OpenCompositeConfigurator
                 ? $"{btnInfo.display}: Unbound (unsaved)"
                 : $"{btnInfo.display} → {newAction} (unsaved)";
             _lblKbStatus.ForeColor = Color.FromArgb(200, 180, 80);
+            MarkDirty();
         }
 
         private static bool TryRemoveControllerHex(string currentValue, string hexValue, out string newValue)
@@ -2827,6 +2959,7 @@ namespace OpenCompositeConfigurator
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var (drawW, drawH, offX, offY) = GetBindingsImageBounds();
+            PaintFrameRearLabels(g, drawW, drawH, offX, offY);
 
             foreach (var kvp in _activeControllerButtons)
             {
@@ -2896,8 +3029,11 @@ namespace OpenCompositeConfigurator
                         g.DrawEllipse(pen, cx - r, cy - r, r * 2, r * 2);
                     }
 
+                    // Rear Frame callouts already have permanent labels below their dots.
+                    bool frameRearLabel = _controllerModelKey == "frame" &&
+                        kvp.Key is "frame_l_bumper" or "l_trigger" or "frame_r_bumper" or "r_trigger";
                     // Draw button label on hover/select (circles only)
-                    if (isHovered || isSelected)
+                    if ((isHovered || isSelected) && !frameRearLabel)
                     {
                         using var font = new Font("Segoe UI", 7f, FontStyle.Bold);
                         using var textBrush = new SolidBrush(Color.White);
@@ -3188,6 +3324,8 @@ namespace OpenCompositeConfigurator
             _controllerChanges.Clear();
 
             string filePath = GetExistingControlmapPath();
+            _indexTrackpadCustomRegions = 0;
+            _savedIndexTrackpadCustomRegions = 0;
             if (string.IsNullOrEmpty(filePath))
             {
                 UpdateAllKeyColors();
@@ -3197,7 +3335,11 @@ namespace OpenCompositeConfigurator
 
             try
             {
-                LoadControlmapModelFromText(File.ReadAllText(filePath), resetContextNames: false);
+                string controlmapText = File.ReadAllText(filePath);
+                _indexTrackpadCustomRegions = ReadTrackpadRegions(controlmapText);
+                _savedIndexTrackpadCustomRegions = _indexTrackpadCustomRegions;
+                _ini.Set("", "indexTrackpadCustomRegions", _indexTrackpadCustomRegions.ToString());
+                LoadControlmapModelFromText(controlmapText, resetContextNames: false);
                 RefreshKeyboardBindingsFromControlmapModel();
 
                 // Build reverse lookup: scancode -> key name
@@ -3211,6 +3353,7 @@ namespace OpenCompositeConfigurator
 
                     if (line.TrimStart().StartsWith("//"))
                     {
+                        if (line.TrimStart().StartsWith(TrackpadMetadata, StringComparison.Ordinal)) continue;
                         string comment = line.TrimStart().TrimStart('/').Trim();
                         int tabIdx = comment.IndexOf('\t');
                         if (tabIdx >= 0) comment = comment[..tabIdx].Trim();
@@ -3398,11 +3541,11 @@ namespace OpenCompositeConfigurator
 
             if (_selectedCtrlButton != null)
             {
-                _lblKbStatus.Text += $" — {presetName} preview only. Click Apply Preset to save changes.";
+                _lblKbStatus.Text += $" — {BindingPresetDisplayName(presetName)} preview only. Click Use Preset to save changes.";
             }
             else
             {
-                _lblKbStatus.Text = $"{presetName} preview selected. Click Apply Preset to save changes.";
+                _lblKbStatus.Text = $"{BindingPresetDisplayName(presetName)} preview selected. Click Use Preset to save changes.";
             }
             _lblKbStatus.ForeColor = Color.FromArgb(121, 215, 137);
         }
@@ -3422,6 +3565,7 @@ namespace OpenCompositeConfigurator
                     return false;
                 }
                 presetText = new StreamReader(stream).ReadToEnd();
+                if (_controllerModelKey == "frame") presetText = AdaptBuiltinPresetForFrame(presetText);
                 return true;
             }
 
@@ -3512,6 +3656,11 @@ namespace OpenCompositeConfigurator
                     return false;
                 }
                 presetText = new StreamReader(presetStream).ReadToEnd();
+                if (_controllerModelKey == "frame")
+                {
+                    try { presetText = AdaptBuiltinPresetForFrame(presetText); }
+                    catch (InvalidOperationException ex) { error = ex.Message; return false; }
+                }
             }
 
             var output = new StringBuilder();
@@ -3604,7 +3753,7 @@ namespace OpenCompositeConfigurator
             }
 
             var result = MessageBox.Show(
-                $"Apply '{presetName}' controller bindings?\n\nYour KEYBOARD bindings will be preserved — only controller (VR) fields are replaced from the preset.\n\nUse the \"Reset to Game Defaults\" button if you want a full wholesale reset including keyboard.\n\nProceed?",
+                $"Use '{BindingPresetDisplayName(presetName)}'? This replaces your controller layout and unsaved controller edits.\n\nKeyboard, mouse, gamepad and combos stay unchanged.",
                 $"Apply {presetName} Preset",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
@@ -3631,9 +3780,10 @@ namespace OpenCompositeConfigurator
             LoadDefaultKeyBindings();
             TryLoadControlmapVR();
             AcceptTrackedControlAsSaved(_cmbBindingPreset);
+            PersistTrackpadRouting();
 
             string repairMsg = bindingRepairs > 0 ? $" + {bindingRepairs} validation repair(s)" : "";
-            _lblKbStatus.Text = $"{presetName} controller bindings applied{repairMsg} (keyboard preserved). Restart the game to apply.";
+            _lblKbStatus.Text = $"{BindingPresetDisplayName(presetName)} controller bindings applied{repairMsg} (keyboard preserved). Restart the game to apply.";
             _lblKbStatus.ForeColor = Color.FromArgb(100, 200, 100);
             if (_selectedCtrlButton != null)
             {
@@ -3666,179 +3816,15 @@ namespace OpenCompositeConfigurator
         // stay intact (Skyrim's parser uses blank lines to delimit input contexts).
         private bool ApplyControllerPresetMergingKeyboard(string? presetResourceName, string? externalPresetPath, out string error)
         {
-            error = "";
-
-            static string BindingKey(string context, string eventName) => $"{context}\u001f{eventName}";
-
-            static bool TryReadContextHeader(string line, out string context)
-            {
-                context = "";
-                if (!line.TrimStart().StartsWith("//"))
-                    return false;
-
-                string comment = line.TrimStart().TrimStart('/').Trim();
-                int tabIdx = comment.IndexOf('\t');
-                if (tabIdx >= 0) comment = comment[..tabIdx].Trim();
-
-                bool isContext = comment.Length > 0 && !comment.StartsWith("1st") && !comment.StartsWith("2nd") &&
-                                 !comment.StartsWith("3rd") && !comment.StartsWith("4th") && !comment.StartsWith("5th") &&
-                                 !comment.StartsWith("6th") && !comment.StartsWith("7th") && !comment.StartsWith("8th") &&
-                                 !comment.StartsWith("9th") && !comment.StartsWith("10th") && !comment.StartsWith("11th") &&
-                                 !comment.StartsWith("12th") && !comment.StartsWith("13th") && !comment.StartsWith("14th") &&
-                                 !comment.StartsWith("15th") && !comment.StartsWith("16th") && !comment.StartsWith("17th") &&
-                                 !comment.StartsWith("18th") && !comment.StartsWith("19th") && !comment.StartsWith("20th") &&
-                                 !comment.StartsWith("Blank") && !comment.StartsWith("See") &&
-                                 !comment.StartsWith("(Vive") && !comment.StartsWith("(Oculus") && !comment.StartsWith("(Windows") &&
-                                 !comment.StartsWith("\"") && !comment.StartsWith("If ");
-                if (!isContext)
-                    return false;
-
-                context = comment;
-                return true;
-            }
-
-            // Step 1: harvest user's current keyboard / mouse / gamepad / their remap flags,
-            // keyed by context + event from the live controlmapvr.txt. If the live file doesn't
-            // exist we fall through with an empty dictionary, and the preset's own
-            // keyboard fields end up applied (no merge target).
+            if (!TryBuildControllerPresetMergedText(presetResourceName, externalPresetPath, out var outputText, out error))
+                return false;
             string savePath = GetControlmapSavePath();
-            var userBindings = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-            if (File.Exists(savePath))
-            {
-                string currentContext = "";
-                foreach (string rawLine in File.ReadAllLines(savePath))
-                {
-                    string line = rawLine.TrimEnd('\r').TrimEnd();
-                    if (string.IsNullOrWhiteSpace(line)) { currentContext = ""; continue; }
-                    if (TryReadContextHeader(line, out var parsedContext))
-                    {
-                        currentContext = parsedContext;
-                        continue;
-                    }
-                    if (line.TrimStart().StartsWith("//")) continue;
-
-                    var fields = line.Split('\t', StringSplitOptions.RemoveEmptyEntries);
-                    for (int i = 0; i < fields.Length; i++) fields[i] = fields[i].Trim();
-                    if (fields.Length < 4) continue;
-
-                    userBindings[BindingKey(currentContext, fields[0])] = fields;
-                }
-            }
-
-            // Step 2: read the preset — embedded resource for built-ins, or external file
-            // for user-saved presets stored under %AppData%\OpenCompositeConfigurator\Presets\.
-            string presetText;
-            if (!string.IsNullOrEmpty(externalPresetPath))
-            {
-                if (!File.Exists(externalPresetPath))
-                {
-                    error = $"User preset file not found: {externalPresetPath}";
-                    return false;
-                }
-                presetText = File.ReadAllText(externalPresetPath);
-            }
-            else
-            {
-                if (string.IsNullOrEmpty(presetResourceName))
-                {
-                    error = "No preset source provided";
-                    return false;
-                }
-                var asm = Assembly.GetExecutingAssembly();
-                using var presetStream = asm.GetManifestResourceStream(presetResourceName);
-                if (presetStream == null)
-                {
-                    error = $"Embedded preset '{presetResourceName}' not found";
-                    return false;
-                }
-                presetText = new StreamReader(presetStream).ReadToEnd();
-            }
-
-            // Step 3: walk preset, merge keyboard fields where context + event match,
-            // emit. Keep blank lines and comments verbatim.
-            var output = new StringBuilder();
-            string presetContext = "";
-            foreach (string rawLine in presetText.Split('\n'))
-            {
-                string line = rawLine.TrimEnd('\r');
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    presetContext = "";
-                    output.Append(line);
-                    output.Append('\n');
-                    continue;
-                }
-
-                if (TryReadContextHeader(line, out var parsedContext))
-                {
-                    presetContext = parsedContext;
-                    output.Append(line);
-                    output.Append('\n');
-                    continue;
-                }
-
-                if (line.TrimStart().StartsWith("//"))
-                {
-                    output.Append(line);
-                    output.Append('\n');
-                    continue;
-                }
-
-                var presetFields = line.Split('\t', StringSplitOptions.RemoveEmptyEntries);
-                for (int i = 0; i < presetFields.Length; i++) presetFields[i] = presetFields[i].Trim();
-                if (presetFields.Length < 4)
-                {
-                    output.Append(line);
-                    output.Append('\n');
-                    continue;
-                }
-
-                string eventName = presetFields[0];
-
-                // The Favor context in Skyrim VR does not accept an Activate row.
-                // Some experimental presets included one, and that can make the
-                // engine reject the controlmap before SKSE/SkyUI ask for mappings.
-                if (presetContext == "Favor" && eventName == "Activate")
-                    continue;
-
-                if (userBindings.TryGetValue(BindingKey(presetContext, eventName), out var userFields))
-                {
-                    // Keyboard / mouse / gamepad
-                    if (userFields.Length > 1) presetFields[1] = userFields[1];
-                    if (userFields.Length > 2) presetFields[2] = userFields[2];
-                    if (userFields.Length > 3) presetFields[3] = userFields[3];
-
-                    // Their respective remap flags (11th-13th, 0-indexed [10..12])
-                    if (presetFields.Length > 10 && userFields.Length > 10) presetFields[10] = userFields[10];
-                    if (presetFields.Length > 11 && userFields.Length > 11) presetFields[11] = userFields[11];
-                    if (presetFields.Length > 12 && userFields.Length > 12) presetFields[12] = userFields[12];
-                }
-
-                // Skyrim VR's mouse column expects direct mouse IDs. Symbolic aliases
-                // such as !0,Tween Menu can break menu-context initialization and
-                // crash SKSE's GetMappedKey when SkyUI resolves controls.
-                if (presetFields.Length > 2 && presetFields[2].Contains('!'))
-                    presetFields[2] = "0xff";
-
-                output.Append(string.Join('\t', presetFields));
-                output.Append('\n');
-            }
-
-            try
-            {
-                string outputText = output.ToString()
-                    .Replace("\r\n", "\n")
-                    .Replace('\r', '\n')
-                    .TrimEnd('\n')
-                    .Replace("\n", "\r\n") + "\r\n";
-                File.WriteAllText(savePath, outputText);
-            }
+            try { File.WriteAllText(savePath, outputText); }
             catch (Exception ex)
             {
                 error = $"Could not write {savePath}: {ex.Message}";
                 return false;
             }
-
             return true;
         }
 
@@ -3863,19 +3849,10 @@ namespace OpenCompositeConfigurator
 
         private void BtnSaveAsBindingPreset_Click(object? sender, EventArgs e)
         {
-            // Source: the live controlmapvr.txt the game would load right now. If the
-            // user has unsaved edits in the UI, they should click "Save Bindings" first
-            // to commit them to disk; Save As is for capturing the disk state as a
-            // reusable preset.
-            string livePath = GetControlmapSavePath();
-            if (!File.Exists(livePath))
-            {
-                MessageBox.Show(
-                    "No live controlmapvr.txt to save yet. Apply a preset (or click Save Bindings) first, then come back to capture it as a named preset.",
-                    "Nothing to save",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!EnsureValidInstallForSave())
                 return;
-            }
+
+            string livePath = GetControlmapSavePath();
 
             // Default name: "<active preset> Custom" if a preset is selected, else "Custom Preset".
             string activePreset = _cmbBindingPreset.SelectedItem?.ToString() ?? "Custom";
@@ -3883,7 +3860,7 @@ namespace OpenCompositeConfigurator
 
             string presetName = PromptForString(
                 "Name this preset (will appear in the dropdown):",
-                "Save As Preset",
+                "Save Custom Controller Preset",
                 defaultName);
             if (string.IsNullOrWhiteSpace(presetName)) return;
 
@@ -3907,7 +3884,10 @@ namespace OpenCompositeConfigurator
 
             try
             {
+                SaveCurrentBindingEdits();
                 File.Copy(livePath, destPath, overwrite: true);
+                _ini.Set("Configurator", "activeBindingPreset", presetName);
+                _ini.Save();
             }
             catch (Exception ex)
             {
@@ -3920,8 +3900,10 @@ namespace OpenCompositeConfigurator
             if (!_cmbBindingPreset.Items.Contains(presetName))
                 _cmbBindingPreset.Items.Add(presetName);
             _cmbBindingPreset.SelectedItem = presetName;
+            _appliedBindingPresetName = presetName;
+            AcceptTrackedControlAsSaved(_cmbBindingPreset);
 
-            _lblKbStatus.Text = $"Saved preset '{presetName}'. It will appear in the dropdown next session too.";
+            _lblKbStatus.Text = $"Saved and applied '{presetName}' with your current edits. Restart Skyrim to use it. Combos stay separate.";
             _lblKbStatus.ForeColor = Color.FromArgb(100, 200, 100);
         }
 
@@ -4010,6 +3992,7 @@ namespace OpenCompositeConfigurator
             f.Controls.Add(lbl); f.Controls.Add(tb); f.Controls.Add(ok); f.Controls.Add(cancel);
             f.AcceptButton = ok; f.CancelButton = cancel;
             ModernUiTheme.Apply(f);
+            DpiLayout.Popup(f);
             return f.ShowDialog() == DialogResult.OK ? tb.Text.Trim() : "";
         }
 
@@ -4020,14 +4003,7 @@ namespace OpenCompositeConfigurator
 
             try
             {
-                SaveControlmapVR();
-                var (bindingRepairs, _, _) = ValidateAndRepairControlmap();
-
-                // Also save combos to opencomposite.ini (combos live there, not in controlmapvr.txt)
-                if (_combos.Count > 0 || _ini.GetAllInSection("combos").Count > 0)
-                {
-                    SaveCombosToIniFiles();
-                }
+                int bindingRepairs = SaveCurrentBindingEdits();
 
                 string comboMsg = _combos.Count > 0 ? $" + {_combos.Count} combo(s)" : "";
                 string repairMsg = bindingRepairs > 0 ? $" + {bindingRepairs} validation repair(s)" : "";
@@ -4041,6 +4017,21 @@ namespace OpenCompositeConfigurator
                 MessageBox.Show($"Failed to save: {ex.Message}", "Error",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private int SaveCurrentBindingEdits()
+        {
+            _ini.Set("", "disableTrackPad", _chkDisableTrackpad.Checked ? "true" : "false");
+            _ini.Set("", "enableVRIKKnucklesTrackPadSupport", _chkVRIKKnuckles.Checked ? "true" : "false");
+            _indexGrip.SaveSettings(_ini);
+            SaveControlmapVR();
+            var (bindingRepairs, _, _) = ValidateAndRepairControlmap();
+            if (_combos.Count > 0 || _ini.GetAllInSection("combos").Count > 0)
+                SaveCombosToIniFiles();
+            AcceptTrackedControlAsSaved(_chkDisableTrackpad);
+            AcceptTrackedControlAsSaved(_chkVRIKKnuckles);
+            MarkDirty();
+            return bindingRepairs;
         }
 
         private void SaveCombosToIniFiles()
@@ -4136,6 +4127,7 @@ namespace OpenCompositeConfigurator
 
             string controlsPath = Path.Combine(GetInstalledModContentDir(), "interface", "controls", "pc");
             Directory.CreateDirectory(controlsPath);
+            if (_gameType == "skyrim") ControllerButtonDefinitions.Ensure(controlsPath);
             return Path.Combine(controlsPath, "controlmapvr.txt");
         }
 
@@ -4148,20 +4140,55 @@ namespace OpenCompositeConfigurator
             return "";
         }
 
+        private string GetVortexGameRootDir()
+        {
+            try
+            {
+                // Vortex deploys this EXE directly into the real Data folder.
+                // MO2 leaves the physical EXE in its mods tree (and may inject
+                // USVFS), while a manual package normally stays outside Data.
+                string exeDir = Path.GetFullPath(GetConfiguratorDir())
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!string.Equals(Path.GetFileName(exeDir), "Data", StringComparison.OrdinalIgnoreCase))
+                    return "";
+                if (RuntimeInstaller.IsRunningUnderMo2())
+                    return "";
+
+                string gameRoot = Path.GetDirectoryName(exeDir) ?? "";
+                string gameExe = _gameType == "skyrim" ? "SkyrimVR.exe" : "Fallout4VR.exe";
+                return File.Exists(Path.Combine(gameRoot, gameExe)) ? gameRoot : "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
         private IEnumerable<string> GetOpenCompositeIniSavePaths(bool createDirectories)
         {
             if (!IsInstalledModFolderValid())
                 throw new InvalidOperationException(GetInvalidInstallMessage());
 
-            string installedRoot = GetInstalledRootDir();
+            string vortexGameRoot = GetVortexGameRootDir();
+            string targetRoot = string.IsNullOrEmpty(vortexGameRoot)
+                ? GetInstalledRootDir()
+                : vortexGameRoot;
             if (createDirectories)
-                Directory.CreateDirectory(installedRoot);
+            {
+                if (_gameType == "skyrim")
+                    ControllerButtonDefinitions.Ensure(Path.Combine(GetInstalledModContentDir(), "interface", "controls", "pc"));
+                Directory.CreateDirectory(targetRoot);
+            }
 
-            return new[] { Path.Combine(installedRoot, "opencomposite.ini") };
+            return new[] { Path.Combine(targetRoot, "opencomposite.ini") };
         }
 
         private string GetOpenCompositeIniLoadPath()
         {
+            string vortexGameRoot = GetVortexGameRootDir();
+            if (!string.IsNullOrEmpty(vortexGameRoot))
+                return Path.Combine(vortexGameRoot, "opencomposite.ini");
+
             string installedRoot = GetInstalledRootDir();
             if (!string.IsNullOrEmpty(installedRoot))
             {
@@ -4175,7 +4202,9 @@ namespace OpenCompositeConfigurator
 
         private string DescribeIniSaveLocations(IReadOnlyCollection<string> savePaths)
         {
-            return "installed OCU mod folder";
+            return string.IsNullOrEmpty(GetVortexGameRootDir())
+                ? "installed OCU mod folder"
+                : "live Skyrim VR game root (Vortex)";
         }
 
         private void BtnValidateBindings_Click(object? sender, EventArgs e)
@@ -4351,7 +4380,7 @@ namespace OpenCompositeConfigurator
         private static bool TryReadControlmapContextHeader(string line, out string context)
         {
             context = "";
-            if (!line.TrimStart().StartsWith("//"))
+            if (!line.TrimStart().StartsWith("//") || line.TrimStart().StartsWith(TrackpadMetadata, StringComparison.Ordinal))
                 return false;
 
             string comment = line.TrimStart().TrimStart('/').Trim();
@@ -4541,8 +4570,13 @@ namespace OpenCompositeConfigurator
             while (outputLines.Count > 0 && string.IsNullOrWhiteSpace(outputLines[^1]))
                 outputLines.RemoveAt(outputLines.Count - 1);
 
+            outputLines.RemoveAll(line => line.TrimStart().StartsWith(TrackpadMetadata, StringComparison.Ordinal));
+            outputLines.Add("");
+            outputLines.Add(TrackpadMetadata + _indexTrackpadCustomRegions);
             File.WriteAllLines(filePath, outputLines);
+            PersistTrackpadRouting();
             _controllerChanges.Clear();
+            _savedIndexTrackpadCustomRegions = _indexTrackpadCustomRegions;
         }
 
         private void ResetControlmapToDefaults()
@@ -4573,6 +4607,7 @@ namespace OpenCompositeConfigurator
             TryLoadControlmapVR();
 
             _lblKbStatus.Text = "All bindings reset to original game defaults";
+            PersistTrackpadRouting();
             _lblKbStatus.ForeColor = Color.FromArgb(255, 100, 100);
         }
 
@@ -4740,6 +4775,8 @@ namespace OpenCompositeConfigurator
             using var dlg = new ComboEditForm(KeyScancodes);
             if (dlg.ShowDialog(this) == DialogResult.OK && dlg.Result != null)
             {
+                if (!ConfirmOverlappingTapCombo(dlg.Result))
+                    return;
                 _combos.Add(dlg.Result);
                 RebuildComboList();
                 AutoSaveCombos("Combo added");
@@ -4781,10 +4818,56 @@ namespace OpenCompositeConfigurator
             using var dlg = new ComboEditForm(KeyScancodes, _combos[index]);
             if (dlg.ShowDialog(this) == DialogResult.OK && dlg.Result != null)
             {
+                if (!ConfirmOverlappingTapCombo(dlg.Result, index))
+                    return;
                 _combos[index] = dlg.Result;
                 RebuildComboList();
                 AutoSaveCombos("Combo updated");
             }
+        }
+
+        private bool ConfirmOverlappingTapCombo(ComboEntry candidate, int editingIndex = -1)
+        {
+            static bool IsTapMode(string mode) => mode is
+                "press" or "double_tap" or "triple_tap" or "quadruple_tap";
+            static string NormalizeButtons(string buttons) => string.Join("+",
+                buttons.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(button => button.ToLowerInvariant())
+                    .OrderBy(button => button, StringComparer.Ordinal));
+
+            if (!IsTapMode(candidate.Mode))
+                return true;
+
+            string normalized = NormalizeButtons(candidate.ButtonString);
+            var overlapping = new List<ComboEntry>();
+            for (int i = 0; i < _combos.Count; ++i)
+            {
+                if (i == editingIndex || !IsTapMode(_combos[i].Mode))
+                    continue;
+                if (NormalizeButtons(_combos[i].ButtonString) == normalized)
+                    overlapping.Add(_combos[i]);
+            }
+            if (overlapping.Count == 0)
+                return true;
+
+            string existing = string.Join(", ", overlapping.Select(combo => combo.Mode switch
+            {
+                "press" => "Press",
+                "double_tap" => "Double Tap",
+                "triple_tap" => "Triple Tap",
+                "quadruple_tap" => "Quad Tap",
+                _ => combo.Mode
+            }).Distinct());
+            int decisionWindowMs = Math.Max(candidate.TimingMs,
+                overlapping.Max(combo => combo.TimingMs));
+            DialogResult result = MessageBox.Show(this,
+                $"This same controller input already has: {existing}.\n\n" +
+                "Tap bindings are independent. A double or triple tap also contains the shorter presses, " +
+                "so every matching action can fire during the sequence.\n\n" +
+                $"Making them exclusive would delay the shorter action until the {decisionWindowMs} ms tap window expires. " +
+                "OCU will not silently add that input delay. Use a different button/combo, or continue if overlapping actions are intentional.",
+                "Overlapping tap actions", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+            return result == DialogResult.OK;
         }
 
         private void DeleteCombo(int index)
@@ -4824,7 +4907,7 @@ namespace OpenCompositeConfigurator
 
                 var lblCombo = new Label
                 {
-                    Text = $"{i + 1}. {combo.GetDisplaySummary(KeyScancodes)}",
+                    Text = $"{i + 1}. {combo.GetDisplaySummary(KeyScancodes, _controllerModelKey)}",
                     Location = new Point(6, y + 2),
                     Size = new Size(pw - 130, 20),
                     ForeColor = Color.White,
@@ -4965,12 +5048,11 @@ namespace OpenCompositeConfigurator
                 // Do not mirror it into the FSR render-scale control; that setting belongs to FSR.
             };
             container.Controls.Add(_cmbDlssPreset);
-            y += 30;
 
             // Quick preset buttons
-            var lblDlssPresets = MakeLabel("Quick Presets:", leftMargin, y + 5, 90);
+            var lblDlssPresets = MakeLabel("Quick Presets:", leftMargin + 300, y + 5, 90);
             container.Controls.Add(lblDlssPresets);
-            int dlssPx = leftMargin + 94;
+            int dlssPx = leftMargin + 394;
             var btnDlssQuality = MakeButton("Quality", dlssPx, y, 75, 26);
             btnDlssQuality.Click += (s, e) => { _chkDlssEnabled.Checked = true; _cmbDlssPreset.SelectedIndex = 0; };
             container.Controls.Add(btnDlssQuality); dlssPx += 79;
@@ -5162,11 +5244,11 @@ namespace OpenCompositeConfigurator
                 // Motion Vectors checkbox
                 _chkMotionVectorsEnabled = MakeCheckBox("Enable Motion Vectors", 20, ap);
                 fsrAdv.Controls.Add(_chkMotionVectorsEnabled);
-                _chkActorMV = MakeCheckBox("Actor MV", 205, ap);
+                _chkActorMV = MakeCheckBox("Actor MV", 260, ap);
                 fsrAdv.Controls.Add(_chkActorMV);
-                _chkFsr3CameraMV = MakeCheckBox("Camera MV", 300, ap);
+                _chkFsr3CameraMV = MakeCheckBox("Camera MV", 425, ap);
                 fsrAdv.Controls.Add(_chkFsr3CameraMV);
-                var lblMvDesc = MakeLabel("SKSE/game, actor, and camera motion vectors feed temporal upscalers. Standard DAPA uses depth and positional changes instead.", 395, ap + 3, advW - 411);
+                var lblMvDesc = MakeLabel("Motion vectors feed temporal upscalers; DAPA uses depth and pose.", 610, ap + 3, advW - 626);
                 lblMvDesc.ForeColor = Color.FromArgb(130, 130, 130);
                 lblMvDesc.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
                 fsrAdv.Controls.Add(lblMvDesc);
@@ -5342,7 +5424,7 @@ namespace OpenCompositeConfigurator
 
             // ── OCU DAPA ──
             Panel aswAdv = null!;
-            var lblSwSection = MakeSectionLabel("DAPA — Depth-Assisted Positional Reprojection", leftMargin, y);
+            var lblSwSection = MakeSectionLabel("DAPA — Depth Aware Positional Approximation", leftMargin, y);
             container.Controls.Add(lblSwSection);
             var btnAswAdv = MakeButton("\u25bc Advanced", rightEdge - 100, y + 2, 94, 22);
             btnAswAdv.Font = new Font("Segoe UI", 7.5f);
@@ -5361,7 +5443,7 @@ namespace OpenCompositeConfigurator
             _chkAswEnabled.CheckedChanged += (s, e) => { };
             container.Controls.Add(_chkAswEnabled);
 
-            var lblSwDesc = MakeLabel("Experimental depth-assisted positional reprojection. Uses the previous color frame, depth, and positional changes; it does not use per-pixel motion vectors. Expect artifacts on moving objects, walls, foliage, and overlays. Never combine DAPA with SSW or runtime motion smoothing.", leftMargin + 230, y + 3, rightEdge - leftMargin - 250);
+            var lblSwDesc = MakeLabel("Experimental depth-aware positional approximation. Depth-based world reprojection with native-motion correction inside supported player and held-item masks. Moving edges can still ghost. Never combine DAPA with SSW or runtime motion smoothing.", leftMargin + 230, y + 3, rightEdge - leftMargin - 250);
             lblSwDesc.ForeColor = Color.FromArgb(130, 130, 130);
             lblSwDesc.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
             lblSwDesc.Height = 60;
@@ -5398,16 +5480,6 @@ namespace OpenCompositeConfigurator
                 aswAdv.Controls.Add(btnAswClose);
                 ap += 26;
 
-                _chkAswExperimentalMode = MakeCheckBox("Experimental mode", 20, ap);
-                aswAdv.Controls.Add(_chkAswExperimentalMode);
-                _chkAswUpscalerReactiveMask = MakeCheckBox("Upscaler reactive mask", 180, ap);
-                aswAdv.Controls.Add(_chkAswUpscalerReactiveMask);
-                _chkAswBufferEnabled = MakeCheckBox("Buffered scheduling", 380, ap);
-                aswAdv.Controls.Add(_chkAswBufferEnabled);
-                _chkAswUpscalerReset = MakeCheckBox("Reset upscaler history", 560, ap);
-                aswAdv.Controls.Add(_chkAswUpscalerReset);
-                ap += 26;
-
                 _chkAswAutoNative = MakeCheckBox("Auto mode (native FPS when fast)", 20, ap);
                 aswAdv.Controls.Add(_chkAswAutoNative);
                 _chkAswDebugMode = MakeCheckBox("Debug: highlight synthetic frames", 280, ap);
@@ -5420,11 +5492,11 @@ namespace OpenCompositeConfigurator
                 _nudAswWarpStrength = new NumericUpDown
                 {
                     Location = new Point(120, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 3.00m, Value = 1.00m,
+                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 3.00m, Value = DapaWarpDefault,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 aswAdv.Controls.Add(_nudAswWarpStrength);
-                var lblWarpStrengthDesc = MakeLabel("How much head-pose correction to apply. 1.0 = full, 0.5 = half, 0.0 = none.", 195, ap + 3, advW - 211);
+                var lblWarpStrengthDesc = MakeLabel("Overall movement correction. Default 1.00 = full strength.", 195, ap + 3, advW - 211);
                 lblWarpStrengthDesc.ForeColor = Color.FromArgb(130, 130, 130);
                 lblWarpStrengthDesc.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
                 aswAdv.Controls.Add(lblWarpStrengthDesc);
@@ -5436,11 +5508,11 @@ namespace OpenCompositeConfigurator
                 _nudAswRotationScale = new NumericUpDown
                 {
                     Location = new Point(120, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 3.00m, Value = 1.00m,
+                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 2.00m, Value = DapaRotationDefault,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 aswAdv.Controls.Add(_nudAswRotationScale);
-                var lblRotDesc = MakeLabel("Head turn correction. Reduce if you see double-vision on head rotation.", 195, ap + 3, advW - 211);
+                var lblRotDesc = MakeLabel("Stick-turn correction. Default 1.00; headset rotation stays with the runtime.", 195, ap + 3, advW - 211);
                 lblRotDesc.ForeColor = Color.FromArgb(130, 130, 130);
                 lblRotDesc.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
                 aswAdv.Controls.Add(lblRotDesc);
@@ -5452,11 +5524,11 @@ namespace OpenCompositeConfigurator
                 _nudAswTranslationScale = new NumericUpDown
                 {
                     Location = new Point(130, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 3.00m, Value = 1.00m,
+                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 3.00m, Value = DapaTranslationDefault,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 aswAdv.Controls.Add(_nudAswTranslationScale);
-                var lblTransDesc = MakeLabel("Positional correction (lean/strafe). Reduce if hands shoot forward.", 205, ap + 3, advW - 221);
+                var lblTransDesc = MakeLabel("Extra headset lean/step correction. Default 0.00; game movement uses Loco Scale.", 205, ap + 3, advW - 221);
                 lblTransDesc.ForeColor = Color.FromArgb(130, 130, 130);
                 lblTransDesc.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
                 aswAdv.Controls.Add(lblTransDesc);
@@ -5467,11 +5539,11 @@ namespace OpenCompositeConfigurator
                 _nudAswLocoScale = new NumericUpDown
                 {
                     Location = new Point(120, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 3.00m, Value = 0.70m,
+                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 3.00m, Value = DapaLocoDefault,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 aswAdv.Controls.Add(_nudAswLocoScale);
-                var lblLocoDesc = MakeLabel("Game locomotion contribution to the DAPA warp. Default 0.50.", 195, ap + 3, advW - 211);
+                var lblLocoDesc = MakeLabel("Game locomotion correction. Default 1.00 = full prediction for the synthetic frame.", 195, ap + 3, advW - 211);
                 lblLocoDesc.ForeColor = Color.FromArgb(130, 130, 130);
                 lblLocoDesc.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
                 aswAdv.Controls.Add(lblLocoDesc);
@@ -5483,7 +5555,7 @@ namespace OpenCompositeConfigurator
                 _nudAswDepthScale = new NumericUpDown
                 {
                     Location = new Point(120, ap), Width = 70,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 2.00m, Value = 1.00m,
+                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.00m, Maximum = 2.00m, Value = DapaDepthDefault,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 aswAdv.Controls.Add(_nudAswDepthScale);
@@ -5499,7 +5571,7 @@ namespace OpenCompositeConfigurator
                 _nudAswAutoEngageFps = new NumericUpDown
                 {
                     Location = new Point(140, ap), Width = 60,
-                    DecimalPlaces = 0, Increment = 1m, Minimum = 20m, Maximum = 90m, Value = 50m,
+                    DecimalPlaces = 0, Increment = 1m, Minimum = 20m, Maximum = 90m, Value = DapaEngageFpsDefault,
                     BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
                 };
                 aswAdv.Controls.Add(_nudAswAutoEngageFps);
@@ -5680,7 +5752,7 @@ namespace OpenCompositeConfigurator
             container.Controls.Add(MakeLabel("Fixed:", leftMargin + 385, y + 3, 45));
             _nudMipBiasFixed = new NumericUpDown
             {
-                Location = new Point(leftMargin + 430, y), Width = 70,
+                Location = new Point(leftMargin + 440, y), Width = 70,
                 DecimalPlaces = 3, Increment = 0.05m, Minimum = -4.00m, Maximum = 4.00m, Value = -0.766m,
                 BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White,
                 Enabled = false
@@ -5724,204 +5796,99 @@ namespace OpenCompositeConfigurator
             container.Controls.Add(MakeSeparator(leftMargin, y, rightEdge - leftMargin));
             y += 10;
 
-            Panel vrsAdv = null!;
-            var lblVrsSection = MakeSectionLabel("Foveated Rendering (NVIDIA VRS)", leftMargin, y);
-            container.Controls.Add(lblVrsSection);
-            var btnVrsAdv = MakeButton("\u25bc Advanced", rightEdge - 100, y + 2, 94, 22);
-            btnVrsAdv.Font = new Font("Segoe UI", 7.5f);
-            btnVrsAdv.BackColor = Color.FromArgb(45, 48, 62);
-            btnVrsAdv.Click += (s, e) =>
-            {
-                bool show = !vrsAdv.Visible;
-                vrsAdv.Visible = show;
-                if (show) vrsAdv.BringToFront();
-                btnVrsAdv.Text = show ? "\u25b2 Advanced" : "\u25bc Advanced";
+            container.Controls.Add(MakeSectionLabel("Foveated Rendering", leftMargin, y));
+            var editEye = new EyeFoveationButton {
+                Location = new Point(leftMargin + 250, y - 2), Size = new Size(235, 27)
             };
-            container.Controls.Add(btnVrsAdv);
-            y += 26;
+            editEye.Click += (_, _) => OpenEyeFoveationEditor();
+            container.Controls.Add(editEye);
+            container.Controls.Add(MakeLabel("Save and restart Skyrim after changes.", rightEdge - 330, y + 3, 325));
+            var foveationTips = new ToolTip { AutoPopDelay = 20000, InitialDelay = 300 };
+            InitializeEyeFoveationState(container);
+            y += 32;
+            _lblVrsEffectiveRates = MakeLabel("", leftMargin + 20, y, rightEdge - leftMargin - 20);
+            _lblVrsEffectiveRates.Height = 43;
+            _lblVrsEffectiveRates.ForeColor = Color.FromArgb(180, 220, 180);
+            container.Controls.Add(_lblVrsEffectiveRates);
+            y += 49;
 
-            var lblVrsInfo = MakeLabel("Requires NVIDIA RTX or GTX 16xx. Eye Tracking and Fixed are separate choices. CSX and game menus remain full-rate.", leftMargin + 20, y, rightEdge - leftMargin - 20);
-            lblVrsInfo.ForeColor = Color.White;
-            lblVrsInfo.Font = new Font("Segoe UI", 8.5f, FontStyle.Italic);
-            container.Controls.Add(lblVrsInfo);
-            y += 24;
-
-
-            var lblVrsEyeHeading = MakeLabel("EYE TRACKING", leftMargin, y + 2, 150);
-            lblVrsEyeHeading.ForeColor = Color.FromArgb(110, 180, 255);
-            lblVrsEyeHeading.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-            container.Controls.Add(lblVrsEyeHeading);
-
-            _chkVrsEyeTracked = MakeCheckBox("AUTO", leftMargin + 160, y);
-            _chkVrsEyeTracked.Checked = true;
-            container.Controls.Add(_chkVrsEyeTracked);
-            var lblVrsEyeHint = MakeLabel("Uses gaze when available. Never turns on Fixed by itself.", leftMargin + 250, y + 2, rightEdge - leftMargin - 250);
-            lblVrsEyeHint.ForeColor = Color.FromArgb(150, 150, 155);
-            lblVrsEyeHint.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
-            container.Controls.Add(lblVrsEyeHint);
-            y += 26;
-
-            var lblVrsFixedHeading = MakeLabel("FIXED", leftMargin, y + 2, 150);
-            lblVrsFixedHeading.ForeColor = Color.FromArgb(110, 180, 255);
-            lblVrsFixedHeading.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-            container.Controls.Add(lblVrsFixedHeading);
-
-            _chkVrsFixedEnabled = MakeCheckBox("ENABLE", leftMargin + 160, y);
-            _chkVrsFixedEnabled.CheckedChanged += (s, e) =>
-            {
-                bool en = _chkVrsFixedEnabled.Checked || _chkVrsEyeTracked.Checked;
-                _cboVrsPreset.Enabled = en;
-                _nudVrsInnerRadius.Enabled = en;
-                _nudVrsMidRadius.Enabled = en;
-                _nudVrsOuterRadius.Enabled = en;
-                // Don't use .Enabled on CheckBox — WinForms renders disabled text black on dark backgrounds
-                _chkVrsFavorHorizontal.ForeColor = en ? Color.FromArgb(210, 210, 210) : Color.FromArgb(90, 90, 90);
-                _chkVrsFavorHorizontal.AutoCheck = en;
-                CheckPotatoMode();
-            };
-            _chkVrsEyeTracked.CheckedChanged += (s, e) =>
-            {
-                bool en = _chkVrsFixedEnabled.Checked || _chkVrsEyeTracked.Checked;
-                _cboVrsPreset.Enabled = en;
-                _nudVrsInnerRadius.Enabled = en;
-                _nudVrsMidRadius.Enabled = en;
-                _nudVrsOuterRadius.Enabled = en;
-                _chkVrsFavorHorizontal.ForeColor = en ? Color.FromArgb(210, 210, 210) : Color.FromArgb(90, 90, 90);
-                _chkVrsFavorHorizontal.AutoCheck = en;
-                CheckPotatoMode();
-            };
+            _chkVrsFixedEnabled = MakeCheckBox("Fixed VRS / fallback", leftMargin + 20, y);
             container.Controls.Add(_chkVrsFixedEnabled);
-            var lblVrsFixedHint = MakeLabel("For non-eye-tracking headsets. With both checked, this is only the gaze fallback.", leftMargin + 250, y + 2, rightEdge - leftMargin - 250);
-            lblVrsFixedHint.ForeColor = Color.FromArgb(150, 150, 155);
-            lblVrsFixedHint.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
-            container.Controls.Add(lblVrsFixedHint);
-            y += 26;
-
-            // Preset dropdown — same row as checkbox
-            var lblVrsPreset = MakeLabel("Preset:", leftMargin + 20, y + 3, 50);
-            container.Controls.Add(lblVrsPreset);
-
-            _cboVrsPreset = new ComboBox
-            {
-                Location = new Point(leftMargin + 82, y), Width = 120,
+            var fixedFoveationHelp = MakeLabel("Use fixed foveation on headsets without eye tracking, such as Meta Quest 3.\nAlso acts as the fallback if eye tracking becomes unavailable.",
+                leftMargin + 250, y + 3, rightEdge - leftMargin - 250);
+            fixedFoveationHelp.Height = 40;
+            container.Controls.Add(fixedFoveationHelp);
+            foveationTips.SetToolTip(_chkVrsFixedEnabled,
+                "Keeps a fixed high-detail region when gaze tracking is unavailable or disabled. Use it on headsets without eye tracking, " +
+                "such as Meta Quest 3, or as a fallback if eye tracking drops out. Uses the selected backend: NVIDIA VRS or Density Mask.");
+            y += 48;
+            container.Controls.Add(MakeLabel("Profile", leftMargin + 20, y, 140));
+            container.Controls.Add(MakeLabel("Size preset", leftMargin + 180, y, 130));
+            container.Controls.Add(MakeLabel("Center size", leftMargin + 345, y, 115));
+            container.Controls.Add(MakeLabel("Middle boundary", leftMargin + 495, y, 140));
+            y += 22;
+            container.Controls.Add(MakeLabel("Fixed VRS / fallback", leftMargin + 20, y + 3, 150));
+            _cboVrsPreset = new ComboBox {
+                Location = new Point(leftMargin + 180, y), Width = 135,
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White, Enabled = false
+                BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
             };
-            _cboVrsPreset.Items.AddRange(new[] { "Conservative", "Balanced", "Aggressive", "Custom" });
-            _cboVrsPreset.SelectedIndex = 0;
-            _cboVrsPreset.SelectedIndexChanged += (s, e) =>
-            {
-                switch (_cboVrsPreset.SelectedIndex)
-                {
-                    case 0: // Conservative (pancake-lens friendly)
-                        _nudVrsInnerRadius.Value = 0.70m; _nudVrsMidRadius.Value = 0.85m; _nudVrsOuterRadius.Value = 1.00m; break;
-                    case 1: // Balanced
-                        _nudVrsInnerRadius.Value = 0.60m; _nudVrsMidRadius.Value = 0.80m; _nudVrsOuterRadius.Value = 1.00m; break;
-                    case 2: // Aggressive
-                        _nudVrsInnerRadius.Value = 0.50m; _nudVrsMidRadius.Value = 0.70m; _nudVrsOuterRadius.Value = 0.90m; break;
-                    case 3: // Custom — don't change values
-                        break;
-                }
-            };
+            _cboVrsPreset.Items.AddRange(new[] { "Comfort", "Balanced", "Performance", "Custom" });
             container.Controls.Add(_cboVrsPreset);
-
-            var lblPresetHint = MakeLabel("Conservative is recommended for pancake lenses.", leftMargin + 212, y + 3, rightEdge - leftMargin - 212);
-            lblPresetHint.ForeColor = Color.FromArgb(110, 110, 110);
-            lblPresetHint.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
-            container.Controls.Add(lblPresetHint);
-            y += 26;
-
-            // ── VRS ADVANCED OVERLAY PANEL (does not advance y — floats over content below) ──
+            _nudVrsInnerRadius = new NumericUpDown {
+                Location = new Point(leftMargin + 355, y), Width = 85,
+                AccessibleName = "Fixed full-detail size",
+                DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.10m, Maximum = 1.00m,
+                BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
+            };
+            container.Controls.Add(_nudVrsInnerRadius);
+            _nudVrsMidRadius = new NumericUpDown {
+                Location = new Point(leftMargin + 520, y), Width = 85,
+                AccessibleName = "Fixed half-rate boundary",
+                DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.10m, Maximum = 1.50m,
+                BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
+            };
+            container.Controls.Add(_nudVrsMidRadius);
+            foveationTips.SetToolTip(_nudVrsInnerRadius, "Radius relative to each eye's texture, not degrees. Larger center = more central coverage.");
+            foveationTips.SetToolTip(_nudVrsMidRadius, "Outer boundary of the middle region. The fixed half-rate cap ignores this boundary.");
+            _cboVrsPreset.SelectedIndexChanged += (_, _) => {
+                if (_updatingVrsPreset || _isLoading || _cboVrsPreset.SelectedIndex is < 0 or > 2) return;
+                var radii = FoveationProfiles.Preset(false, _cboVrsPreset.SelectedIndex);
+                _updatingVrsPreset = true;
+                try { _nudVrsInnerRadius.Value = radii.Inner; _nudVrsMidRadius.Value = radii.Mid; }
+                finally { _updatingVrsPreset = false; }
+                UpdateFoveationControls();
+            };
+            void fixedRadiiChanged(object? sender, EventArgs e)
             {
-                int advW = rightEdge - leftMargin;
-                vrsAdv = new Panel
-                {
-                    Location = new Point(leftMargin, y),
-                    Size = new Size(advW, 64),
-                    BackColor = Color.FromArgb(26, 28, 40),
-                    BorderStyle = BorderStyle.FixedSingle,
-                    Visible = false
-                };
-                int ap = 4;
-
-                var lblVrsAdvHdr = new Label
-                {
-                    Location = new Point(6, ap), AutoSize = false,
-                    Size = new Size(advW - 58, 20),
-                    Text = "\u26a0  Expert settings \u2014 do not adjust unless you know what you're doing",
-                    ForeColor = Color.FromArgb(255, 185, 35),
-                    Font = new Font("Segoe UI", 8f, FontStyle.Bold)
-                };
-                vrsAdv.Controls.Add(lblVrsAdvHdr);
-
-                var btnVrsClose = MakeButton("\u00d7", advW - 50, ap - 2, 42, 22);
-                btnVrsClose.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-                btnVrsClose.BackColor = Color.FromArgb(90, 40, 40);
-                btnVrsClose.Click += (s, e) => { vrsAdv.Visible = false; btnVrsAdv.Text = "\u25bc Advanced"; };
-                vrsAdv.Controls.Add(btnVrsClose);
-                ap += 26;
-
-                // VRS Radii — all three on one row + Favor Horizontal
-                _lblVrsInnerRadius = MakeLabel("Inner:", 20, ap + 3, 42);
-                vrsAdv.Controls.Add(_lblVrsInnerRadius);
-                _nudVrsInnerRadius = new NumericUpDown
-                {
-                    Location = new Point(62, ap), Width = 60,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.10m, Maximum = 1.00m, Value = 0.60m,
-                    BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White, Enabled = false
-                };
-                _nudVrsInnerRadius.ValueChanged += (s, e) => { if (_cboVrsPreset.SelectedIndex != 3) _cboVrsPreset.SelectedIndex = 3; };
-                vrsAdv.Controls.Add(_nudVrsInnerRadius);
-                var lblInnerHint = MakeLabel("1x1", 125, ap + 3, 30);
-                lblInnerHint.ForeColor = Color.FromArgb(110, 110, 110);
-                lblInnerHint.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
-                vrsAdv.Controls.Add(lblInnerHint);
-
-                _lblVrsMidRadius = MakeLabel("Mid:", 170, ap + 3, 32);
-                vrsAdv.Controls.Add(_lblVrsMidRadius);
-                _nudVrsMidRadius = new NumericUpDown
-                {
-                    Location = new Point(202, ap), Width = 60,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.10m, Maximum = 1.50m, Value = 0.80m,
-                    BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White, Enabled = false
-                };
-                _nudVrsMidRadius.ValueChanged += (s, e) => { if (_cboVrsPreset.SelectedIndex != 3) _cboVrsPreset.SelectedIndex = 3; };
-                vrsAdv.Controls.Add(_nudVrsMidRadius);
-                var lblMidHint = MakeLabel("2x1", 265, ap + 3, 30);
-                lblMidHint.ForeColor = Color.FromArgb(110, 110, 110);
-                lblMidHint.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
-                vrsAdv.Controls.Add(lblMidHint);
-
-                _lblVrsOuterRadius = MakeLabel("Outer:", 310, ap + 3, 42);
-                vrsAdv.Controls.Add(_lblVrsOuterRadius);
-                _nudVrsOuterRadius = new NumericUpDown
-                {
-                    Location = new Point(352, ap), Width = 60,
-                    DecimalPlaces = 2, Increment = 0.05m, Minimum = 0.10m, Maximum = 1.50m, Value = 1.00m,
-                    BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White, Enabled = false
-                };
-                _nudVrsOuterRadius.ValueChanged += (s, e) => { if (_cboVrsPreset.SelectedIndex != 3) _cboVrsPreset.SelectedIndex = 3; };
-                vrsAdv.Controls.Add(_nudVrsOuterRadius);
-                var lblOuterHint = MakeLabel("2x2", 415, ap + 3, 30);
-                lblOuterHint.ForeColor = Color.FromArgb(110, 110, 110);
-                lblOuterHint.Font = new Font("Segoe UI", 8f, FontStyle.Italic);
-                vrsAdv.Controls.Add(lblOuterHint);
-
-                // Favor Horizontal — far right on same row
-                _chkVrsFavorHorizontal = MakeCheckBox("Favor Horizontal", 480, ap);
-                _chkVrsFavorHorizontal.Checked = true;
-                _chkVrsFavorHorizontal.ForeColor = Color.FromArgb(90, 90, 90);
-                _chkVrsFavorHorizontal.AutoCheck = false;
-                vrsAdv.Controls.Add(_chkVrsFavorHorizontal);
-
-                container.Controls.Add(vrsAdv);
+                if (_updatingVrsPreset || _isLoading) return;
+                _updatingVrsPreset = true;
+                try {
+                    if (_nudVrsMidRadius.Value < _nudVrsInnerRadius.Value) _nudVrsMidRadius.Value = _nudVrsInnerRadius.Value;
+                    _cboVrsPreset.SelectedIndex = FoveationProfiles.Detect(false, new(_nudVrsInnerRadius.Value, _nudVrsMidRadius.Value));
+                } finally { _updatingVrsPreset = false; }
+                UpdateFoveationControls();
             }
-
+            _nudVrsInnerRadius.ValueChanged += fixedRadiiChanged;
+            _nudVrsMidRadius.ValueChanged += fixedRadiiChanged;
+            _cboVrsPreset.SelectedIndex = 0;
+            _chkVrsCompatibilityMode = MakeCheckBox("Fixed: max half-rate", leftMargin + 720, y);
+            _chkVrsCompatibilityMode.Checked = true;
+            container.Controls.Add(_chkVrsCompatibilityMode);
+            foveationTips.SetToolTip(_chkVrsCompatibilityMode,
+                "Caps fixed foveation at half density. Eye-tracked foveation keeps its own cap in the eye popup.");
+            _chkVrsCompatibilityMode.CheckedChanged += (_, _) => UpdateFoveationControls();
+            _chkVrsFixedEnabled.CheckedChanged += (_, _) => { UpdateFoveationControls(); CheckPotatoMode(); };
+            y += 32;
+            container.Controls.Add(MakeLabel("Backend and half-rate direction are shared with eye tracking; adjust them in the eye popup.",
+                leftMargin + 20, y, rightEdge - leftMargin - 20));
+            y += 28;
+            UpdateFoveationControls();
             container.Controls.Add(MakeSeparator(leftMargin, y, rightEdge - leftMargin));
-            y += 12;
+            y += 8;
 
             // ── SAVE BUTTON ──
-            var btnSaveVideo = MakeButton("Save opencomposite.ini", leftMargin, y, 200, 30);
+            var btnSaveVideo = MakeButton("Save settings", leftMargin, y, 200, 30);
             btnSaveVideo.BackColor = Color.FromArgb(40, 120, 40);
             btnSaveVideo.ForeColor = Color.White;
             btnSaveVideo.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -5944,13 +5911,28 @@ namespace OpenCompositeConfigurator
             container.Size = new Size(container.Width, y + 10);
         }
 
-        private int DetectVrsPreset()
+        private void UpdateFoveationControls()
         {
-            decimal ir = _nudVrsInnerRadius.Value, mr = _nudVrsMidRadius.Value, or2 = _nudVrsOuterRadius.Value;
-            if (ir == 0.70m && mr == 0.85m && or2 == 1.00m) return 0; // Conservative
-            if (ir == 0.60m && mr == 0.80m && or2 == 1.00m) return 1; // Balanced
-            if (ir == 0.50m && mr == 0.70m && or2 == 0.90m) return 2; // Aggressive
-            return 3; // Custom
+            // Eye settings are edited in the popup; fixed fallback stays on Video.
+            if (_nudVrsEyeMidRadius == null || _chkVrsCompatibilityMode == null || _chkFoveationDebugRings == null || _updatingVrsPreset) return;
+            _nudVrsMidRadius.Enabled = !_chkVrsCompatibilityMode.Checked;
+            bool custom = _chkVrsEyeCustomRates?.Checked == true;
+            _nudVrsEyeMidRadius.Enabled = true;
+            if (_lblVrsEffectiveRates == null) return;
+            _cboVrsEyeInnerRate.Enabled = _cboVrsEyeMidRate.Enabled = _cboVrsEyeOuterRate.Enabled = custom;
+            var settings = CaptureEyeFoveationSettings();
+            var rates = settings.EffectiveRates;
+            var profile = FoveationProfiles.EyePresetNames[settings.PresetIndex];
+            var eyeSummary = $"Auto eye tracking: {(settings.Enabled ? "On" : "Off")}  |  {profile}  |  Center {settings.Radii.Inner:0.00} / Middle {settings.Radii.Mid:0.00}"
+                + $"  |  Debug rings: {(settings.DebugRings ? "On" : "Off")}";
+            var rateSummary = settings.Backend == 3 ? "Shader effects only: shading rates do not apply."
+                : $"Effective eye rates: {rates[0]} / {rates[1]} / {rates[2]}"
+                    + (settings.Compatibility ? "  [half-rate cap on]" : "  [uncapped]");
+            _lblVrsEffectiveRates.Text = eyeSummary + Environment.NewLine + rateSummary
+                + $"  |  {EyeFoveationSettings.BackendNames[settings.Backend]}  |  Half-rate direction: {(settings.FavorHorizontal ? "horizontal" : "vertical")}";
+            _updatingVrsPreset = true;
+            try { _cboVrsEyePreset.SelectedIndex = settings.PresetIndex; }
+            finally { _updatingVrsPreset = false; }
         }
 
         private void UpdateFsrStatus()
@@ -6011,7 +5993,7 @@ namespace OpenCompositeConfigurator
             int c1 = leftMargin + 6;
             int c2 = leftMargin + 300;
 
-            var btnHapticsSave = MakeButton("Save opencomposite.ini", rightEdge - 200, y - 4, 200, 30);
+            var btnHapticsSave = MakeButton("Save settings", rightEdge - 200, y - 4, 200, 30);
             btnHapticsSave.BackColor = Color.FromArgb(40, 120, 40);
             btnHapticsSave.ForeColor = Color.White;
             btnHapticsSave.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
@@ -6109,28 +6091,362 @@ namespace OpenCompositeConfigurator
             container.Controls.Add(MakeSeparator(leftMargin, y, rightEdge - leftMargin));
             y += 10;
 
-            // ── VR KEYBOARD ──
-            container.Controls.Add(MakeSectionLabel("VR Keyboard", c1, y));
-            y += 26;
-
-            container.Controls.Add(MakeLabel("Key click strength:", c1, y + 3, 120));
-            _nudKbHapticStrength = new NumericUpDown
-            {
-                Location = new Point(c1 + 120, y), Width = 55,
-                Minimum = 0, Maximum = 100, Increment = 5, Value = 50,
-                BackColor = Color.FromArgb(50, 50, 55), ForeColor = Color.White
-            };
-            container.Controls.Add(_nudKbHapticStrength);
-            container.Controls.Add(MakeLabel("%", c1 + 178, y + 3, 20));
-            y += 26;
-
-            var lblKbHint = MakeLabel("Tick felt when the laser presses a key on the in-game VR keyboard.", c1, y, rightEdge - c1);
-            lblKbHint.ForeColor = Color.FromArgb(140, 140, 140);
-            lblKbHint.Font = new Font("Segoe UI", 8.5f);
-            container.Controls.Add(lblKbHint);
-            y += 34;
-
             container.Size = new Size(container.Width, y + 10);
+        }
+
+        private void LaunchKeyboardStudio()
+        {
+            string baseDirectory = AppContext.BaseDirectory;
+            string[] candidates =
+            {
+                Path.Combine(baseDirectory, "OCU Keyboard Studio", "OCU Keyboard Studio.exe"),
+                Path.Combine(baseDirectory, "OCU Keyboard Studio.exe")
+            };
+
+            string? studioPath = candidates.FirstOrDefault(File.Exists);
+            if (studioPath is null)
+            {
+                MessageBox.Show(this,
+                    "OCU Keyboard Studio was not found beside the Configurator. Reinstall the complete OCU package, including the 'OCU Keyboard Studio' folder.",
+                    "Keyboard Studio missing", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            try
+            {
+                var startInfo = new System.Diagnostics.ProcessStartInfo(studioPath)
+                {
+                    UseShellExecute = true
+                };
+                string ocuRoot = GetInstalledRootDir();
+                if (!string.IsNullOrWhiteSpace(ocuRoot))
+                {
+                    startInfo.ArgumentList.Add("--ocu-root");
+                    startInfo.ArgumentList.Add(ocuRoot);
+                }
+                var process = System.Diagnostics.Process.Start(startInfo);
+                if (process is not null)
+                {
+                    process.EnableRaisingEvents = true;
+                    process.Exited += (_, _) =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            BeginInvoke((Action)(() =>
+                            {
+                                RefreshKeyboardDesignChoices(ReadInstalledKeyboardDesignPreference());
+                                string runtimeStatus = RuntimeInstaller.RunKeyboardDeploymentCheck(this, GetConfiguratorDir());
+                                if (!string.IsNullOrWhiteSpace(runtimeStatus))
+                                {
+                                    _lblStatus.Text = runtimeStatus;
+                                    _lblVideoStatus.Text = runtimeStatus;
+                                }
+                            }));
+                    };
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Could not open OCU Keyboard Studio:\n\n{ex.Message}",
+                    "Keyboard Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private string? ReadInstalledKeyboardDesignPreference()
+        {
+            string iniPath = GetOpenCompositeIniLoadPath();
+            if (string.IsNullOrWhiteSpace(iniPath) || !File.Exists(iniPath))
+                return null;
+
+            try
+            {
+                var installedIni = new IniFile();
+                installedIni.Load(iniPath);
+                string layout = installedIni.Get("keyboard", "layout", "auto").Trim();
+                if (layout.Equals("embedded", StringComparison.OrdinalIgnoreCase))
+                    return "parchment";
+
+                string design = installedIni.Get("keyboard", "design", "").Trim();
+                if (!string.IsNullOrWhiteSpace(design))
+                    return design;
+                return File.Exists(Path.Combine(GetInstalledRootDir(), "OCUKeyboard.kb"))
+                    ? "installed"
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string KeyboardDesignLibraryDirectory => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "OpenCompositeUnleashed", "KeyboardStudio", "Designs");
+
+        private static string KeyboardDesignRegistryPath => Path.Combine(
+            KeyboardDesignLibraryDirectory, "design-library.txt");
+
+        private void RefreshKeyboardDesignChoices(string? preferredId = null)
+        {
+            if (_cmbKeyboardDesign is null || _refreshingKeyboardDesigns)
+                return;
+
+            KeyboardDesignOption? previous = _cmbKeyboardDesign.SelectedItem as KeyboardDesignOption;
+            bool explicitPreference = !string.IsNullOrWhiteSpace(preferredId);
+            string? preferredPath = explicitPreference ? null : previous?.SourcePath;
+            preferredId = string.IsNullOrWhiteSpace(preferredId) ? previous?.Id : preferredId;
+
+            bool priorLoading = _isLoading;
+            _isLoading = true;
+            _refreshingKeyboardDesigns = true;
+            try
+            {
+                var designs = new List<KeyboardDesignOption>
+                {
+                    new("parchment", "Parchment", null, IsParchment: true)
+                };
+                var paths = new List<string>();
+                string stockDesignDirectory = Path.Combine(
+                    AppContext.BaseDirectory, "OCU Keyboard Studio", "Assets", "Stock Designs");
+                string stockDesignRoot = Path.GetFullPath(stockDesignDirectory)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                try
+                {
+                    if (Directory.Exists(stockDesignDirectory))
+                        paths.AddRange(Directory.EnumerateFiles(
+                            stockDesignDirectory, "*.kb", SearchOption.AllDirectories));
+                    if (File.Exists(KeyboardDesignRegistryPath))
+                        paths.AddRange(File.ReadAllLines(KeyboardDesignRegistryPath));
+                    if (Directory.Exists(KeyboardDesignLibraryDirectory))
+                        paths.AddRange(Directory.EnumerateFiles(
+                            KeyboardDesignLibraryDirectory, "*.kb", SearchOption.AllDirectories));
+                }
+                catch
+                {
+                    // The optional design library cannot block the Configurator.
+                }
+
+                foreach (string path in paths
+                    .Select(NormalizeKeyboardDesignPath)
+                    .Where(path => path is not null)
+                    .Cast<string>()
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(Path.GetFileNameWithoutExtension))
+                {
+                    bool isStock = Path.GetFullPath(path).StartsWith(stockDesignRoot, StringComparison.OrdinalIgnoreCase);
+                    string stem = Path.GetFileNameWithoutExtension(path);
+                    string id = isStock ? stem : CustomKeyboardDesignId(path, stem);
+                    if (designs.Any(item => item.SourcePath is not null
+                        && KeyboardLayoutFilesEquivalent(item.SourcePath, path)))
+                        continue;
+                    string name = FriendlyKeyboardDesignName(stem);
+                    if (!isStock)
+                        name = UniqueCustomKeyboardDesignName(designs, name);
+                    else if (designs.Any(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    designs.Add(new KeyboardDesignOption(id, name, path, IsParchment: false));
+                }
+
+                string installed = Path.Combine(GetInstalledRootDir(), "OCUKeyboard.kb");
+                string? installedPath = NormalizeKeyboardDesignPath(installed);
+                bool requestedCustom = !string.IsNullOrWhiteSpace(preferredId)
+                    && !preferredId.Equals("parchment", StringComparison.OrdinalIgnoreCase);
+                KeyboardDesignOption? preferredDesign = requestedCustom
+                    ? designs.FirstOrDefault(item => item.Id.Equals(preferredId, StringComparison.OrdinalIgnoreCase))
+                    : null;
+                bool preferredMatchesInstalled = preferredDesign?.SourcePath is not null
+                    && installedPath is not null
+                    && KeyboardLayoutFilesEquivalent(preferredDesign.SourcePath, installedPath);
+                if (requestedCustom && installedPath is not null && !preferredMatchesInstalled)
+                {
+                    designs.Add(new KeyboardDesignOption("installed",
+                        "Installed Custom", installedPath, IsParchment: false));
+                    preferredId = "installed";
+                }
+                else if (string.IsNullOrWhiteSpace(preferredId) && installedPath is not null)
+                {
+                    designs.Add(new KeyboardDesignOption("installed", "Installed Custom", installedPath, IsParchment: false));
+                    preferredId = "installed";
+                }
+
+                _keyboardDesigns.Clear();
+                _keyboardDesigns.AddRange(designs);
+                _cmbKeyboardDesign.Items.Clear();
+                _cmbKeyboardDesign.Items.AddRange(_keyboardDesigns.Cast<object>().ToArray());
+
+                int selected = preferredPath is null ? -1 : _keyboardDesigns.FindIndex(item =>
+                    item.SourcePath is not null && item.SourcePath.Equals(preferredPath, StringComparison.OrdinalIgnoreCase));
+                if (selected < 0 && !string.IsNullOrWhiteSpace(preferredId))
+                    selected = _keyboardDesigns.FindIndex(item => item.Id.Equals(preferredId, StringComparison.OrdinalIgnoreCase));
+                _cmbKeyboardDesign.SelectedIndex = selected >= 0 ? selected : 0;
+            }
+            finally
+            {
+                _refreshingKeyboardDesigns = false;
+                _isLoading = priorLoading;
+            }
+        }
+
+        private void ApplySelectedKeyboardDesign()
+        {
+            if (_cmbKeyboardDesign.SelectedItem is not KeyboardDesignOption design || design.IsParchment)
+                return;
+            if (string.IsNullOrWhiteSpace(design.SourcePath) || !File.Exists(design.SourcePath))
+                throw new FileNotFoundException($"Keyboard design '{design.Name}' is no longer available.", design.SourcePath);
+
+            string root = GetInstalledRootDir();
+            if (string.IsNullOrWhiteSpace(root))
+                throw new InvalidOperationException(GetInvalidInstallMessage());
+            Directory.CreateDirectory(root);
+
+            string sourceLayout = Path.GetFullPath(design.SourcePath);
+            string targetLayout = Path.Combine(root, "OCUKeyboard.kb");
+            CopyKeyboardDesignFile(sourceLayout, targetLayout);
+
+            string sourceDirectory = Path.GetDirectoryName(sourceLayout) ?? "";
+            foreach (string assetName in KeyboardDesignAssetNames(sourceLayout))
+            {
+                string sourceAsset = Path.Combine(sourceDirectory, assetName);
+                if (!File.Exists(sourceAsset))
+                    throw new FileNotFoundException(
+                        $"Keyboard design '{design.Name}' references missing artwork '{assetName}'. Re-import or re-save the .ocukb before applying it.",
+                        sourceAsset);
+                string targetAsset = Path.Combine(root, assetName);
+                CopyKeyboardDesignFile(sourceAsset, targetAsset);
+                if (!File.Exists(targetAsset))
+                    throw new IOException($"Configurator could not verify installed keyboard artwork at {targetAsset}.");
+            }
+        }
+
+        private static IEnumerable<string> KeyboardDesignAssetNames(string layoutPath)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in File.ReadLines(layoutPath))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0)
+                    continue;
+                const string consoleInputPrefix = "# ocu_console_input_background ";
+                const string stateArtworkPrefix = "# ocu_top_state_art ";
+                if (line.StartsWith(consoleInputPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    AddKeyboardDesignAssetName(names, line[consoleInputPrefix.Length..]);
+                    continue;
+                }
+                if (line.StartsWith(stateArtworkPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string[] tokens = line[stateArtworkPrefix.Length..]
+                        .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    if (tokens.Length >= 2)
+                        AddKeyboardDesignAssetName(names, tokens[1]);
+                    continue;
+                }
+                if (line.StartsWith('#'))
+                    continue;
+                int separator = line.IndexOfAny(new[] { ' ', '\t' });
+                if (separator < 0)
+                    continue;
+                string command = line[..separator];
+                string remainder = line[(separator + 1)..].TrimStart();
+                if (command.Equals("background", StringComparison.OrdinalIgnoreCase)
+                    || command.Equals("sprite", StringComparison.OrdinalIgnoreCase)
+                    || command.Equals("control_arrow", StringComparison.OrdinalIgnoreCase))
+                {
+                    string token = FirstKeyboardLayoutToken(remainder);
+                    string fileName = Path.GetFileName(token);
+                    if (!string.IsNullOrWhiteSpace(fileName))
+                        names.Add(fileName);
+                }
+                else if (command.Equals("font", StringComparison.OrdinalIgnoreCase)
+                    && remainder.StartsWith("custom_", StringComparison.OrdinalIgnoreCase))
+                {
+                    names.Add("OCUKeyboardFont.sfn");
+                    names.Add("OCUKeyboardFont.png");
+                }
+            }
+            return names;
+        }
+
+        private static void AddKeyboardDesignAssetName(HashSet<string> names, string token)
+        {
+            string fileName = Path.GetFileName(FirstKeyboardLayoutToken(token.Trim()));
+            if (!string.IsNullOrWhiteSpace(fileName))
+                names.Add(fileName);
+        }
+
+        private static string FirstKeyboardLayoutToken(string text)
+        {
+            if (text.StartsWith('"'))
+            {
+                int closing = text.IndexOf('"', 1);
+                return closing > 1 ? text[1..closing] : text.Trim('"');
+            }
+            int separator = text.IndexOfAny(new[] { ' ', '\t' });
+            return separator < 0 ? text : text[..separator];
+        }
+
+        private static void CopyKeyboardDesignFile(string source, string destination)
+        {
+            if (Path.GetFullPath(source).Equals(Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase))
+                return;
+            File.Copy(source, destination, overwrite: true);
+        }
+
+        private static string? NormalizeKeyboardDesignPath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return null;
+            try
+            {
+                string fullPath = Path.GetFullPath(path);
+                return File.Exists(fullPath) ? fullPath : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool KeyboardLayoutFilesEquivalent(string left, string right)
+        {
+            try
+            {
+                return File.ReadAllText(left).Equals(File.ReadAllText(right), StringComparison.Ordinal);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string FriendlyKeyboardDesignName(string value)
+        {
+            string name = System.Text.RegularExpressions.Regex.Replace(
+                value.Replace('_', ' ').Replace('-', ' '), "(?<=[a-z0-9])(?=[A-Z])", " ").Trim();
+            return string.IsNullOrWhiteSpace(name) ? "Unnamed Keyboard" : name;
+        }
+
+        private static string CustomKeyboardDesignId(string path, string stem)
+        {
+            string safeStem = string.Concat(stem.Select(character =>
+                char.IsLetterOrDigit(character) || character is '-' or '_' ? character : '-')).Trim('-');
+            if (string.IsNullOrWhiteSpace(safeStem))
+                safeStem = "keyboard";
+            byte[] pathBytes = System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant());
+            string suffix = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pathBytes))[..8];
+            return $"custom-{safeStem}-{suffix}";
+        }
+
+        private static string UniqueCustomKeyboardDesignName(
+            IReadOnlyCollection<KeyboardDesignOption> designs, string baseName)
+        {
+            if (!designs.Any(item => item.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase)))
+                return baseName;
+            string candidate = $"{baseName} (Custom)";
+            int suffix = 2;
+            while (designs.Any(item => item.Name.Equals(candidate, StringComparison.OrdinalIgnoreCase)))
+                candidate = $"{baseName} (Custom {suffix++})";
+            return candidate;
         }
 
         private void SwitchTab(int index)
@@ -6142,14 +6458,18 @@ namespace OpenCompositeConfigurator
             _tabSteamHelp.Visible = (index == 4);
             _tabHaptics.Visible = (index == 5);
             _tabBody.Visible = (index == 6);
+            _tabTreadmill.Visible = (index == 7);
 
             Button[] tabs =
             {
                 _btnTabSettings, _btnTabKeyboard, _btnTabGestures, _btnTabVideo,
-                _btnTabSteamHelp, _btnTabHaptics, _btnTabBody
+                _btnTabSteamHelp, _btnTabHaptics, _btnTabBody, _btnTabTreadmill
             };
             for (int i = 0; i < tabs.Length; i++)
                 ModernUiTheme.StyleNavigationButton(tabs[i], i == index);
+            // Showing a tab creates its native input handles for the first time.
+            // Reapply logical bounds after that initialization at the current DPI.
+            DpiLayout.Refresh(this);
         }
 
         // ═══════════════════════════════════════════════════════════════════════
@@ -6588,6 +6908,10 @@ namespace OpenCompositeConfigurator
                 foreach (string path in savePaths)
                     _ini.Save(path);
 
+                if (!SaveUiModelChoice())
+                    throw new IOException("Controller selection could not be saved. Your INI settings were saved; retry to retain the controller selection.");
+                AcceptTrackedControlAsSaved(_cmbControllerModel);
+
                 string time = DateTime.Now.ToString("h:mm:ss tt");
                 string locationMsg = $"Settings reset and saved to {DescribeIniSaveLocations(savePaths)} at {time}";
                 _lblStatus.Text = $"{locationMsg} - restart game for changes";
@@ -6619,9 +6943,7 @@ namespace OpenCompositeConfigurator
                 _nudDisplayTilt.Value = 22.5m;
                 _nudDisplayOpacity.Value = 30m;
                 _nudDisplayScale.Value = 100m;
-                _cmbKbTheme.SelectedIndex = 0;
                 _chkSoundsEnabled.Checked = true;
-                _nudHoverVolume.Value = 50m;
                 _nudPressVolume.Value = 50m;
                 _nudKbHapticStrength.Value = 50m;
 
@@ -6636,11 +6958,13 @@ namespace OpenCompositeConfigurator
                 _nudCombatHapticStrength.Value = 80m;
                 _chkHiddenMesh.Checked = true;
                 _chkInvertShaders.Checked = false;
-                _chkDx10.Checked = false;
+                _chkPreserveControllerProfileOnSleep.Checked = true;
                 _chkAudioSwitch.Checked = false;
+                _chkDiagnosticLogging.Checked = false;
                 _txtAudioDevice.Text = "quest";
 
                 _chkInputSmoothing.Checked = false;
+                _indexGrip.ResetSettings();
                 _nudInputWindow.Value = 5m;
                 _chkControllerSmoothing.Checked = true;
                 _nudPosSmoothMinCutoff.Value = 1.25m;
@@ -6653,7 +6977,6 @@ namespace OpenCompositeConfigurator
                 _chkDisableThumbrestTouch.Checked = true;
                 _chkDisableTrackpad.Checked = false;
                 _chkVRIKKnuckles.Checked = false;
-                _chkGpuTiming.Checked = true;
                 _nudLeftDeadZone.Value = 0m;
                 _nudRightDeadZone.Value = 0m;
                 _chkSwapThumbsticks.Checked = false;
@@ -6699,6 +7022,9 @@ namespace OpenCompositeConfigurator
             try
             {
                 WriteToIni();
+                if (HasPendingControllerEdits)
+                    SaveCurrentBindingEdits();
+                ApplySelectedKeyboardDesign();
                 var savePaths = GetOpenCompositeIniSavePaths(createDirectories: true).ToList();
                 foreach (string path in savePaths)
                     _ini.Save(path);
@@ -6734,19 +7060,21 @@ namespace OpenCompositeConfigurator
             if (_isLoading)
                 return;
 
-            bool hasActualChanges = _dirtyTrackedControls.Any(IsTrackedControlDirty);
+            bool hasActualChanges = HasPendingControllerEdits || _dirtyTrackedControls.Any(IsTrackedControlDirty);
 
-            _lblUnsavedBanner.Text = hasActualChanges && IsTrackedControlDirty(_cmbBindingPreset)
-                ? PresetUnsavedMessage
-                : GeneralUnsavedMessage;
+            _lblUnsavedBanner.Text = HasPendingControllerEdits
+                ? "Unsaved controller bindings — Save settings or Save Custom to keep them."
+                : hasActualChanges && IsTrackedControlDirty(_cmbBindingPreset)
+                    ? PresetUnsavedMessage
+                    : GeneralUnsavedMessage;
 
             SetDirtyState(hasActualChanges);
         }
 
         private void ClearDirty()
         {
-            // Save opencomposite.ini accepts only INI-backed settings. The
-            // controller picture and binding preset each have their own Save.
+            // Settings save commits controller edits and the controller picture.
+            // Binding preset previews still require their own Apply operation.
             CaptureSavedState(includeIndependentlySaved: false);
             MarkDirty();
         }
@@ -6806,6 +7134,11 @@ namespace OpenCompositeConfigurator
 
         private static string GetTrackedControlValue(Control control)
         {
+            if (control is ComboBox keyboardDesignCombo
+                && keyboardDesignCombo.SelectedItem is KeyboardDesignOption keyboardDesign)
+            {
+                return $"keyboard-design:{keyboardDesign.Id}\u001f{keyboardDesign.SourcePath}";
+            }
             return control switch
             {
                 CheckBox checkBox => checkBox.Checked ? "1" : "0",
@@ -6916,6 +7249,16 @@ namespace OpenCompositeConfigurator
             }
 
             UpdateCheckedControlGlow(this, intensity);
+
+            // One quick diagonal sword-shine every five seconds. Keeping the
+            // inactive part of the cycle at -1 avoids painting any overlay.
+            const long shinePeriodMs = 5_000;
+            const long shineDurationMs = 1_000;
+            long elapsed = Math.Max(0, Environment.TickCount64 - _keyboardStudioShineEpoch);
+            long cycle = elapsed % shinePeriodMs;
+            _btnKeyboardStudio.ShinePosition = cycle >= shinePeriodMs - shineDurationMs
+                ? (cycle - (shinePeriodMs - shineDurationMs)) / (float)shineDurationMs
+                : -1f;
         }
 
         private static void UpdateCheckedControlGlow(Control root, float intensity)
@@ -6995,6 +7338,7 @@ namespace OpenCompositeConfigurator
 
         private void ReadFromIni()
         {
+            _chkDiagnosticLogging.Checked = string.Equals(_ini.Get("", "logLevel", "normal").Trim(), "debug", StringComparison.OrdinalIgnoreCase);
             _chkShortcutEnabled.Checked = ParseBool(_ini.Get("keyboard", "shortcutEnabled", "true"));
 
             string btnRaw = _ini.Get("keyboard", "shortcutButton", "left_stick").ToLowerInvariant().Trim();
@@ -7038,18 +7382,13 @@ namespace OpenCompositeConfigurator
             if (int.TryParse(_ini.Get("keyboard", "displayScale", "100"), out int dsc))
                 _nudDisplayScale.Value = Math.Clamp(dsc, 50, 150);
 
-            int kbThemeIndex = _ini.Get("keyboard", "theme", "parchment").ToLowerInvariant() switch
-            {
-                "skyui" => 1, "dwemer" => 2, "sovngarde" => 3, _ => 0
-            };
-            // The public build lists Parchment only; clamp so a saved dev
-            // theme cannot index past the shortened list.
-            _cmbKbTheme.SelectedIndex = kbThemeIndex < _cmbKbTheme.Items.Count ? kbThemeIndex : 0;
+            string keyboardLayout = _ini.Get("keyboard", "layout", "auto").Trim();
+            string keyboardDesign = _ini.Get("keyboard", "design", "").Trim();
+            if (keyboardLayout.Equals("embedded", StringComparison.OrdinalIgnoreCase))
+                keyboardDesign = "parchment";
+            RefreshKeyboardDesignChoices(keyboardDesign);
 
             _chkSoundsEnabled.Checked = ParseBool(_ini.Get("keyboard", "soundsEnabled", "true"));
-            if (int.TryParse(_ini.Get("keyboard", "hoverVolume",
-                    _ini.Get("keyboard", "soundVolume", "50")), out int hvol))
-                _nudHoverVolume.Value = Math.Clamp(hvol, 0, 100);
             if (int.TryParse(_ini.Get("keyboard", "pressVolume", "50"), out int pvol))
                 _nudPressVolume.Value = Math.Clamp(pvol, 0, 100);
             if (int.TryParse(_ini.Get("keyboard", "hapticStrength", "50"), out int kbhap))
@@ -7065,7 +7404,8 @@ namespace OpenCompositeConfigurator
                 _nudHapticStrength.Value = (decimal)Math.Clamp(hs, 0f, 1f);
             _chkHiddenMesh.Checked = ParseBool(_ini.Get("", "enableHiddenMeshFix", "true"));
             _chkInvertShaders.Checked = ParseBool(_ini.Get("", "invertUsingShaders", "false"));
-            _chkDx10.Checked = ParseBool(_ini.Get("", "dx10Mode", "false"));
+            _chkPreserveControllerProfileOnSleep.Checked = ParseBool(
+                _ini.Get("", "preserveControllerProfileOnSleep", "true"));
             _chkAudioSwitch.Checked = ParseBool(_ini.Get("", "enableAudioSwitch", "false"));
             _txtAudioDevice.Text = _ini.Get("", "audioDeviceName", "quest");
             if (string.IsNullOrEmpty(_txtAudioDevice.Text)) _txtAudioDevice.Text = "quest";
@@ -7098,6 +7438,7 @@ namespace OpenCompositeConfigurator
             _chkDisableThumbrestTouch.Checked = ParseBool(_ini.Get("", "disableThumbrestTouch", "true"));
             _chkDisableTrackpad.Checked = ParseBool(_ini.Get("", "disableTrackPad", "false"));
             _chkVRIKKnuckles.Checked = ParseBool(_ini.Get("", "enableVRIKKnucklesTrackPadSupport", "false"));
+            _indexGrip.LoadSettings(_ini);
             _chkSwapThumbsticks.Checked = ParseBool(_ini.Get("", "swapThumbsticks", "false"));
 
             // Load any user-saved presets from %AppData% before we try to restore
@@ -7115,7 +7456,6 @@ namespace OpenCompositeConfigurator
             }
             _appliedBindingPresetName = _cmbBindingPreset.SelectedItem?.ToString() ?? "VRIK V2.1.0";
             UpdateDeletePresetEnabled();
-            _chkGpuTiming.Checked = ParseBool(_ini.Get("", "enableGpuTiming", "true"));
             _chkCombatHapticShield.Checked = ParseBool(_ini.Get("", "combatHapticShield", "true"));
             _chkCombatHapticWeapon.Checked = ParseBool(_ini.Get("", "combatHapticWeapon", "true"));
             _chkCombatHapticBow.Checked = ParseBool(_ini.Get("", "combatHapticBow", "true"));
@@ -7133,6 +7473,7 @@ namespace OpenCompositeConfigurator
             _chkNetTrackersEnabled.Checked = ParseBool(_ini.Get("", "networkTrackersEnabled", "false"));
             _chkCameraLegCalibration.Checked = ParseBool(_ini.Get("", "cameraLegCalibrationEnabled", "true"));
             _chkWalkInPlace.Checked = ParseBool(_ini.Get("", "walkInPlaceEnabled", "false"));
+            LoadTreadmillSettings();
             SelectWalkActivation(_ini.Get("", "walkInPlaceActivation", "none"));
             if (int.TryParse(_ini.Get("", "combatHapticStrength", "80"), out int chs))
                 _nudCombatHapticStrength.Value = Math.Clamp(chs, 0, 100);
@@ -7244,35 +7585,7 @@ namespace OpenCompositeConfigurator
             _chkActorMV.Checked = ParseBool(_ini.Get("", "actorMV", "true"));
             if (float.TryParse(_ini.Get("", "motionVectorScale", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float mvs))
                 _nudMotionVectorScale.Value = (decimal)Math.Clamp(mvs, 0.1f, 2.0f);
-            _chkAswEnabled.Checked = ParseBool(_ini.Get("", "aswEnabled", "false"));
-            _chkAswExperimentalMode.Checked = ParseBool(_ini.Get("", "aswExperimentalMode", "false"));
-            _chkAswBufferEnabled.Checked = ParseBool(_ini.Get("", "aswBufferEnabled", "false"));
-            _chkAswUpscalerReset.Checked = ParseBool(_ini.Get("", "aswUpscalerReset", "false"));
-            _chkAswUpscalerReactiveMask.Checked = ParseBool(_ini.Get("", "aswUpscalerReactiveMask", "true"));
-            if (float.TryParse(_ini.Get("", "aswWarpStrength", "1.00"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float aws))
-                _nudAswWarpStrength.Value = (decimal)Math.Clamp(aws, 0f, 3f);
-            if (float.TryParse(_ini.Get("", "aswRotationScale", "1.00"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ars))
-                _nudAswRotationScale.Value = (decimal)Math.Clamp(ars, 0f, 2f);
-            if (float.TryParse(_ini.Get("", "aswTranslationScale", "1.00"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ats))
-                _nudAswTranslationScale.Value = (decimal)Math.Clamp(ats, 0f, 3f);
-            if (float.TryParse(_ini.Get("", "aswLocoScale", "0.50"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float alsNud))
-                _nudAswLocoScale.Value = (decimal)Math.Clamp(alsNud, 0f, 3f);
-            if (float.TryParse(_ini.Get("", "aswDepthScale", "1.00"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ads))
-                _nudAswDepthScale.Value = (decimal)Math.Clamp(ads, 0f, 2f);
-            if (float.TryParse(_ini.Get("", "aswNearFadeDepth", "0.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float anfd))
-                _aswNearFadeDepth = Math.Clamp(anfd, 0f, 10f);
-            if (float.TryParse(_ini.Get("", "aswFPControllerScale", "0.45"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float afp))
-                _aswFPControllerScale = Math.Clamp(afp, 0f, 3f);
-            if (float.TryParse(_ini.Get("", "aswEdgeFadeWidth", "3.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float aef))
-                _aswEdgeFadeWidth = Math.Clamp(aef, 0f, 10f);
-            if (float.TryParse(_ini.Get("", "aswMVConfidence", "0.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float amc))
-                _aswMVConfidence = Math.Clamp(amc, 0f, 5f);
-            if (float.TryParse(_ini.Get("", "aswMVPixelScale", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float amps))
-                _aswMVPixelScale = Math.Clamp(amps, 0f, 3f);
-            _chkAswAutoNative.Checked = ParseBool(_ini.Get("", "aswAutoNative", "false"));
-            if (float.TryParse(_ini.Get("", "aswAutoEngageFps", "50"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float aengf))
-                _nudAswAutoEngageFps.Value = (decimal)Math.Clamp(aengf, 20f, 90f);
-            _chkAswDebugMode.Checked = _ini.Get("", "aswDebugMode", "0").Trim() == "10";
+            ReadDapaSettings();
             if (float.TryParse(_ini.Get("", "triggerDeadzone", "0.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float tdz))
                 _triggerDeadzone = Math.Clamp(tdz, 0f, 0.5f);
             if (float.TryParse(_ini.Get("", "triggerMax", "1.0"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float tmax))
@@ -7350,27 +7663,19 @@ namespace OpenCompositeConfigurator
                 _nudFsr3MipBiasOffset.Enabled = en;
             }
 
-            // VRS settings
+            // Cross-vendor foveated rendering settings
             _chkVrsFixedEnabled.Checked = ParseBool(_ini.Get("", "vrsEnabled", "false"));
-            _chkVrsEyeTracked.Checked = ParseBool(_ini.Get("", "vrsEyeTracked", "true"));
-            if (float.TryParse(_ini.Get("", "vrsInnerRadius", "0.60"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float vrsIR))
-                _nudVrsInnerRadius.Value = (decimal)Math.Clamp(vrsIR, 0.10f, 1.00f);
-            if (float.TryParse(_ini.Get("", "vrsMidRadius", "0.80"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float vrsMR))
-                _nudVrsMidRadius.Value = (decimal)Math.Clamp(vrsMR, 0.10f, 1.50f);
-            if (float.TryParse(_ini.Get("", "vrsOuterRadius", "1.00"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float vrsOR))
-                _nudVrsOuterRadius.Value = (decimal)Math.Clamp(vrsOR, 0.10f, 1.50f);
-            _chkVrsFavorHorizontal.Checked = ParseBool(_ini.Get("", "vrsFavorHorizontal", "true"));
+            _updatingVrsPreset = true;
+            try
             {
-                bool en = _chkVrsFixedEnabled.Checked || _chkVrsEyeTracked.Checked;
-                _cboVrsPreset.Enabled = en;
-                _nudVrsInnerRadius.Enabled = en;
-                _nudVrsMidRadius.Enabled = en;
-                _nudVrsOuterRadius.Enabled = en;
-                _chkVrsFavorHorizontal.ForeColor = en ? Color.FromArgb(210, 210, 210) : Color.FromArgb(90, 90, 90);
-                _chkVrsFavorHorizontal.AutoCheck = en;
+                var fixedRadii = FoveationProfiles.Read(_ini, false);
+                _nudVrsInnerRadius.Value = fixedRadii.Inner;
+                _nudVrsMidRadius.Value = fixedRadii.Mid;
+                _cboVrsPreset.SelectedIndex = FoveationProfiles.Detect(false, fixedRadii);
             }
-            // Detect which preset matches
-            _cboVrsPreset.SelectedIndex = DetectVrsPreset();
+            finally { _updatingVrsPreset = false; }
+            _chkVrsCompatibilityMode.Checked = ParseBool(_ini.Get("", "vrsCompatibilityMode", "true"));
+            ApplyEyeFoveationSettings(EyeFoveationSettings.Read(_ini));
 
             UpdateTimingLabel();
             _picControllers.Invalidate();
@@ -7401,6 +7706,7 @@ namespace OpenCompositeConfigurator
             }
 
             _ini.Set("keyboard", "shortcutEnabled", _chkShortcutEnabled.Checked ? "true" : "false");
+            _ini.Set("", "logLevel", _chkDiagnosticLogging.Checked ? "debug" : "normal");
 
             var selected = GetSelectedButtons();
             string btnValue = selected.Count > 0 ? string.Join("+", selected) : "left_stick";
@@ -7422,12 +7728,15 @@ namespace OpenCompositeConfigurator
             _ini.Set("keyboard", "displayTilt", _nudDisplayTilt.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("keyboard", "displayOpacity", ((int)_nudDisplayOpacity.Value).ToString());
             _ini.Set("keyboard", "displayScale", ((int)_nudDisplayScale.Value).ToString());
-            _ini.Set("keyboard", "theme", _cmbKbTheme.SelectedIndex switch
-            {
-                1 => "skyui", 2 => "dwemer", 3 => "sovngarde", _ => "parchment"
-            });
+            KeyboardDesignOption? keyboardDesign = _cmbKeyboardDesign.SelectedItem as KeyboardDesignOption;
+            bool parchmentDesign = keyboardDesign is null || keyboardDesign.IsParchment;
+            // Parchment uses the embedded layout. Custom entries are copied to
+            // root/OCUKeyboard.kb during Save and selected through layout=auto.
+            _ini.Set("keyboard", "theme", "parchment");
+            _ini.Set("keyboard", "font", "theme");
+            _ini.Set("keyboard", "layout", parchmentDesign ? "embedded" : "auto");
+            _ini.Set("keyboard", "design", parchmentDesign ? "parchment" : keyboardDesign!.Id);
             _ini.Set("keyboard", "soundsEnabled", _chkSoundsEnabled.Checked ? "true" : "false");
-            _ini.Set("keyboard", "hoverVolume", ((int)_nudHoverVolume.Value).ToString());
             _ini.Set("keyboard", "pressVolume", ((int)_nudPressVolume.Value).ToString());
             _ini.Set("keyboard", "hapticStrength", ((int)_nudKbHapticStrength.Value).ToString());
 
@@ -7447,7 +7756,10 @@ namespace OpenCompositeConfigurator
             _ini.Set("", "hapticStrength", _nudHapticStrength.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "enableHiddenMeshFix", _chkHiddenMesh.Checked ? "true" : "false");
             _ini.Set("", "invertUsingShaders", _chkInvertShaders.Checked ? "true" : "false");
-            _ini.Set("", "dx10Mode", _chkDx10.Checked ? "true" : "false");
+            // DX10 support is not used by Skyrim VR and is intentionally no longer exposed.
+            _ini.Set("", "dx10Mode", "false");
+            _ini.Set("", "preserveControllerProfileOnSleep",
+                _chkPreserveControllerProfileOnSleep.Checked ? "true" : "false");
             _ini.Set("", "enableAudioSwitch", _chkAudioSwitch.Checked ? "true" : "false");
             _ini.Set("", "audioDeviceName", _txtAudioDevice.Text);
 
@@ -7470,7 +7782,10 @@ namespace OpenCompositeConfigurator
                 _ini.Set("", "disableThumbrestTouch", _chkDisableThumbrestTouch.Checked ? "true" : "false");
                 _ini.Set("", "disableTrackPad", _chkDisableTrackpad.Checked ? "true" : "false");
                 _ini.Set("", "enableVRIKKnucklesTrackPadSupport", _chkVRIKKnuckles.Checked ? "true" : "false");
-                _ini.Set("", "enableGpuTiming", _chkGpuTiming.Checked ? "true" : "false");
+            _indexGrip.SaveSettings(_ini);
+                // The old D3D timestamp-query path caused micro-stutter and was
+                // removed. Strip its obsolete setting from older INIs.
+                _ini.Remove("", "enableGpuTiming");
                 _ini.Set("", "combatHapticShield", _chkCombatHapticShield.Checked ? "true" : "false");
                 _ini.Set("", "combatHapticWeapon", _chkCombatHapticWeapon.Checked ? "true" : "false");
                 _ini.Set("", "combatHapticBow", _chkCombatHapticBow.Checked ? "true" : "false");
@@ -7478,6 +7793,7 @@ namespace OpenCompositeConfigurator
                 _ini.Set("", "networkTrackersEnabled", _chkNetTrackersEnabled.Checked ? "true" : "false");
                 _ini.Set("", "cameraLegCalibrationEnabled", _chkCameraLegCalibration.Checked ? "true" : "false");
                 _ini.Set("", "walkInPlaceEnabled", _chkWalkInPlace.Checked ? "true" : "false");
+                SaveTreadmillSettings();
                 _ini.Set("", "walkInPlaceActivation", WalkActivationKey());
                 _ini.Set("", "combatHapticStrength", ((int)_nudCombatHapticStrength.Value).ToString());
                 _ini.Set("", "leftDeadZoneSize", _nudLeftDeadZone.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
@@ -7536,20 +7852,13 @@ namespace OpenCompositeConfigurator
             _ini.Set("", "actorMV", _chkActorMV.Checked ? "true" : "false");
             _ini.Set("", "motionVectorScale", _nudMotionVectorScale.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswEnabled", _chkAswEnabled.Checked ? "true" : "false");
-            _ini.Set("", "aswExperimentalMode", _chkAswExperimentalMode.Checked ? "true" : "false");
-            _ini.Set("", "aswBufferEnabled", _chkAswBufferEnabled.Checked ? "true" : "false");
-            _ini.Set("", "aswUpscalerReset", _chkAswUpscalerReset.Checked ? "true" : "false");
-            _ini.Set("", "aswUpscalerReactiveMask", _chkAswUpscalerReactiveMask.Checked ? "true" : "false");
             _ini.Set("", "aswWarpStrength", _nudAswWarpStrength.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswRotationScale", _nudAswRotationScale.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswTranslationScale", _nudAswTranslationScale.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswDepthScale", _nudAswDepthScale.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswLocoScale", _nudAswLocoScale.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswNearFadeDepth", _aswNearFadeDepth.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-            _ini.Set("", "aswFPControllerScale", _aswFPControllerScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswEdgeFadeWidth", _aswEdgeFadeWidth.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-            _ini.Set("", "aswMVConfidence", _aswMVConfidence.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-            _ini.Set("", "aswMVPixelScale", _aswMVPixelScale.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswAutoNative", _chkAswAutoNative.Checked ? "true" : "false");
             _ini.Set("", "aswAutoEngageFps", _nudAswAutoEngageFps.Value.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "aswDebugMode", _chkAswDebugMode.Checked ? "10" : "0");
@@ -7587,13 +7896,15 @@ namespace OpenCompositeConfigurator
             _ini.Set("", "dlssMipBiasOffset", _nudDlssMipBiasOffset.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             _ini.Set("", "fsr3MipBiasOffset", _nudFsr3MipBiasOffset.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
 
-            // VRS settings (NVIDIA only)
+            // Cross-vendor foveated rendering settings
             _ini.Set("", "vrsEnabled", _chkVrsFixedEnabled.Checked ? "true" : "false");
-            _ini.Set("", "vrsEyeTracked", _chkVrsEyeTracked.Checked ? "true" : "false");
-            _ini.Set("", "vrsInnerRadius", _nudVrsInnerRadius.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-            _ini.Set("", "vrsMidRadius", _nudVrsMidRadius.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-            _ini.Set("", "vrsOuterRadius", _nudVrsOuterRadius.Value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
-            _ini.Set("", "vrsFavorHorizontal", _chkVrsFavorHorizontal.Checked ? "true" : "false");
+            CaptureEyeFoveationSettings().Write(_ini);
+            FoveationProfiles.Write(_ini, false, new(_nudVrsInnerRadius.Value, _nudVrsMidRadius.Value));
+            // Independent profiles supersede the old shared radii after migration.
+            _ini.Remove("", "vrsInnerRadius");
+            _ini.Remove("", "vrsMidRadius");
+            _ini.Set("", "vrsCompatibilityMode", _chkVrsCompatibilityMode.Checked ? "true" : "false");
+            _ini.Remove("", "vrsOuterRadius");
 
             WriteCombosToIni();
             // A dropdown selection is only a preview. Apply Preset owns this
@@ -7671,7 +7982,9 @@ namespace OpenCompositeConfigurator
 
         private void UpdateFormTitle()
         {
-            Text = $"OC Unleashed {_gameName} Configurator";
+            string buildVersion = Assembly.GetExecutingAssembly()
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "";
+            Text = $"OC Unleashed {_gameName} Configurator — {buildVersion}";
         }
 
         // ═══════════════════════════════════════════════════════════════════════
@@ -7681,7 +7994,7 @@ namespace OpenCompositeConfigurator
         private static bool ParseBool(string val)
         {
             val = val.Trim().ToLowerInvariant();
-            return val == "true" || val == "on" || val == "enabled";
+            return val == "true" || val == "on" || val == "enabled" || val == "1" || val == "yes";
         }
 
         private static bool TryParseIniFloat(string val, out float parsed)
@@ -7693,7 +8006,7 @@ namespace OpenCompositeConfigurator
                 out parsed);
         }
 
-        private static Label MakeLabel(string text, int x, int y, int width) => new()
+        private static Label MakeLabel(string text, int x, int y, int width) => new ModernLabel()
         {
             Text = text, Location = new Point(x, y),
             Size = new Size(width, 20), ForeColor = Color.FromArgb(200, 200, 200), AutoSize = false

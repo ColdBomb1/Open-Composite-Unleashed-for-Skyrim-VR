@@ -68,6 +68,48 @@
 ; Default: true
 ;vrsEyeTracked=true
 
+; Foveated-rendering backend: auto, vrs, or rdm. Auto prefers NVIDIA's
+; hardware VRS when available and otherwise uses the cross-vendor D3D11
+; Radial Density Mask backend (AMD/Intel/NVIDIA). Default: auto
+;foveatedBackend=auto
+
+; Fixed-mode compatibility cap. Caps coarse shading at half-rate (2x1/1x2).
+; Existing eye profiles without their own explicit cap inherit this setting.
+; Default: true
+;vrsCompatibilityMode=true
+
+; Moving-eye Performance profile (fresh-install and full-reset default):
+; Center 0.20 / Middle 0.40, rates 1x1 / 2x2 / 4x2, eye half-rate cap off.
+; Older saved profiles keep their explicit values; missing rate keys in an
+; existing profile retain the former 1x1 / 2x1 / 2x2 fallbacks. To select the
+; complete current Performance in an existing INI, set all seven options below.
+;vrsEyeInnerRadius=0.20
+;vrsEyeMidRadius=0.40
+;vrsEyeCustomRates=true
+;vrsEyeCompatibilityMode=false
+;vrsEyeInnerRate=1x1
+;vrsEyeMidRate=2x2
+;vrsEyeOuterRate=4x2
+; Other eye presets (all use custom rates and eye half-rate cap off):
+; Quality:    0.30 / 0.65, rates 1x1 / 1x2 / 2x2
+; Balanced:   0.22 / 0.45, rates 1x1 / 2x2 / 4x2
+; Aggressive: 0.20 / 0.40, rates 1x1 / 2x2 / 4x4
+
+; Fixed-mode radii are independent of the moving-eye profile.
+; Defaults: 0.70 / 0.85. The compatibility cap above still applies.
+;vrsFixedInnerRadius=0.70
+;vrsFixedMidRadius=0.85
+
+; Legacy vrsInnerRadius / vrsMidRadius values, if explicitly present, supply
+; missing radii for both modes. Use the separate fixed/eye keys for new tuning.
+
+; Overlay gaze/foveation ring diagnostics in game. Default: false
+;foveationDebugRings=false
+
+; Choose whether half-rate tiles use 2x1 (true) or 1x2 (false).
+; Default: true
+;vrsFavorHorizontal=true
+
 ; Render the default OpenComposite controller models.
 ; Set to false if you prefer in-game hand models or use a mod like VRIK.
 ; Default: true
@@ -82,6 +124,12 @@
 ; Only matters when renderCustomHands is true.
 ; Default: #4D4D4D  (dark grey)
 ;handColour=#4D4D4D
+
+; Preserve the player's current left/right hand profile, bindings, and model
+; while a controller sleeps or wakes instead of replacing it with a Vive wand.
+; This does not prevent the physical controller from entering power saving.
+; Default: true
+;preserveControllerProfileOnSleep=true
 
 ; Enable controller haptic feedback (vibration).
 ; Default: true
@@ -209,14 +257,17 @@
 
 
 ; ----------------------------------------------------------------------------
-;  INPUT SMOOTHING  (thumbstick movement)
+;  INPUT DROPOUT PROTECTION
 ; ----------------------------------------------------------------------------
 
-; Smooth thumbstick input to reduce jitter during locomotion.
+; Retain the strongest recent controller input to bridge momentary runtime
+; dropouts. This covers sticks, triggers, grips, buttons, and touch states.
+; It does not average or smooth values; releases can linger for the window.
 ; Default: false
 ;enableInputSmoothing=false
 
-; Number of frames to average for input smoothing. Higher = smoother but laggier.
+; Number of recent input samples retained. 3-5 is a practical starting range.
+; Higher values survive longer dropouts but add more release latency.
 ; Only used when enableInputSmoothing is true.
 ; Default: 5
 ;inputWindowSize=5
@@ -355,14 +406,20 @@
 ; Default: true
 ;disableThumbrestTouch=true
 
-; Disable trackpad emulation on thumbstick controllers.
+; Disable Skyrim's legacy upper/lower physical-trackpad click routing.
+; This does not disable or emulate thumbsticks.
 ; Default: false
 ;disableTrackPad=false
 
-; Enable VRIK-compatible Knuckles trackpad support.
-; Only relevant if you use the VRIK mod with Index controllers.
+; Use Index trackpad pressure for VRIK gestures (A-touch), instead of button bindings.
+; VRIK installation alone does not require this. Off allows upper/lower assignments.
 ; Default: false
 ;enableVRIKKnucklesTrackPadSupport=false
+
+; Managed by Configurator custom controller presets: independent Index pad halves.
+; Bits 1/2 = left upper/lower; 4/8 = right upper/lower. Leave at 0 for legacy Menu/A.
+; Do not change manually without the matching controlmapvr.txt assignments.
+;indexTrackpadCustomRegions=0
 
 ; Default text pre-filled in the VR keyboard when it opens.
 ; Default: Adventurer
@@ -371,6 +428,31 @@
 ; Allow unknown OpenVR properties without aborting.
 ; Default: false
 ;admitUnknownProps=false
+
+
+; ----------------------------------------------------------------------------
+;  DAPA — DEFAULT TUNING
+; ----------------------------------------------------------------------------
+; Enabling DAPA uses this baseline without further tuning. These are defaults,
+; not overrides for existing saved values. Runtime motion smoothing/SSW should
+; be off when testing DAPA. Frame timing and short pressure recovery are automatic.
+; DAPA remains opt-in; set true to enable.
+;aswEnabled=false
+;aswWarpStrength=1.00
+;aswRotationScale=1.00
+;aswTranslationScale=0.00
+;aswLocoScale=1.00
+;aswDepthScale=1.00
+;aswNearFadeDepth=0.00
+;aswEdgeFadeWidth=3.00
+; Manual mode: no optional FPS engagement threshold before DAPA can run.
+;aswAutoNative=false
+; Only used when aswAutoNative=true; adjusted for the runtime cadence.
+;aswAutoEngageFps=50
+; Pressure threshold scaled to runtime cadence; 12 ms is the 90 Hz reference.
+;aswEndSpikeMs=12.00
+; No synthetic-frame tint or developer visualizations by default.
+;aswDebugMode=0
 
 
 ; ----------------------------------------------------------------------------
@@ -416,6 +498,10 @@
 ; ============================================================================
 
 [keyboard]
+# Auto loads OCUKeyboard.kb beside openvr_api.dll when a separate keyboard mod
+# supplies it; otherwise OCU uses the embedded keyboard. Use embedded to ignore
+# installed keyboard add-ons, or name a different .kb file explicitly.
+layout=auto
 
 ; Enable the controller shortcut to open a SendInput keyboard anywhere.
 ; Default: true

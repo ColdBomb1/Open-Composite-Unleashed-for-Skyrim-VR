@@ -2,14 +2,17 @@
 #include <RE/B/BSInputDeviceManager.h>
 #include <RE/B/BSInputEventQueue.h>
 #include <RE/B/BSOpenVR.h>
-#include <RE/B/BSEffectShaderMaterial.h>
-#include <RE/B/BSEffectShaderProperty.h>
 #include <RE/B/ButtonEvent.h>
 #include <RE/B/BSVirtualKeyboardDevice.h>
 #include <RE/B/BSWin32VirtualKeyboardDevice.h>
 #include <RE/B/BSTEvent.h>
 #include <RE/B/BookMenu.h>         // Physical book/note model + native menu state
 #include <RE/C/ControlMap.h>
+#include <RE/C/ConfirmAndNameCallback.h>
+#include <RE/F/FxDelegateArgs.h>
+#include "RaceMenuKeyboardRecovery.h"
+#include "MenuSeparationPolicy.h"
+#include "RaceMenuNativeInput.h"
 #include <RE/G/GFxEvent.h>
 #include <RE/G/GFxValue.h>
 // [EXPERIMENTAL — DISABLED] These headers were used by the VR laser→Scaleform
@@ -25,6 +28,7 @@ namespace RE { class GASGlobalContext; } // Forward decl needed by GFxMovieRoot.
 #include <RE/I/IMenu.h>             // Still needed: MenuWatcher accesses IMenu for OC_MENU_ACTIVE
 #include <RE/M/MenuCursor.h>        // Laser cursor pump v2: cursor feedback + visibility (game singleton, NOT Scaleform)
 #include <RE/M/MenuOpenCloseEvent.h>
+#include <RE/M/Misc.h>             // Once-per-session DAPA startup failure message
 #include <RE/N/NiNode.h>            // Laser cursor pump v2: uiNode plane export
 #include <RE/B/BSTriShape.h>        // Actual Scaleform render mesh + model bound
 #include <RE/B/bhkPickData.h>       // Console ref pick: havok ray into the world
@@ -39,7 +43,10 @@ namespace RE { class GASGlobalContext; } // Forward decl needed by GFxMovieRoot.
 #include <RE/N/NiRTTI.h>
 #include <RE/P/PlayerCamera.h>
 #include <RE/P/PlayerCharacter.h>
+#include <RE/B/BSRenderPass.h>
 #include <RE/R/Renderer.h>
+#include <RE/R/RaceSexMenu.h>
+#include <RE/R/RaceSexMenu.h>
 #include <RE/S/State.h>             // Map beam: engine-owned default white texture
 // BSShaderAccumulator: use raw offsets to avoid header dependency issues.
 // VTable REL::VariantID(304459, 254680, 0x18fd880)
@@ -77,6 +84,7 @@ namespace RE { class GASGlobalContext; } // Forward decl needed by GFxMovieRoot.
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <cwchar>
 #include <cstdio>
 #include <fstream>
 #include <initializer_list>
@@ -112,9 +120,20 @@ namespace RE { class GASGlobalContext; } // Forward decl needed by GFxMovieRoot.
 #include "AFWNativeMaterialTrial.h"
 #include "AFWLateColorCapture.h"
 #include "AFWColorClearObserver.h"
+#include "../../../OpenCompositeSkyrimVR/DrvOpenXR/DapaPlayerMaskGpu.h"
+#include "../../../OpenCompositeSkyrimVR/DrvOpenXR/DapaMaskBridge.h"
+#include "DapaVtableSlot.h"
+#include "DapaEngineDraw.h"
+#include "DapaAcceptedDraw.h"
+#include "DapaCsxDraw.h"
+#include "DapaCsxApi.h"
+#include "DapaHiggs.h"
+#include "DapaSpellWheel.h"
+#include "DapaCrossbow.h"
+#include "DapaGeometryOwnership.h"
+#include <RE/B/BSFadeNode.h>
 #include <atomic>
 #pragma comment(lib, "d3dcompiler.lib")
-#include <MinHook.h>
 
 namespace afw_probe { inline afw_fog::TechniqueLease fogTechnique; }
 static std::atomic<bool> g_afwJournalOnly=false;
@@ -314,7 +333,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl OCUAFWNativeHandsExtractDepthV1
 #pragma pack(push, 1)
 struct OCMenuTransform {
 	static constexpr uint32_t MAGIC = 0x54434D4F; // 'OCMT'
-	static constexpr uint32_t VERSION = 5;
+	static constexpr uint32_t VERSION = 6;
 
 	uint32_t magic;           // Must be MAGIC
 	uint32_t version;         // Protocol version
@@ -369,10 +388,11 @@ struct OCMenuTransform {
 	float    roomHmdPos[3];
 	float    roomHmdQuat[4];
 
-	// v4: Skyrim's native MapMenu pointer already resolves mountains and
-	// floating icons. Export its real endpoint so OCU does not flatten the map.
+	// Reserved v6 ABI space. The removed MapMenu bridge used these fields;
+	// retain their layout so mixed-version shared-memory readers fail safely.
 	uint8_t  mapPointerValid;
-	float    mapPointerHitPos[3]; // RoomNode-local OpenXR axes, meters
+	float    mapPointerDistanceMeters;
+	float    mapPointerReserved[2];
 
 	// v5: physical OpenXR hand that owns the published trigger edge.
 	// 0 = left, 1 = right, 0xFF = unavailable/legacy runtime.
@@ -510,13 +530,16 @@ struct OCRenderTargetBridge {
 	// OC compares this against post-FP depth: where depth got closer → FP pixel.
 	uint64_t preFPDepthTexture;        // ID3D11Texture2D* (R24G8_TYPELESS, same size as main DS)
 	uint8_t  preFPDepthCaptured;       // 1 = valid capture for current frame
-	uint8_t  _padPreFP[7];
+	uint8_t  _padPreFP[3];             // [0] = negotiated mask format
+	uint32_t maskAccessGate;          // DAPA mask lifetime/content lease; never spun on
 
 	// FP geometry pointers — BSGeometry* addresses for positively-identified FP draws.
 	// OC reads their worldBound LIVE at WarpFrame time (no stale data).
 	uint64_t fpGeomPointers[16];       // Up to 16 BSGeometry* pointers
 	uint32_t fpGeomCount;              // Number of valid pointers
-	uint32_t _padGeom[3];              // Alignment to 16 bytes
+	uint32_t maskFrameGeneration;     // Nonzero real-frame sequence, protected by maskAccessGate
+	uint32_t maskConflictSerial;      // Atomic contention/failure count
+	uint32_t maskFrameConflictBaseline; // Count before this real frame began
 
 	// FP draw replay — pointer to heap-allocated FPReplayData (same process, read by OC).
 	// Double-buffered: SKSE writes captures, OC reads at warp time.
@@ -538,12 +561,29 @@ struct OCRenderTargetBridge {
 };
 #pragma pack(pop)
 static_assert(sizeof(OCRenderTargetBridge) == 720);
+static_assert(offsetof(OCRenderTargetBridge, maskAccessGate) == 540);
+static_assert(offsetof(OCRenderTargetBridge, maskFrameGeneration) == 676);
+static_assert(offsetof(OCRenderTargetBridge, maskConflictSerial) == 680);
+static_assert(offsetof(OCRenderTargetBridge, maskFrameConflictBaseline) == 684);
+static_assert(offsetof(OCRenderTargetBridge, maskAccessGate) % std::atomic_ref<uint32_t>::required_alignment == 0);
+static_assert(offsetof(OCRenderTargetBridge, maskConflictSerial) % std::atomic_ref<uint32_t>::required_alignment == 0);
 static_assert(offsetof(OCRenderTargetBridge, publishSequence) % alignof(uint32_t) == 0);
 static_assert(offsetof(OCRenderTargetBridge, resourceReaders) % alignof(uint32_t) == 0);
 static_assert(offsetof(OCRenderTargetBridge, afwControlSequence) % alignof(uint32_t) == 0);
 
 namespace
 {
+	std::atomic<bool> g_diagnosticLogging{false};
+	void SyncDiagnosticLogging()
+	{
+		using Query = int (*)();
+		auto module = GetModuleHandleW(L"openvr_api.dll");
+		if (!module) module = GetModuleHandleW(L"vrclient_x64.dll");
+		auto query = module ? reinterpret_cast<Query>(GetProcAddress(module, "OCU_DebugLoggingEnabled")) : nullptr;
+		const bool enabled = query && query() != 0;
+		g_diagnosticLogging.store(enabled, std::memory_order_relaxed);
+		spdlog::set_level(enabled ? spdlog::level::debug : spdlog::level::info);
+	}
 	// =========================================================================
 	// WndProc hook globals
 	// =========================================================================
@@ -572,6 +612,7 @@ namespace
 			permission=reinterpret_cast<afw_ui::PermissionFn>(GetProcAddress(module,afw_ui::PermissionExport));
 		return !permission || !permission(g_pBridge->afwControlSequence);
 	}
+	bool g_bridgeMenuStateObserved = false;
 
 	template <class T>
 	T* RetainBridgeResource(T* a_resource)
@@ -773,18 +814,44 @@ namespace
 		return g_bridgeResources.RetainCopy();
 	}
 
-	bool CaptureBridgeResources(BridgeResourceRefs& o_resources)
+	enum class BridgeResourceCapture
+	{
+		Unavailable,
+		Unchanged,
+		Changed
+	};
+
+	BridgeResourceCapture CaptureBridgeResources(BridgeResourceRefs& o_resources)
 	{
 		auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
 		if (!renderer)
-			return false;
+			return BridgeResourceCapture::Unavailable;
 
 		auto& runtimeData = renderer->GetRuntimeData();
 		auto& mvRT = runtimeData.renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR];
 		auto* d3dDevice = reinterpret_cast<ID3D11Device*>(runtimeData.forwarder);
 		auto* d3dContext = reinterpret_cast<ID3D11DeviceContext*>(runtimeData.context);
 		if (!mvRT.texture || !d3dDevice || !d3dContext)
-			return false;
+			return BridgeResourceCapture::Unavailable;
+
+		auto& depthData = renderer->GetDepthStencilData();
+		auto& mainDepth = depthData.depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kMAIN];
+		{
+			std::lock_guard<std::mutex> lock(g_bridgeResourceMutex);
+			// This runs on the renderer's game thread. Retained published references
+			// prevent address reuse, and a D3D11 resource's descriptor is immutable.
+			// Compare identities before any AddRef/GetDesc work so frequent probes
+			// are just pointer reads while CSX keeps the same render targets.
+			if (g_pBridge && g_pBridge->status == 1 &&
+			    g_bridgeResources.mvTexture == mvRT.texture &&
+			    g_bridgeResources.mvSRV == mvRT.SRV &&
+			    g_bridgeResources.mvUAV == mvRT.UAV &&
+			    g_bridgeResources.depthTexture == mainDepth.texture &&
+			    g_bridgeResources.depthSRV == (mainDepth.texture ? mainDepth.depthSRV : nullptr) &&
+			    g_bridgeResources.d3dDevice == d3dDevice &&
+			    g_bridgeResources.d3dContext == d3dContext)
+				return BridgeResourceCapture::Unchanged;
+		}
 
 		BridgeResourceRefs resources;
 		resources.mvTexture = RetainBridgeResource(mvRT.texture);
@@ -798,8 +865,6 @@ namespace
 		resources.mvWidth = mvDesc.Width;
 		resources.mvHeight = mvDesc.Height;
 
-		auto& depthData = renderer->GetDepthStencilData();
-		auto& mainDepth = depthData.depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kMAIN];
 		if (mainDepth.texture) {
 			resources.depthTexture = RetainBridgeResource(mainDepth.texture);
 			resources.depthSRV = RetainBridgeResource(mainDepth.depthSRV);
@@ -811,7 +876,7 @@ namespace
 		}
 
 		o_resources = std::move(resources);
-		return true;
+		return BridgeResourceCapture::Changed;
 	}
 
 	void RefreshBridgeRenderTargets();
@@ -871,7 +936,7 @@ namespace
 		g_pConsoleLaser->magic = OCConsoleLaserBridge::MAGIC;
 		g_pConsoleLaser->version = OCConsoleLaserBridge::VERSION;
 		g_pConsoleLaser->byteSize = sizeof(OCConsoleLaserBridge);
-		SKSE::log::info("Console laser bridge created: Local\\OpenCompositeConsoleLaser ({} bytes)",
+		SKSE::log::debug("Console laser bridge created: Local\\OpenCompositeConsoleLaser ({} bytes)",
 			sizeof(OCConsoleLaserBridge));
 	}
 
@@ -898,31 +963,39 @@ namespace
 		}
 
 		memset(g_pBridge, 0, sizeof(OCRenderTargetBridge));
+		g_bridgeMenuStateObserved = false;
+		// DataLoaded precedes menu observation. A valid render-resource bridge
+		// must not advertise gameplay until the game-thread menu reconciliation
+		// has observed it. Publish startup protection before the valid header.
+		g_pBridge->isMenuOpen = 1;
+		g_pBridge->_padPreFP[0] = DapaMaskBridge::Format;
+		MemoryBarrier();
 		g_pBridge->magic = OCRenderTargetBridge::MAGIC;
 		g_pBridge->version = OCRenderTargetBridge::VERSION;
 		g_pBridge->byteSize = sizeof(OCRenderTargetBridge);
 		g_pBridge->status = 0; // Not ready yet
-		// Fail closed until menu events confirm that gameplay is active.
-		g_pBridge->isMainMenu = 1;
-		g_pBridge->isLoadingScreen = 1;
+		// isMenuOpen already fails closed until the initial game-thread snapshot.
+		// Named menu flags are populated only from observed menus.
 
 		RefreshBridgeRenderTargets();
 		SKSE::log::info("RT Bridge v3: shared memory Local\\OpenCompositeRenderTargets ({} bytes)",
 			sizeof(OCRenderTargetBridge));
 	}
 
-	// Re-capture the game's MV + depth render target pointers. Render-scale
-	// mods (e.g. Community Shaders VR) destroy and recreate the game's render
-	// targets mid-session ("relatch"); without this refresh the bridge keeps
-	// serving freed texture pointers to the compositor (garbage ASW warps,
-	// flashing, potential use-after-free). Called on the game thread ~1/sec.
+	// Probe the game's MV + depth identities on each scheduled game-thread
+	// refresh. Render-scale mods can replace textures without changing size.
+	// Recapture only a changed set so the bridge stops serving a retained but
+	// obsolete scene texture promptly, without COM churn on unchanged frames.
 	void RefreshBridgeRenderTargets()
 	{
 		if (!g_pBridge)
 			return;
 
 		BridgeResourceRefs resources;
-		if (!CaptureBridgeResources(resources)) {
+		const auto capture = CaptureBridgeResources(resources);
+		if (capture == BridgeResourceCapture::Unchanged)
+			return;
+		if (capture == BridgeResourceCapture::Unavailable) {
 			BridgeResourceRefs unavailable;
 			if (PublishBridgeResources(std::move(unavailable), 2)) {
 				SKSE::log::warn("RT Bridge v3: resources unavailable; publication paused and refresh will retry");
@@ -1218,7 +1291,6 @@ namespace
 		"Journal Menu",
 		"InventoryMenu",
 		"MagicMenu",
-		"MapMenu",
 		"TweenMenu",
 		"ContainerMenu",
 		"BarterMenu",
@@ -1253,6 +1325,7 @@ namespace
 	// inactive tick to distinguish closing and reopening the same menu.
 	std::uint32_t g_menuPlaneGeneration = 0;
 	bool g_statsMenuOpen = false; // StatsMenu opens ON TOP of TweenMenu — laser must go dormant
+	bool g_mapMenuOpen = false; // Native-only exclusion, never an OCU interaction target.
 
 	class MenuInputIntentWatcher : public RE::BSTEventSink<RE::InputEvent*>
 	{
@@ -1340,7 +1413,7 @@ namespace
 				break;
 			}
 		}
-		bool anyActive = topTrackedMenu != nullptr && !g_statsMenuOpen;
+		bool anyActive = topTrackedMenu != nullptr && !g_statsMenuOpen && !g_mapMenuOpen;
 		bool gamePaused = ui->GameIsPaused();
 
 		// Begin write (odd counter = writing)
@@ -1351,9 +1424,18 @@ namespace
 		g_pTransform->mapPointerValid = 0;
 
 		// Allow WASD when ANY menu is active OR game is paused (kPausesGame menu like text boxes)
-		g_pTransform->active = anyActive || gamePaused;
-		SKSE::log::info("  SharedMem write: anyActive={}, gamePaused={}, active={}",
+		g_pTransform->active = anyActive || gamePaused || g_mapMenuOpen;
+		SKSE::log::debug("  SharedMem write: anyActive={}, gamePaused={}, active={}",
 		    anyActive, gamePaused, g_pTransform->active);
+
+		if (g_mapMenuOpen) {
+			// Exclusion sentinel only: the runtime must suppress even a stale
+			// underlying menu or the calibration override. No map plane is exported.
+			strcpy_s(g_pTransform->menuName, "MapMenu");
+			g_pTransform->hasPerspective = false;
+			g_pTransform->updateCounter++;
+			return;
+		}
 
 		if (!anyActive) {
 			g_pTransform->menuName[0] = '\0';
@@ -1383,6 +1465,75 @@ namespace
 		g_pTransform->updateCounter++;
 	}
 
+	// One-time startup snapshot, called only by game-thread maintenance, never
+	// from MenuOpenCloseEvent: IsMenuOpen takes the UI lock held during dispatch.
+	// Main/loading can already be open before our event sink is registered.
+	void ObserveInitialBridgeMenuState()
+	{
+		if (!g_pBridge || g_bridgeMenuStateObserved) return;
+		auto ui = RE::UI::GetSingleton();
+		if (!ui) return;
+		g_pBridge->isMainMenu = ui->IsMenuOpen("Main Menu") ? 1 : 0;
+		g_pBridge->isLoadingScreen = ui->IsMenuOpen("Loading Menu") ? 1 : 0;
+		g_pBridge->isConsoleOpen = ui->IsMenuOpen("Console") ? 1 : 0;
+		g_bridgeMenuStateObserved = true;
+	}
+
+	// Reconcile on the game thread both after menu events and from bridge
+	// maintenance. Bethesda may dispatch a close before its pause count drops;
+	// publishing only during that event can leave foveation/DAPA suspended for
+	// the rest of gameplay. Read only GameIsPaused(), never a menu/movie query
+	// that could take the UI lock held during MenuOpenCloseEvent dispatch.
+	void RefreshMenuActivityFromGameState()
+	{
+		// An unavailable UI singleton cannot prove that gameplay has resumed.
+		// Keep the last active state until a live observation, including startup.
+		static bool lastActive = true;
+		static HWND publishedWindow = nullptr;
+		static bool publishedWindowActive = true;
+
+		auto ui = RE::UI::GetSingleton();
+		const bool trackedMenuActive = !g_activeTrackedMenus.empty();
+		const bool startupMenuActive = g_pBridge && (g_pBridge->isMainMenu ||
+		    g_pBridge->isLoadingScreen || g_pBridge->isConsoleOpen);
+		const bool active = !g_bridgeMenuStateObserved || startupMenuActive ||
+		    trackedMenuActive || (ui ? ui->GameIsPaused() : lastActive);
+		if (active != lastActive)
+			SKSE::log::debug("Menu activity reconciled: active={} tracked={} liveUI={}",
+			    active, trackedMenuActive, ui != nullptr);
+		lastActive = active;
+		g_afwJournalOnly.store(g_activeTrackedMenus.size()==1 &&
+		    g_activeTrackedMenus.contains("Journal Menu") && !g_statsMenuOpen && !g_consoleOpen &&
+		    g_pBridge && !g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen, std::memory_order_release);
+		if(g_pBridge) afw_native_execution::PublishMenus(
+		    g_pBridge->isMainMenu!=0,g_pBridge->isLoadingScreen!=0,active);
+
+		// A paused menu is not necessarily a flat UI panel. Books/notes and
+		// lockpicking have native 3D geometry, as do the map and constellations.
+		// Inspect the complete tracked set so a popup cannot hide an underlying
+		// physical menu. This never changes DAPA/foveation pause protection.
+		ocu_menu_policy::Publish(g_bridgeMenuStateObserved && ui &&
+		    trackedMenuActive && !startupMenuActive && !g_mapMenuOpen && !g_statsMenuOpen &&
+		    !g_activeTrackedMenus.contains("Book Menu") &&
+		    !g_activeTrackedMenus.contains("Lockpicking Menu"));
+
+		// A newly discovered/recreated window needs the current value even when
+		// no menu transition happened. Retry a failed property write next tick.
+		if (g_gameHwnd &&
+		    (g_gameHwnd != publishedWindow || active != publishedWindowActive)) {
+			if (SetPropW(g_gameHwnd, L"OC_MENU_ACTIVE", (HANDLE)(intptr_t)(active ? 1 : 0))) {
+				publishedWindow = g_gameHwnd;
+				publishedWindowActive = active;
+			}
+		}
+
+		// Comparing the shared value also initializes a late/recreated bridge.
+		// Preserve the existing tracked-menu OR pause policy for both foveation
+		// and DAPA; this repairs publication, not which menus are protected.
+		if (g_pBridge && g_pBridge->isMenuOpen != (active ? 1 : 0))
+			g_pBridge->isMenuOpen = active ? 1 : 0;
+	}
+
 	class MenuWatcher : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
 	{
 	public:
@@ -1390,10 +1541,17 @@ namespace
 		    const RE::MenuOpenCloseEvent* a_event,
 		    RE::BSTEventSource<RE::MenuOpenCloseEvent>* /*a_source*/) override
 		{
-			if (!g_gameHwnd || !a_event)
+			if (!a_event)
 				return RE::BSEventNotifyControl::kContinue;
 
 			std::string_view name = a_event->menuName.c_str();
+
+			// Observe lifecycle solely to disable OCU. Never register the map as
+			// an interaction target or inspect its movie, geometry, or native laser.
+			if (name == "MapMenu") {
+				g_mapMenuOpen = a_event->opening;
+				UpdateMenuTransform();
+			}
 
 			// Track specific menus for laser pointer system
 			bool isTracked = false;
@@ -1460,29 +1618,7 @@ namespace
 				}
 			}
 
-			g_afwJournalOnly.store(g_activeTrackedMenus.size()==1 &&
-			    g_activeTrackedMenus.contains("Journal Menu") && !g_statsMenuOpen && !g_consoleOpen &&
-			    g_pBridge && !g_pBridge->isMainMenu && !g_pBridge->isLoadingScreen, std::memory_order_release);
-
-			// Set OC_MENU_ACTIVE for ALL menus (for WASD blocking in OpenComposite)
-			// IsShowingMenus() returns false in SkyrimVR — use tracked menus + GameIsPaused instead
-			auto ui = RE::UI::GetSingleton();
-			if (ui) {
-				bool anyMenuVisible = !g_activeTrackedMenus.empty() || ui->GameIsPaused();
-				SetPropW(g_gameHwnd, L"OC_MENU_ACTIVE",
-				    (HANDLE)(intptr_t)(anyMenuVisible ? 1 : 0));
-				SKSE::log::info("Menu {} {} - active:{} gamePaused:{}",
-				    name, a_event->opening ? "opened" : "closed",
-				    !g_activeTrackedMenus.empty(), ui->GameIsPaused());
-
-				// Update ASW menu flag — when any menu is visible, ASW skips MV
-				// corrections to prevent UI duplication on warp frames.
-				if (g_pBridge)
-					g_pBridge->isMenuOpen = anyMenuVisible ? 1 : 0;
-				if(g_pBridge)
-					afw_native_execution::PublishMenus(
-						g_pBridge->isMainMenu!=0,g_pBridge->isLoadingScreen!=0,anyMenuVisible);
-			}
+			RefreshMenuActivityFromGameState();
 
 			return RE::BSEventNotifyControl::kContinue;
 		}
@@ -1512,6 +1648,13 @@ namespace
 	constexpr float kSkyrimUnitsPerMeter = 69.99125f;
 
 	std::atomic<bool> g_laserPumpRunning{ false };
+	// The scheduler runs independently from Skyrim's main thread. Never allow it
+	// to queue another copy of a game-thread job while the previous copy is still
+	// waiting or executing. A blocked Scaleform/menu frame otherwise accumulates
+	// hundreds of stale pumps, producing the reported multi-second menu stalls.
+	std::atomic<bool> g_laserPumpTaskPending{ false };
+	std::atomic<bool> g_consolePickTaskPending{ false };
+	std::atomic<bool> g_renderTargetRefreshTaskPending{ false };
 
 	// Skyrim (X right, Y forward, Z up) -> OpenXR floor space (X right, Y up, Z back)
 	inline void MapSkyrimToXr(const RE::NiPoint3& s, float out[3])
@@ -1629,7 +1772,7 @@ namespace
 	{
 		auto pending = [logDiagnostics](const char* reason) {
 			if (logDiagnostics)
-				SKSE::log::info("LASER plane pending: {}", reason);
+				SKSE::log::debug("LASER plane pending: {}", reason);
 			return false;
 		};
 
@@ -1864,11 +2007,10 @@ namespace
 			}
 		}
 
-		// The native map shaft stays in Skyrim's scene graph and is recolored by
-		// LaserCursorPumpOnce. UIPointerGeo is not consistently parented beneath
-		// RoomNode, so exporting a reconstructed endpoint can put an OpenXR visual
-		// on the wrong axis. Keep the legacy field explicitly invalid.
+		// MapMenu is a hard native bypass. These retained ABI fields are always
+		// cleared; OCU never reads its pointer geometry or publishes map depth.
 		g_pTransform->mapPointerValid = 0;
+		g_pTransform->mapPointerDistanceMeters = 0.0f;
 
 		// Plane extents from the node's bounding sphere. The plane geometry
 		// ('In World UI Quad Geometry') is a 16:9 quad (verified live: local
@@ -1901,15 +2043,15 @@ namespace
 			                    (bookIsNote ? "note-model-world" : "book-model-world")) :
 			    (dialogueOpen ? (coherentGeometry ? "dialogue-geometry-local" : "dialogue-geometry-world") :
 			                    (coherentGeometry ? "geometry-local" : "world-fallback"));
-			SKSE::log::info("LASER live-plane source={} world center({:.2f},{:.2f},{:.2f}) r={:.2f} uiFrame={} roomFrame={}",
+			SKSE::log::debug("LASER live-plane source={} world center({:.2f},{:.2f},{:.2f}) r={:.2f} uiFrame={} roomFrame={}",
 			    planeSource,
 			    fallbackPlaneObject->worldBound.center.x, fallbackPlaneObject->worldBound.center.y,
 			    fallbackPlaneObject->worldBound.center.z, fallbackPlaneObject->worldBound.radius,
 			    fallbackPlaneObject->lastUpdatedFrameCounter, roomNode->lastUpdatedFrameCounter);
-			SKSE::log::info("LASER live plane app-space pos({:.3f},{:.3f},{:.3f}) quat({:.3f},{:.3f},{:.3f},{:.3f}) size {:.3f}x{:.3f}m",
+			SKSE::log::debug("LASER live plane app-space pos({:.3f},{:.3f},{:.3f}) quat({:.3f},{:.3f},{:.3f},{:.3f}) size {:.3f}x{:.3f}m",
 			    posXr[0], posXr[1], posXr[2], quat[0], quat[1], quat[2], quat[3], widthM, heightM);
 			if (g_pTransform->roomHmdValid) {
-				SKSE::log::info("LASER RoomNode HMD pos({:.3f},{:.3f},{:.3f}) quat({:.3f},{:.3f},{:.3f},{:.3f})",
+				SKSE::log::debug("LASER RoomNode HMD pos({:.3f},{:.3f},{:.3f}) quat({:.3f},{:.3f},{:.3f},{:.3f})",
 				    g_pTransform->roomHmdPos[0], g_pTransform->roomHmdPos[1], g_pTransform->roomHmdPos[2],
 				    g_pTransform->roomHmdQuat[0], g_pTransform->roomHmdQuat[1],
 				    g_pTransform->roomHmdQuat[2], g_pTransform->roomHmdQuat[3]);
@@ -1917,18 +2059,18 @@ namespace
 			// First-level children of uiNode — identifies the actual menu geometry
 			if (bookOpen && bookMenu) {
 				auto& bookData = bookMenu->GetRuntimeData();
-				SKSE::log::info("LASER BookMenu isNote={} initialized={} startAnimating={} model='{}' bound r={:.2f}",
+				SKSE::log::debug("LASER BookMenu isNote={} initialized={} startAnimating={} model='{}' bound r={:.2f}",
 				    bookData.isNote, bookData.bookInitialized, bookData.startAnimating,
 				    bookModel->name.c_str(), bookModel->worldBound.radius);
 				if (auto* textGeo = bookData.pageTextGeo.get()) {
-					SKSE::log::info("LASER BookMenu PageText template '{}' center({:.2f},{:.2f},{:.2f}) r={:.2f} culled={}",
+					SKSE::log::debug("LASER BookMenu PageText template '{}' center({:.2f},{:.2f},{:.2f}) r={:.2f} culled={}",
 					    textGeo->name.c_str(), textGeo->worldBound.center.x, textGeo->worldBound.center.y,
 					    textGeo->worldBound.center.z, textGeo->worldBound.radius, textGeo->GetAppCulled());
 				}
 			} else if (uiNode) {
 				for (auto& child : uiNode->GetChildren()) {
 					if (child) {
-						SKSE::log::info("LASER uiNode child '{}' bound r={:.2f} culled={}",
+						SKSE::log::debug("LASER uiNode child '{}' bound r={:.2f} culled={}",
 						    child->name.c_str(), child->worldBound.radius, child->GetAppCulled());
 					}
 				}
@@ -1963,7 +2105,7 @@ namespace
 		    1.0f, 0.0f, action);
 		queue->AddButtonEvent(RE::INPUT_DEVICE::kKeyboard, 0, static_cast<std::int32_t>(key),
 		    0.0f, 0.06f, action);
-		SKSE::log::info("LASER BookMenu native action={} key=0x{:X}", actionName, key);
+		SKSE::log::debug("LASER BookMenu native action={} key=0x{:X}", actionName, key);
 		return true;
 	}
 
@@ -1983,7 +2125,7 @@ namespace
 				RE::GFxValue arg;
 				arg.SetNumber(static_cast<double>(selection));
 				if (movie.Invoke("_root.TweenMenu_mc.onInputRectClick", nullptr, &arg, 1)) {
-					SKSE::log::info("LASER Tween semantic ACTIVATE selection={} ({})",
+					SKSE::log::debug("LASER Tween semantic ACTIVATE selection={} ({})",
 					    selection, selection == 1 ? "Skills" : selection == 2 ? "Magic" :
 					    selection == 3 ? "Items" : "Map");
 					return true;
@@ -2306,7 +2448,145 @@ namespace
 		return false;
 	}
 
-	bool GetRaceMenuButtonPanelTarget(RE::GFxValue& buttonPanel, float rootX,
+	// FxDelegateArgs contains only the semantic parameters. The response ID is
+	// separate, exactly as FxDelegate::Callback strips it off GameDelegate calls.
+	bool InvokeNativeMenuCallback(RE::IMenu& menu, RE::GFxMovieView& movie,
+	    const char* method, const RE::GFxValue* values, std::uint32_t count)
+	{
+		if (menu.uiMovie.get() != &movie || !menu.fxDelegate)
+			return false;
+		const auto* entry = menu.fxDelegate->callbacks.GetAlt(method);
+		if (!entry || !entry->handler || !entry->callback)
+			return false;
+		// Keep the owner alive if the callback closes its menu synchronously.
+		auto owner = entry->handler;
+		const auto callback = entry->callback;
+		RE::GFxValue responseID;
+		responseID.SetNumber(0.0);
+		RE::FxDelegateArgs args(responseID, owner.get(), &movie, values, count);
+		callback(args);
+		return true;
+	}
+
+	ocu::RaceMenuKeyboardRecovery g_raceKeyboardRecovery;
+	// Only our semantic laser click sets this; native controller confirmations
+	// continue through the game's callback without any recovery being armed.
+	thread_local bool g_laserMessageBoxDispatch = false;
+	using ConfirmAndNameRun = void (*)(RE::ConfirmAndNameCallback*, RE::IMessageBoxCallback::Message);
+	ConfirmAndNameRun g_originalConfirmAndNameRun = nullptr;
+	thread_local RE::FxDelegateHandler::CallbackFn* g_observedRaceKeyboardCallback = nullptr;
+	thread_local bool g_raceNativeKeyboardRequested = false;
+
+	void ObserveRaceNativeKeyboard(const RE::FxDelegateArgs& args)
+	{
+		g_raceNativeKeyboardRequested = true;
+		g_raceKeyboardRecovery.NativeRequest(reinterpret_cast<std::uintptr_t>(args.GetMovie()));
+		if (auto* callback = g_observedRaceKeyboardCallback)
+			callback(args);
+	}
+
+	void HookedConfirmAndName(RE::ConfirmAndNameCallback* self, RE::IMessageBoxCallback::Message message)
+	{
+		auto* ui = RE::UI::GetSingleton();
+		auto menu = ui ? ui->GetMenu("RaceSex Menu") : nullptr;
+		if (!g_laserMessageBoxDispatch || message != RE::IMessageBoxCallback::Message::kUnk0 ||
+		    !menu || menu.get() != self->menu || !menu->uiMovie || !menu->fxDelegate) {
+			g_originalConfirmAndNameRun(self, message);
+			return;
+		}
+		auto movie = menu->uiMovie;
+		auto delegate = menu->fxDelegate;
+		g_raceKeyboardRecovery.ConfirmAccepted(
+		    reinterpret_cast<std::uintptr_t>(movie.get()), GetTickCount64());
+
+		// The native VR route invokes ShowVirtualKeyboard directly, bypassing
+		// BSVirtualKeyboardDevice::Start. Observe that actual callback while the
+		// confirmation runs. This can merely arm a deferred Accept-release:
+		// observing it must not consume the keyboard recovery state.
+		auto* keyboard = delegate->callbacks.GetAlt("ShowVirtualKeyboard");
+		auto* originalKeyboard = keyboard ? keyboard->callback : nullptr;
+		auto* previousObserver = g_observedRaceKeyboardCallback;
+		g_observedRaceKeyboardCallback = originalKeyboard;
+		g_raceNativeKeyboardRequested = false;
+		if (keyboard && originalKeyboard)
+			keyboard->callback = ObserveRaceNativeKeyboard;
+		const bool onStack = menu->OnStack();
+		g_originalConfirmAndNameRun(self, message);
+		// Re-resolve after the callback: registering an AS handler may rehash it.
+		keyboard = delegate->callbacks.GetAlt("ShowVirtualKeyboard");
+		if (keyboard && keyboard->callback == ObserveRaceNativeKeyboard)
+			keyboard->callback = originalKeyboard;
+		g_observedRaceKeyboardCallback = previousObserver;
+		SKSE::log::info("RACEMENU laser naming confirmed onStack={} nativeKeyboardRequested={}",
+		    onStack, g_raceNativeKeyboardRequested);
+	}
+
+	void RecoverRaceMenuKeyboard(RE::UI& ui, bool canInspect)
+	{
+		// A modal can temporarily change the native stack flags. The open/close
+		// event lifetime is authoritative for discarding an accepted request.
+		if (!g_activeTrackedMenus.contains("RaceSex Menu")) {
+			g_raceKeyboardRecovery = {};
+			return;
+		}
+		// Do not inspect a movie behind another modal, MapMenu, or StatsMenu.
+		if (!canInspect || ui.IsMenuOpen("MessageBoxMenu"))
+			return;
+		auto menu = ui.GetMenu<RE::RaceSexMenu>();
+		if (!menu || !menu->uiMovie)
+			return;
+		auto movie = menu->uiMovie;
+		RE::GFxValue panel, textEntry, enabled;
+		const bool desktopNaming = GetRaceMenuPanel(*movie, panel) &&
+		    panel.GetMember("textEntry", &textEntry) &&
+		    (textEntry.IsObject() || textEntry.IsDisplayObject()) &&
+		    textEntry.GetMember("enabled", &enabled) && enabled.IsBool() &&
+		    enabled.GetBool() && DisplayObjectIsUsable(textEntry);
+		bool keyboardBusy;
+		{
+			std::lock_guard<std::mutex> lock(g_callbackMutex);
+			keyboardBusy = g_waitingForKeyboard;
+		}
+		keyboardBusy = keyboardBusy || (g_gameHwnd &&
+		    GetPropW(g_gameHwnd, L"OC_KB_ACTIVE") != nullptr);
+		if (!g_raceKeyboardRecovery.Observe(reinterpret_cast<std::uintptr_t>(movie.get()),
+		        desktopNaming, keyboardBusy, g_pTransform->laserTriggerHeld != 0,
+		        GetTickCount64()))
+			return;
+
+		// In Skyrim VR, ShowVirtualKeyboard arms a flag. RaceSexMenu's
+		// ProcessButton opens the overlay only when it sees Accept released.
+		// The laser's atomic MessageBox click consumes that physical gesture,
+		// leaving the flag armed indefinitely. Finish the native handoff once,
+		// after physical release and with the confirmation modal gone.
+		// If the normal native release already ran, the flag is clear and this
+		// targeted release is a no-op, including while its overlay is queued.
+		const bool nativeRequestObserved = g_raceKeyboardRecovery.NativeRequestObserved();
+		const bool dispatched = nativeRequestObserved || InvokeNativeMenuCallback(
+		    *menu, *movie, "ShowVirtualKeyboard", nullptr, 0);
+		auto* events = RE::UserEvents::GetSingleton();
+		auto* handler = menu->AsMenuEventHandler();
+		bool nativeHandlerAccepted = false;
+		if (dispatched && events && handler) {
+			// Deliver directly to this naming handler. No global input queue,
+			// mouse coordinates, controller press, or click on the editor.
+			auto* release = RE::ButtonEvent::Create(
+			    RE::INPUT_DEVICE::kKeyboard, events->accept, 0, 0.0f, 0.01f);
+			if (release) {
+				// CommonLib's ordinary virtual call targets flat slot 5, a
+				// no-op in VR. Use the actual VR button-handler slot (8).
+				nativeHandlerAccepted = ocu::DispatchRaceMenuButton(handler, release);
+				// Create uses Skyrim's allocator; release its string before free.
+				release->SetUserEvent(RE::BSFixedString());
+				RE::free(release);
+			}
+		}
+		SKSE::log::info("RACEMENU naming release v4 desktopNaming={} nativeRequestObserved={} nativeCallback={} nativeHandlerAccepted={}",
+		    desktopNaming, nativeRequestObserved, dispatched, nativeHandlerAccepted);
+	}
+
+	bool GetRaceMenuButtonPanelTarget(RE::GFxMovieView& movie,
+	    RE::GFxValue& buttonPanel, float rootX,
 	    float rootY, int indexBase, RaceMenuLaserTarget& target,
 	    std::uint32_t maxButtons = 16)
 	{
@@ -2324,7 +2604,11 @@ namespace
 			RE::GFxValue button;
 			if (!buttons.GetElement(i, &button) || !DisplayObjectIsUsable(button))
 				continue;
-			if (DisplayObjectHitAtRootPoint(button, rootX, rootY)) {
+			// RaceMenu VR's dynamically-created buttons often have visible bounds but
+			// no dependable AS2 hitTest area. Accept either source so the final
+			// character-name Accept/Cancel buttons can be targeted by the VR laser.
+			if (DisplayObjectGeometryHitAtRootPoint(
+			        movie, button, rootX, rootY)) {
 				target.kind = RaceMenuLaserTargetKind::kButton;
 				target.index = indexBase + static_cast<int>(i);
 				target.owner = buttonPanel;
@@ -2883,7 +3167,7 @@ namespace
 			RE::GFxValue buttonPanel;
 			if (dialog.GetMember("buttonPanel", &buttonPanel) &&
 			    GetRaceMenuButtonPanelTarget(
-			        buttonPanel, rootX, rootY, 300, target)) {
+			        movie, buttonPanel, rootX, rootY, 300, target)) {
 				return true;
 			}
 
@@ -2899,6 +3183,27 @@ namespace
 		RE::GFxValue panel;
 		if (!GetRaceMenuPanel(movie, panel))
 			return false;
+
+		// Character naming is a modal TextEntryField layered over every RaceMenu
+		// mode. Resolve it before mode-specific controls: the selected mode can be
+		// stale while this field is visible. Store the TextEntryField itself as the
+		// owner so activation can invoke its documented onAccept/onCancel methods.
+		RE::GFxValue textEntry;
+		if (panel.GetMember("textEntry", &textEntry) &&
+		    (textEntry.IsObject() || textEntry.IsDisplayObject()) &&
+		    DisplayObjectIsUsable(textEntry)) {
+			RE::GFxValue buttonPanel;
+			if (textEntry.GetMember("buttonPanel", &buttonPanel) &&
+			    GetRaceMenuButtonPanelTarget(
+			        movie, buttonPanel, rootX, rootY, 500, target)) {
+				target.owner = textEntry;
+				return true;
+			}
+			target.kind = RaceMenuLaserTargetKind::kNone;
+			target.owner = textEntry;
+			target.clip = textEntry;
+			return true;
+		}
 
 		// ModeSwitcher is authoritative. Read its already-published fields directly
 		// instead of invoking AS2 while RaceMenu may still be initializing categories.
@@ -3001,7 +3306,7 @@ namespace
 					    (!buttonPanel.IsObject() && !buttonPanel.IsDisplayObject())) {
 						continue;
 					}
-					if (GetRaceMenuButtonPanelTarget(buttonPanel, rootX, rootY,
+					if (GetRaceMenuButtonPanelTarget(movie, buttonPanel, rootX, rootY,
 					        static_cast<int>(panelIndex * 100), target)) {
 						return true;
 					}
@@ -3031,28 +3336,12 @@ namespace
 			RE::GFxValue buttonPanel;
 			if (makeupPanel.GetMember("buttonPanel", &buttonPanel) &&
 			    GetRaceMenuButtonPanelTarget(
-			        buttonPanel, rootX, rootY, 400, target)) {
+			        movie, buttonPanel, rootX, rootY, 400, target)) {
 				return true;
 			}
 			target.kind = RaceMenuLaserTargetKind::kNone;
 			target.owner = makeupPanel;
 			target.clip = makeupPanel;
-			return true;
-		}
-
-		RE::GFxValue textEntry;
-		if (!sculptModeSelected && panel.GetMember("textEntry", &textEntry) &&
-		    (textEntry.IsObject() || textEntry.IsDisplayObject()) &&
-		    DisplayObjectIsUsable(textEntry)) {
-			RE::GFxValue buttonPanel;
-			if (textEntry.GetMember("buttonPanel", &buttonPanel) &&
-			    GetRaceMenuButtonPanelTarget(
-			        buttonPanel, rootX, rootY, 500, target)) {
-				return true;
-			}
-			target.kind = RaceMenuLaserTargetKind::kNone;
-			target.owner = textEntry;
-			target.clip = textEntry;
 			return true;
 		}
 
@@ -3068,13 +3357,13 @@ namespace
 			    (bottomBar.IsObject() || bottomBar.IsDisplayObject()) &&
 			    bottomBar.GetMember("staticPanel", &staticPanel) &&
 			    GetRaceMenuButtonPanelTarget(
-			        staticPanel, rootX, rootY, 600, target)) {
+			        movie, staticPanel, rootX, rootY, 600, target)) {
 				return true;
 			}
 			RE::GFxValue navPanel;
 			if (vertexEditor.GetMember("navPanel", &navPanel) &&
 			    GetRaceMenuButtonPanelTarget(
-			        navPanel, rootX, rootY, 620, target, 1)) {
+			        movie, navPanel, rootX, rootY, 620, target, 1)) {
 				return true;
 			}
 
@@ -3180,7 +3469,7 @@ namespace
 			RE::GFxValue navPanel;
 			if (cameraEditor.GetMember("navPanel", &navPanel) &&
 			    GetRaceMenuButtonPanelTarget(
-			        navPanel, rootX, rootY, 700, target, 1)) {
+			        movie, navPanel, rootX, rootY, 700, target, 1)) {
 				return true;
 			}
 		}
@@ -3191,7 +3480,7 @@ namespace
 			RE::GFxValue navPanel;
 			if (presetEditor.GetMember("navPanel", &navPanel) &&
 			    GetRaceMenuButtonPanelTarget(
-			        navPanel, rootX, rootY, 720, target)) {
+			        movie, navPanel, rootX, rootY, 720, target)) {
 				return true;
 			}
 			RE::GFxValue itemList;
@@ -3244,7 +3533,7 @@ namespace
 		RE::GFxValue navPanel;
 		if (panel.GetMember("navPanel", &navPanel) &&
 		    GetRaceMenuButtonPanelTarget(
-		        navPanel, rootX, rootY, 800, target)) {
+		        movie, navPanel, rootX, rootY, 800, target)) {
 			return true;
 		}
 
@@ -3612,6 +3901,14 @@ namespace
 	{
 		HoverRaceMenuLaserTarget(target);
 		if (target.kind == RaceMenuLaserTargetKind::kButton) {
+			// RaceMenu VR's final name dialog owns the semantic callbacks; invoke
+			// those directly instead of relying on mouse handlers that the VR SWF
+			// does not consistently publish for these two buttons.
+			if (target.index == 500 || target.index == 501) {
+				const char* method = target.index == 500 ? "onAccept" : "onCancel";
+				if (target.owner.Invoke(method, nullptr, nullptr, 0))
+					return true;
+			}
 			std::array<RE::GFxValue, 3> args;
 			args[0].SetNumber(0.0); // controller index
 			args[1].SetNumber(0.0); // mouse source
@@ -3679,6 +3976,8 @@ namespace
 		return true;
 	}
 
+#include "MCMLaser.inl"
+
 	bool ResolveMCMScrollTarget(RE::GFxMovieView& movie, float viewportX,
 	    float viewportY, bool& listHit, RE::GFxValue& scrollBar)
 	{
@@ -3688,15 +3987,8 @@ namespace
 		// SkyUI's MCM is an overlay inside Journal Menu. Its ConfigPanel object
 		// exists even while the ordinary Journal is visible, so require positive
 		// proof that the Journal fader has yielded before claiming its lists.
-		if (JournalMainFaderIsInteractive(movie))
-			return false;
-
 		RE::GFxValue panel;
-		if (!movie.GetVariable(&panel, "_root.ConfigPanelFader.configPanel") ||
-		    (!panel.IsObject() && !panel.IsDisplayObject())) {
-			return false;
-		}
-		if (!DisplayObjectIsUsable(panel))
+		if (!GetReadyMCMPanel(movie, panel))
 			return false;
 
 		float rootX = 0.0f;
@@ -3713,8 +4005,7 @@ namespace
 		for (const char* listMember : listMembers) {
 			RE::GFxValue list;
 			if (!panel.GetMember(listMember, &list) ||
-			    (!list.IsObject() && !list.IsDisplayObject()) ||
-			    !DisplayObjectIsUsable(list)) {
+			    !MCMListAcceptsInput(list)) {
 				continue;
 			}
 
@@ -3859,7 +4150,7 @@ namespace
 			SendGFxKeyPulse(movie, action == JournalSystemConfirmAction::kAccept ?
 			    RE::GFxKey::kReturn : RE::GFxKey::kTab);
 		}
-		SKSE::log::info("LASER Journal System confirmation {} via {}",
+		SKSE::log::debug("LASER Journal System confirmation {} via {}",
 		    action == JournalSystemConfirmAction::kAccept ? "YES" : "NO",
 		    invoked ? "SystemPage handler" : "key fallback");
 		return true;
@@ -3873,13 +4164,75 @@ namespace
 	// back and forth naturally.
 	bool RepairJournalSystemFocus(RE::GFxMovieView& movie, int systemState)
 	{
-		RE::GFxValue stateArg;
-		stateArg.SetNumber(static_cast<double>(systemState));
-		return movie.Invoke(
-		           "_root.QuestJournalFader.Menu_mc.SystemFader.Page_mc.UpdateStateFocus",
-		           nullptr, &stateArg, 1) ||
-		    movie.Invoke("_root.Menu_mc.SystemFader.Page_mc.UpdateStateFocus",
-		        nullptr, &stateArg, 1);
+		const char* target = nullptr;
+		switch (systemState) {
+		case 0: target = "CategoryList"; break;
+		case 1: case 14: case 15: target = "SaveLoadListHolder.List_mc"; break;
+		case 2: case 5: case 7: case 9: case 10: target = "ConfirmPanel"; break;
+		case 3: target = "SettingsList"; break;
+		case 4: target = "OptionsListsPanel.OptionsLists.List_mc"; break;
+		case 6: target = "MappingList"; break;
+		case 8: target = "PCQuitList"; break;
+		case 11: target = "HelpList"; break;
+		case 12: target = "HelpText"; break;
+		default: return false; // Includes the transitioning state.
+		}
+		int tab = -1, currentState = -1;
+		if (!JournalMainFaderIsInteractive(movie) ||
+		    !GetNumberVariable(movie, "_root.QuestJournalFader.Menu_mc.iCurrentTab",
+		        "_root.Menu_mc.iCurrentTab", tab) || tab != 2 ||
+		    !GetNumberVariable(movie,
+		        "_root.QuestJournalFader.Menu_mc.SystemFader.Page_mc.iCurrentState",
+		        "_root.Menu_mc.SystemFader.Page_mc.iCurrentState", currentState) ||
+		    currentState != systemState)
+			return false;
+		for (const char* path : { "_root.QuestJournalFader.Menu_mc.SystemFader.Page_mc",
+		         "_root.Menu_mc.SystemFader.Page_mc" }) {
+			RE::GFxValue page, clip;
+			if (!movie.GetVariable(&page, path) || !page.IsDisplayObject() ||
+			    !DisplayObjectIsUsable(page))
+				continue;
+			for (const char* flag : { "pageWasEnded", "bMenuClosing", "bSavingSettings" }) {
+				RE::GFxValue value;
+				if (page.GetMember(flag, &value) && value.IsBool() && value.GetBool())
+					return false;
+			}
+			const std::string targetPath = std::string(path) + "." + target;
+			if (!movie.GetVariable(&clip, targetPath.c_str()) || !clip.IsDisplayObject() ||
+			    !DisplayObjectIsUsable(clip))
+				return false;
+			RE::GFxValue stateArg, result;
+			stateArg.SetNumber(static_cast<double>(systemState));
+			return page.Invoke("UpdateStateFocus", &result, &stateArg, 1);
+		}
+		return false;
+	}
+
+	std::atomic<std::uint64_t> g_journalFocusRequestSerial{ 0 };
+
+	void CancelJournalSystemFocusRepair()
+	{
+		g_journalFocusRequestSerial.fetch_add(1, std::memory_order_acq_rel);
+	}
+
+	// General game tasks may overlap Scaleform advancement. Perform this focus
+	// mutation on SKSE's UI queue and revalidate the retained movie and state.
+	void QueueJournalSystemFocusRepair(RE::GPtr<RE::GFxMovieView> movie, int state)
+	{
+		const auto serial = g_journalFocusRequestSerial.fetch_add(1,
+		    std::memory_order_acq_rel) + 1;
+		SKSE::GetTaskInterface()->AddUITask([movie, state, serial]() {
+			if (serial != g_journalFocusRequestSerial.load(std::memory_order_acquire))
+				return;
+			auto* ui = RE::UI::GetSingleton();
+			if (!ui || !ui->IsMenuOpen("Journal Menu"))
+				return;
+			auto menu = ui->GetMenu("Journal Menu");
+			if (!menu || !movie || menu->uiMovie.get() != movie.get())
+				return;
+			const bool repaired = RepairJournalSystemFocus(*movie, state);
+			SKSE::log::debug("MENU Journal System state={} UI focus repair={}", state, repaired);
+		});
 	}
 
 	// StatsPage's right-hand scrollbar deliberately assigns Scaleform focus to
@@ -4134,17 +4487,20 @@ namespace
 		if (buttonIndex < 0)
 			return false;
 
-		char primaryPath[160]{};
-		char fallbackPath[160]{};
-		std::snprintf(primaryPath, sizeof(primaryPath),
-		    "_root.MessageMenu.Buttons.Button%d", buttonIndex);
-		std::snprintf(fallbackPath, sizeof(fallbackPath),
-		    "_root.MessageMenu.ButtonContainer.Button%d", buttonIndex);
 		RE::GFxValue button;
-		if ((!movie.GetVariable(&button, primaryPath) ||
-		        (!button.IsObject() && !button.IsDisplayObject())) &&
-		    (!movie.GetVariable(&button, fallbackPath) ||
-		        (!button.IsObject() && !button.IsDisplayObject()))) {
+		bool found = false;
+		// Match all four hierarchies supported by hit testing.
+		for (const char* parent : { "_root.MessageMenu.Buttons", "_root.MessageMenu.ButtonContainer",
+		         "_root.Menu_mc.Buttons", "_root.Menu_mc.ButtonContainer" }) {
+			char path[160]{};
+			std::snprintf(path, sizeof(path), "%s.Button%d", parent, buttonIndex);
+			if (movie.GetVariable(&button, path) &&
+			    (button.IsObject() || button.IsDisplayObject())) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
 			return false;
 		}
 
@@ -4160,21 +4516,25 @@ namespace
 			    movie.Invoke("Selection.setFocus", nullptr, focusArgs.data(), 1);
 		}
 		if (!activate) {
-			SKSE::log::info("LASER MessageBox FOCUS button={} result={}",
+			SKSE::log::debug("LASER MessageBox FOCUS button={} result={}",
 			    buttonIndex, focused);
 			return focused;
 		}
 
-		// VRMessageBox replaces Button.handlePress with an empty function, so a
-		// synthetic Return can play the focused sound without reaching buttonPress.
-		// Its ClickCallback is the canonical mouse route into GameDelegate.
-		RE::GFxValue event;
-		movie.CreateObject(&event);
-		event.SetMember("target", button);
-		const bool invoked = movie.Invoke("_root.MessageMenu.ClickCallback",
-		    nullptr, &event, 1);
-		SKSE::log::info("LASER MessageBox {} button={} focus={} callback={}",
-		    activate ? "ACTIVATE" : "FOCUS", buttonIndex, focused, invoked);
+		// VRMessageBox.ClickCallback only parses ButtonN._name then forwards N to
+		// buttonPress. Supply the already resolved index directly; an AS Invoke
+		// success alone does not establish that the native callback was reached.
+		auto* ui = RE::UI::GetSingleton();
+		auto menu = ui ? ui->GetMenu("MessageBoxMenu") : nullptr;
+		RE::GFxValue index;
+		index.SetNumber(static_cast<double>(buttonIndex));
+		const bool previousLaserDispatch = g_laserMessageBoxDispatch;
+		g_laserMessageBoxDispatch = true;
+		const bool invoked = menu && InvokeNativeMenuCallback(
+		    *menu, movie, "buttonPress", &index, 1);
+		g_laserMessageBoxDispatch = previousLaserDispatch;
+		SKSE::log::info("LASER MessageBox ACTIVATE button={} focus={} nativeCallback={}",
+		    buttonIndex, focused, invoked);
 		return invoked;
 	}
 
@@ -4471,13 +4831,15 @@ namespace
 		if (!equipInvoked)
 			return false;
 
-		SKSE::log::info("LASER selected-row ACTIVATE menu='{}' layout={} index={} hand={} slot={}",
+		SKSE::log::debug("LASER selected-row ACTIVATE menu='{}' layout={} index={} hand={} slot={}",
 		    menuName, skyUiLayout ? "SkyUI" : "vanilla",
 		    static_cast<int>(selectedIndex.GetNumber()),
 		    laserHand == 0 ? "LEFT" : (laserHand == 1 ? "RIGHT" : "UNKNOWN"),
 		    static_cast<int>(equipSlot));
 		return true;
 	}
+
+	#include "LaserMenuHit.inl"
 
 	// Game-thread pump body. Scheduled by the scheduler thread below.
 	void LaserCursorPumpOnce()
@@ -4487,6 +4849,7 @@ namespace
 
 		// State that persists across pump ticks (game thread only)
 		static uint32_t s_lastFrameSeq = 0;
+		static uint32_t s_lastPumpedMenuGeneration = 0xFFFFFFFFu;
 		static uint32_t s_lastPressSeq = 0;
 		static uint32_t s_lastReleaseSeq = 0;
 		static bool     s_mouseHeld = false;
@@ -4526,6 +4889,7 @@ namespace
 		static float    s_journalReplayY = 0.0f;
 		static ULONGLONG s_journalReplayNotBefore = 0;
 		static int      s_journalObservedSystemState = -1;
+		static ULONGLONG s_journalFocusNotBefore = 0;
 		static int      s_messageBoxHoveredButton = -1;
 		static bool     s_laserOwnsFocus = false;
 		static std::uint64_t s_seenControllerIntentSerial = 0;
@@ -4543,27 +4907,54 @@ namespace
 		static double   s_raceSculptLastX = 0.0;
 		static double   s_raceSculptLastY = 0.0;
 		static RE::GFxValue s_raceHoveredButton;
-		static RE::NiPointer<RE::BSTriShape> s_nativeMapPointer;
-		static RE::NiPointer<RE::NiNode> s_mapBeamParent;
-		static std::vector<RE::NiPointer<RE::BSTriShape>> s_mapBeamCompanions;
-		static RE::NiColorA s_nativeMapPointerOriginalColor{};
-		static float    s_nativeMapPointerOriginalScale = 1.0f;
-		static RE::NiPointer<RE::NiSourceTexture> s_nativeMapPointerOriginalTexture;
-		static RE::BSFixedString s_nativeMapPointerOriginalTexturePath;
-		static bool     s_nativeMapPointerOriginalVertexColors = false;
-		static RE::NiPointer<RE::NiTexture> s_nativeMapPointerOriginalEffectTexture;
-		static RE::NiColorA s_nativeMapPointerOriginalEffectFill{};
-		static RE::BSGraphics::VertexDesc s_nativeMapPointerOriginalGeometryVertexDesc{};
-		static RE::BSGraphics::VertexDesc s_nativeMapPointerOriginalRendererVertexDesc{};
-		static std::vector<std::array<std::uint8_t, 4>> s_nativeMapPointerOriginalVertexColorsRGBA;
-		static ID3D11Buffer* s_nativeMapPointerOriginalVertexBuffer = nullptr;
-		static bool     s_nativeMapPointerHadRendererData = false;
-		static bool     s_nativeMapPointerHadEffectData = false;
-		static bool     s_nativeMapPointerColorCaptured = false;
-		static int      s_nativeMapPointerColorState = -1;
 		static float    s_candidatePos[3] = {};
 		static float    s_candidateQuat[4] = { 0, 0, 0, 1 };
 		static float    s_candidateWidth = 0.0f, s_candidateHeight = 0.0f;
+		struct SemanticProbeCache
+		{
+			bool valid = false;
+			uint32_t menuGeneration = 0;
+			RE::GFxMovieView* movie = nullptr;
+			ULONGLONG tick = 0;
+			float x = 0.0f;
+			float y = 0.0f;
+			bool alternatePerspectiveMenu = false;
+			bool pointerTargetHit = false;
+			JournalLeftPaneAction journalTarget = JournalLeftPaneAction::kNone;
+			bool itemListHit = false;
+			RaceMenuLaserTarget alternatePerspectiveTarget;
+			bool alternatePerspectiveTargetHit = false;
+			int messageBoxHoverButton = -1;
+			bool messageBoxButtonHit = false;
+			RaceMenuLaserTarget raceMenuTarget;
+			bool raceMenuTargetHit = false;
+			MCMLaserTarget mcmOption;
+			bool mcmOptionHit = false;
+			bool mcmOptionArea = false;
+			bool mcmReady = false;
+			bool mcmListHit = false;
+			RE::GFxValue mcmScrollBar;
+			bool mcmScrollBarHit = false;
+		};
+		static SemanticProbeCache s_semanticProbe;
+		static ULONGLONG s_lastSlowSemanticLog = 0;
+		static ULONGLONG s_lastGfxDriveTick = 0;
+		static float s_lastGfxDriveX = 0.0f;
+		static float s_lastGfxDriveY = 0.0f;
+
+		// A scheduler wake is not a rendered frame. Do the expensive scene/menu
+		// work at most once per submitted frame, plus once for each menu-lifecycle
+		// generation so close/transition cleanup cannot be skipped. This is the
+		// second half of the backlog fix: even after the pending task completes, a
+		// stalled renderer cannot repeatedly run Scaleform probes for the same frame.
+		const uint32_t pumpFrameSeq = g_pTransform->laserFrameSeq;
+		const uint32_t pumpMenuGeneration = g_menuPlaneGeneration;
+		if (pumpFrameSeq == s_lastFrameSeq &&
+		    pumpMenuGeneration == s_lastPumpedMenuGeneration) {
+			return;
+		}
+		s_lastFrameSeq = pumpFrameSeq;
+		s_lastPumpedMenuGeneration = pumpMenuGeneration;
 
 		auto releasePressedMovie = [&](const char* reason) {
 			// A gesture owns one exact Scaleform movie for its entire lifetime.
@@ -4573,7 +4964,7 @@ namespace
 				if (s_pressedMovieUsesSculpt) {
 					EndRaceMenuSculptStroke(*s_pressedMovie,
 					    s_raceSculptDisplay, s_raceSculptForeground);
-					SKSE::log::info(
+					SKSE::log::debug(
 					    "LASER RaceMenu sculpt END at local({:.1f},{:.1f}) reason={}",
 					    s_raceSculptLastX, s_raceSculptLastY, reason);
 				} else if (s_pressedMovieUsesNotifyMouse) {
@@ -4582,13 +4973,13 @@ namespace
 					// the menu stack changed before the physical trigger was released.
 					s_pressedMovie->NotifyMouseState(
 					    s_pressedMovieX, s_pressedMovieY, 0u, 0);
-					SKSE::log::info("LASER notify-click UP at ({:.1f},{:.1f}) reason={}",
+					SKSE::log::debug("LASER notify-click UP at ({:.1f},{:.1f}) reason={}",
 					    s_pressedMovieX, s_pressedMovieY, reason);
 				} else {
 					RE::GFxMouseEvent up(RE::GFxEvent::EventType::kMouseUp, 0,
 					    s_pressedMovieX, s_pressedMovieY);
 					s_pressedMovie->HandleEvent(up);
-					SKSE::log::info("LASER gfx-click UP at ({:.1f},{:.1f}) reason={}",
+					SKSE::log::debug("LASER gfx-click UP at ({:.1f},{:.1f}) reason={}",
 					    s_pressedMovieX, s_pressedMovieY, reason);
 				}
 			}
@@ -4616,10 +5007,56 @@ namespace
 		bool statsOpen = ui && ui->IsMenuOpen("StatsMenu");
 		// Geometry, hover, and activation must all key off the same advertised
 		// top movie. An underlying open menu must not override the active plane.
-		bool mapOpen = strcmp(g_pTransform->menuName, "MapMenu") == 0;
+		bool mapOpen = g_mapMenuOpen;
 		bool dialogueOpen = strcmp(g_pTransform->menuName, "Dialogue Menu") == 0;
 		bool journalOpen = strcmp(g_pTransform->menuName, "Journal Menu") == 0;
 		bool raceMenuOpen = strcmp(g_pTransform->menuName, "RaceSex Menu") == 0;
+		if (ui)
+			RecoverRaceMenuKeyboard(*ui, raceMenuOpen && !statsOpen && !mapOpen);
+		// MapMenu is entirely Skyrim-owned. OCU does not inspect its native pointer,
+		// scene graph, input handlers, or Scaleform movie, and publishes no custom
+		// map laser. This preserves the original Skyrim VR map laser unchanged.
+		static bool s_loggedNativeMapBypass = false;
+		if (mapOpen && !s_loggedNativeMapBypass) {
+			s_loggedNativeMapBypass = true;
+			SKSE::log::debug(
+			    "LASER MapMenu native bypass: OCU map geometry, Scaleform, input, depth bridge, and compositor laser disabled");
+		}
+		if (mapOpen) {
+			if (s_semanticProbe.valid)
+				s_semanticProbe = SemanticProbeCache{};
+			s_lastGfxDriveTick = 0;
+			g_pTransform->updateCounter++;
+			g_pTransform->uiPlaneValid = 0;
+			g_pTransform->mapPointerValid = 0;
+			g_pTransform->mapPointerDistanceMeters = 0.0f;
+			g_pTransform->updateCounter++;
+
+			// Drop only OCU-owned state. Never call a movie during MapMenu entry or
+			// teardown; Skyrim owns every map click and controller edge.
+			s_pressedMovie = nullptr;
+			s_mouseHeld = false;
+			s_pressedMovieUsesNotifyMouse = false;
+			s_pressedMovieUsesSculpt = false;
+			s_pressedMoviePendingStats = false;
+			s_raceDragSlider.SetUndefined();
+			s_raceSliderDragging = false;
+			s_verticalDragScrollBar.SetUndefined();
+			s_verticalScrollBarDragging = false;
+			s_raceSculptDisplay.SetUndefined();
+			s_raceSculptForeground.SetUndefined();
+			s_raceHoveredButton.SetUndefined();
+			s_clickArmed = false;
+			s_lastPressSeq = g_pTransform->laserPressSeq;
+			s_lastReleaseSeq = g_pTransform->laserReleaseSeq;
+			s_wasActive = false;
+			s_planePublished = false;
+			s_planeStableFrames = 0;
+			s_gfxMousePrimed = false;
+			s_laserOwnsFocus = false;
+			s_cursorShown = false; // Forget OCU ownership; do not hide Skyrim's cursor later.
+			return;
+		}
 		if (!raceMenuOpen)
 			s_raceHoveredButton.SetUndefined();
 		// Special geometry and special input must key off the same advertised top
@@ -4627,435 +5064,22 @@ namespace
 		bool bookOpen = ui && ui->IsMenuOpen("Book Menu") &&
 		    strcmp(g_pTransform->menuName, "Book Menu") == 0;
 
-		// Change only the packed RGB bytes already present in the native map
-		// pointer's vertex stream. Its alpha bytes are intentionally preserved so
-		// Bethesda's endpoint fade and terrain/icon clipping remain untouched.
-		// Immutable buffers get a same-layout DEFAULT replacement for the duration
-		// of MapMenu; the original GPU buffer is put back on close.
-		auto paintMapBeamVertexRGB = [&](RE::BSTriShape* beam, bool restore) {
-			if (!beam)
-				return false;
-			auto& geometryData = beam->GetGeometryRuntimeData();
-			auto* rendererData = geometryData.rendererData;
-			if (!rendererData || !rendererData->vertexBuffer ||
-			    !rendererData->vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_COLORS)) {
-				return false;
-			}
-			const bool nativeBeam = beam == s_nativeMapPointer.get();
-			auto* vertexBuffer = reinterpret_cast<ID3D11Buffer*>(rendererData->vertexBuffer);
-
-			const std::uint32_t stride = rendererData->vertexDesc.GetSize();
-			const std::uint32_t colorOffset = rendererData->vertexDesc.GetAttributeOffset(
-			    RE::BSGraphics::Vertex::VA_COLOR);
-			const std::uint32_t vertexCount = beam->GetTrishapeRuntimeData().vertexCount;
-			if (stride < colorOffset + 4 || vertexCount == 0)
-				return false;
-
-			// A GPU-only replacement retains the pristine native buffer. Restore any
-			// CPU copy as well, then transfer the saved COM reference back to the mesh.
-			if (restore && nativeBeam && s_nativeMapPointerOriginalVertexBuffer) {
-				if (rendererData->rawVertexData &&
-				    s_nativeMapPointerOriginalVertexColorsRGBA.size() == vertexCount) {
-					for (std::uint32_t i = 0; i < vertexCount; ++i) {
-						std::memcpy(rendererData->rawVertexData + i * stride + colorOffset,
-						    s_nativeMapPointerOriginalVertexColorsRGBA[i].data(), 4);
-					}
-				}
-				auto* replacement = vertexBuffer;
-				rendererData->vertexBuffer = reinterpret_cast<RE::ID3D11Buffer*>(
-				    s_nativeMapPointerOriginalVertexBuffer);
-				s_nativeMapPointerOriginalVertexBuffer = nullptr; // saved ref transfers back to rendererData
-				replacement->Release();
-				return true;
-			}
-
-			D3D11_BUFFER_DESC bufferDesc{};
-			vertexBuffer->GetDesc(&bufferDesc);
-			if (bufferDesc.ByteWidth < stride * vertexCount)
-				return false;
-
-			auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-			auto* context = renderer ? reinterpret_cast<ID3D11DeviceContext*>(
-			    renderer->GetRuntimeData().context) : nullptr;
-			if (!context)
-				return false;
-
-			if (rendererData->rawVertexData) {
-				if (restore) {
-					if (!nativeBeam ||
-					    s_nativeMapPointerOriginalVertexColorsRGBA.size() != vertexCount) {
-						return false;
-					}
-					for (std::uint32_t i = 0; i < vertexCount; ++i) {
-						std::memcpy(rendererData->rawVertexData + i * stride + colorOffset,
-						    s_nativeMapPointerOriginalVertexColorsRGBA[i].data(), 4);
-					}
-				} else {
-					for (std::uint32_t i = 0; i < vertexCount; ++i) {
-						auto* rgba = rendererData->rawVertexData + i * stride + colorOffset;
-						rgba[0] = 0xFF;
-						rgba[1] = 0xFF;
-						rgba[2] = 0xFF;
-					}
-				}
-
-				if (bufferDesc.Usage == D3D11_USAGE_DEFAULT) {
-					for (std::uint32_t i = 0; i < vertexCount; ++i) {
-						const UINT byteOffset = i * stride + colorOffset;
-						D3D11_BOX box{};
-						box.left = byteOffset;
-						box.right = byteOffset + 4;
-						box.bottom = box.back = 1;
-						context->UpdateSubresource(vertexBuffer, 0, &box,
-						    rendererData->rawVertexData + byteOffset, 0, 0);
-					}
-					return true;
-				}
-				if (bufferDesc.Usage == D3D11_USAGE_DYNAMIC &&
-				    (bufferDesc.CPUAccessFlags & D3D11_CPU_ACCESS_WRITE) != 0) {
-					D3D11_MAPPED_SUBRESOURCE mapped{};
-					if (SUCCEEDED(context->Map(vertexBuffer, 0, D3D11_MAP_WRITE_DISCARD,
-					        0, &mapped)) && mapped.pData) {
-						const std::size_t usedBytes = static_cast<std::size_t>(stride) * vertexCount;
-						std::memcpy(mapped.pData, rendererData->rawVertexData, usedBytes);
-						if (bufferDesc.ByteWidth > usedBytes) {
-							std::memset(static_cast<std::uint8_t*>(mapped.pData) + usedBytes,
-							    0, bufferDesc.ByteWidth - usedBytes);
-						}
-						context->Unmap(vertexBuffer, 0);
-						return true;
-					}
-					return false;
-				}
-			}
-
-			if (restore)
-				return false;
-
-			// Skyrim commonly releases the CPU vertex array after uploading this
-			// static beam. Read the tiny buffer through a staging resource, preserve
-			// every byte except RGB, then install a same-layout DEFAULT buffer.
-			ID3D11Device* device = nullptr;
-			context->GetDevice(&device);
-			if (!device)
-				return false;
-			D3D11_BUFFER_DESC stagingDesc = bufferDesc;
-			stagingDesc.Usage = D3D11_USAGE_STAGING;
-			stagingDesc.BindFlags = 0;
-			stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			stagingDesc.MiscFlags = 0;
-			ID3D11Buffer* staging = nullptr;
-			if (FAILED(device->CreateBuffer(&stagingDesc, nullptr, &staging)) || !staging) {
-				device->Release();
-				return false;
-			}
-			context->CopyResource(staging, vertexBuffer);
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)) ||
-			    !mapped.pData) {
-				staging->Release();
-				device->Release();
-				return false;
-			}
-			std::vector<std::uint8_t> vertexBytes(bufferDesc.ByteWidth);
-			std::memcpy(vertexBytes.data(), mapped.pData, vertexBytes.size());
-			context->Unmap(staging, 0);
-			staging->Release();
-			for (std::uint32_t i = 0; i < vertexCount; ++i) {
-				auto* rgba = vertexBytes.data() + i * stride + colorOffset;
-				rgba[0] = 0xFF;
-				rgba[1] = 0xFF;
-				rgba[2] = 0xFF;
-			}
-
-			D3D11_BUFFER_DESC replacementDesc = bufferDesc;
-			replacementDesc.Usage = D3D11_USAGE_DEFAULT;
-			replacementDesc.CPUAccessFlags = 0;
-			D3D11_SUBRESOURCE_DATA initialData{};
-			initialData.pSysMem = vertexBytes.data();
-			ID3D11Buffer* replacement = nullptr;
-			const HRESULT result = device->CreateBuffer(
-			    &replacementDesc, &initialData, &replacement);
-			device->Release();
-			if (FAILED(result) || !replacement)
-				return false;
-
-			if (nativeBeam && !s_nativeMapPointerOriginalVertexBuffer) {
-				vertexBuffer->AddRef();
-				s_nativeMapPointerOriginalVertexBuffer = vertexBuffer;
-			}
-			rendererData->vertexBuffer =
-			    reinterpret_cast<RE::ID3D11Buffer*>(replacement);
-			vertexBuffer->Release();
-			return true;
-		};
-
-		// Skyrim's UIPointerGeo owns the authoritative controller direction and
-		// terrain/icon clipping. Keep it as the center line, replace its baked red
-		// texture/vertex tint, and attach four parallel clones to the same scene node
-		// for a wider game-space beam. No OpenXR coordinate conversion is involved.
-		auto restoreNativeMapPointer = [&]() {
-			if (s_mapBeamParent) {
-				for (auto& companion : s_mapBeamCompanions) {
-					if (companion && companion->parent == s_mapBeamParent.get())
-						s_mapBeamParent->DetachChild(companion.get());
-				}
-			}
-			s_mapBeamCompanions.clear();
-			s_mapBeamParent = nullptr;
-
-			if (!s_nativeMapPointer || !s_nativeMapPointerColorCaptured)
-				return;
-			auto* geo = s_nativeMapPointer.get();
-			paintMapBeamVertexRGB(geo, true);
-			auto* shader = geo->GetGeometryRuntimeData().shaderProperty.get();
-			auto* effect = shader ? netimmerse_cast<RE::BSEffectShaderProperty*>(shader) : nullptr;
-			auto* material = effect ? effect->GetMaterial() : nullptr;
-			if (material) {
-				material->baseColor = s_nativeMapPointerOriginalColor;
-				material->baseColorScale = s_nativeMapPointerOriginalScale;
-				material->sourceTexture = s_nativeMapPointerOriginalTexture;
-				material->sourceTexturePath = s_nativeMapPointerOriginalTexturePath;
-				effect->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kVertexColors,
-				    s_nativeMapPointerOriginalVertexColors);
-				if (s_nativeMapPointerHadEffectData && effect->effectData) {
-					effect->effectData->baseTexture = s_nativeMapPointerOriginalEffectTexture;
-					effect->effectData->fillColor = s_nativeMapPointerOriginalEffectFill;
-				}
-				auto& geometryData = geo->GetGeometryRuntimeData();
-				geometryData.vertexDesc = s_nativeMapPointerOriginalGeometryVertexDesc;
-				if (s_nativeMapPointerHadRendererData && geometryData.rendererData)
-					geometryData.rendererData->vertexDesc = s_nativeMapPointerOriginalRendererVertexDesc;
-				effect->InvalidateMaterial();
-				effect->SetupGeometry(geo);
-			}
-			SKSE::log::info("LASER MapMenu removed companion beam and restored native material");
-			s_nativeMapPointer = nullptr;
-			s_nativeMapPointerOriginalTexture = nullptr;
-			s_nativeMapPointerOriginalTexturePath = RE::BSFixedString();
-			s_nativeMapPointerOriginalEffectTexture = nullptr;
-			s_nativeMapPointerOriginalVertexColorsRGBA.clear();
-			if (s_nativeMapPointerOriginalVertexBuffer) {
-				// Defensive cleanup if the mesh disappeared before its buffer could be restored.
-				s_nativeMapPointerOriginalVertexBuffer->Release();
-				s_nativeMapPointerOriginalVertexBuffer = nullptr;
-			}
-			s_nativeMapPointerHadRendererData = false;
-			s_nativeMapPointerHadEffectData = false;
-			s_nativeMapPointerColorCaptured = false;
-			s_nativeMapPointerColorState = -1;
-		};
-		auto updateMapPointerCompanion = [&](bool active, bool triggerHeld) {
-			if (!active) {
-				restoreNativeMapPointer();
-				return;
-			}
-			auto pc = RE::PlayerCharacter::GetSingleton();
-			auto vrData = pc ? pc->GetVRNodeData() : nullptr;
-			auto geo = vrData ? vrData->UIPointerGeo.get() : nullptr;
-			if (!geo) {
-				restoreNativeMapPointer();
-				return;
-			}
-			if (s_nativeMapPointer.get() != geo) {
-				restoreNativeMapPointer();
-				auto* shader = geo->GetGeometryRuntimeData().shaderProperty.get();
-				auto* effect = shader ? netimmerse_cast<RE::BSEffectShaderProperty*>(shader) : nullptr;
-				auto* material = effect ? effect->GetMaterial() : nullptr;
-				if (!material) {
-					SKSE::log::warn("LASER MapMenu UIPointerGeo is not an effect-shader mesh; leaving native color unchanged");
-					return;
-				}
-				s_nativeMapPointer = RE::NiPointer<RE::BSTriShape>(geo);
-				s_nativeMapPointerOriginalColor = material->baseColor;
-				s_nativeMapPointerOriginalScale = material->baseColorScale;
-				s_nativeMapPointerOriginalTexture = material->sourceTexture;
-				s_nativeMapPointerOriginalTexturePath = material->sourceTexturePath;
-				s_nativeMapPointerOriginalVertexColors = effect->flags.any(
-				    RE::BSShaderProperty::EShaderPropertyFlag::kVertexColors);
-				auto& geometryData = geo->GetGeometryRuntimeData();
-				s_nativeMapPointerOriginalGeometryVertexDesc = geometryData.vertexDesc;
-				s_nativeMapPointerHadRendererData = geometryData.rendererData != nullptr;
-				if (geometryData.rendererData)
-					s_nativeMapPointerOriginalRendererVertexDesc = geometryData.rendererData->vertexDesc;
-				s_nativeMapPointerOriginalVertexColorsRGBA.clear();
-				if (geometryData.rendererData && geometryData.rendererData->rawVertexData &&
-				    geometryData.rendererData->vertexDesc.HasFlag(
-				        RE::BSGraphics::Vertex::VF_COLORS)) {
-					const std::uint32_t stride = geometryData.rendererData->vertexDesc.GetSize();
-					const std::uint32_t colorOffset =
-					    geometryData.rendererData->vertexDesc.GetAttributeOffset(
-					        RE::BSGraphics::Vertex::VA_COLOR);
-					const std::uint32_t vertexCount = geo->GetTrishapeRuntimeData().vertexCount;
-					if (stride >= colorOffset + 4 && vertexCount > 0) {
-						s_nativeMapPointerOriginalVertexColorsRGBA.resize(vertexCount);
-						for (std::uint32_t i = 0; i < vertexCount; ++i) {
-							std::memcpy(
-							    s_nativeMapPointerOriginalVertexColorsRGBA[i].data(),
-							    geometryData.rendererData->rawVertexData + i * stride + colorOffset,
-							    4);
-						}
-					}
-				}
-				s_nativeMapPointerHadEffectData = effect->effectData != nullptr;
-				if (effect->effectData) {
-					s_nativeMapPointerOriginalEffectTexture = effect->effectData->baseTexture;
-					s_nativeMapPointerOriginalEffectFill = effect->effectData->fillColor;
-				}
-				s_nativeMapPointerColorCaptured = true;
-				s_nativeMapPointerColorState = -1;
-
-				// Clone the already-clipped game mesh. Every companion shares its live
-				// length/orientation, but is offset slightly across the viewer-facing
-				// cross-section to form one visibly wider beam.
-				auto* parent = geo->parent;
-				if (parent) {
-					s_mapBeamParent = RE::NiPointer<RE::NiNode>(parent);
-					for (int i = 0; i < 4; ++i) {
-						RE::NiPointer<RE::NiObject> clonedObject(geo->Clone());
-						auto* cloneGeo = clonedObject ? clonedObject->AsTriShape() : nullptr;
-						if (!cloneGeo || cloneGeo == geo)
-							continue;
-						cloneGeo->local = geo->local;
-						cloneGeo->world = geo->world;
-						cloneGeo->previousWorld = geo->previousWorld;
-						cloneGeo->worldBound = geo->worldBound;
-						cloneGeo->SetAppCulled(false);
-						parent->AttachChild(cloneGeo, true);
-						s_mapBeamCompanions.emplace_back(cloneGeo);
-					}
-				}
-				SKSE::log::info(
-				    "LASER MapMenu companion created copies={} rgba({:.3f},{:.3f},{:.3f},{:.3f}) scale={:.3f} texture='{}' vertexColor={}",
-				    s_mapBeamCompanions.size(),
-				    material->baseColor.red, material->baseColor.green,
-				    material->baseColor.blue, material->baseColor.alpha,
-				    material->baseColorScale, material->sourceTexturePath.c_str(),
-				    s_nativeMapPointerOriginalVertexColors);
-			}
-
-			// Keep all copies parallel to the native beam and spread them across the
-			// screen-facing perpendicular. Copy world state too so the current render
-			// frame is correct even if this pump runs after the parent's update pass.
-			auto normalizePoint = [](RE::NiPoint3& value) {
-				const float length = sqrtf(value.x * value.x + value.y * value.y + value.z * value.z);
-				if (!std::isfinite(length) || length < 1.0e-5f)
-					return false;
-				value /= length;
-				return true;
-			};
-			auto crossPoint = [](const RE::NiPoint3& a, const RE::NiPoint3& b) {
-				return RE::NiPoint3{
-				    a.y * b.z - a.z * b.y,
-				    a.z * b.x - a.x * b.z,
-				    a.x * b.y - a.y * b.x
-				};
-			};
-			RE::NiPoint3 beamDir = MatColumn(geo->world.rotate, 1);
-			auto* pointerNode = vrData->UIPointerNode.get();
-			if (pointerNode) {
-				const RE::NiPoint3 towardMiddle = geo->worldBound.center - pointerNode->world.translate;
-				if (std::isfinite(towardMiddle.x) && std::isfinite(towardMiddle.y) &&
-				    std::isfinite(towardMiddle.z))
-					beamDir = towardMiddle;
-			}
-			if (!normalizePoint(beamDir))
-				beamDir = MatColumn(geo->world.rotate, 1);
-			RE::NiPoint3 toViewer = MatColumn(geo->world.rotate, 2);
-			if (auto* hmd = vrData->UprightHmdNode.get())
-				toViewer = hmd->world.translate - geo->worldBound.center;
-			if (!normalizePoint(toViewer))
-				toViewer = MatColumn(geo->world.rotate, 2);
-			RE::NiPoint3 sideWorld = crossPoint(beamDir, toViewer);
-			if (!normalizePoint(sideWorld))
-				sideWorld = MatColumn(geo->world.rotate, 0);
-
-			constexpr float kOffsets[4] = { -0.20f, -0.10f, 0.10f, 0.20f };
-			if (s_mapBeamParent) {
-				RE::NiPoint3 sideParent = TransposeMul(s_mapBeamParent->world.rotate, sideWorld);
-				const float parentScale = std::isfinite(s_mapBeamParent->world.scale) &&
-				    fabsf(s_mapBeamParent->world.scale) > 1.0e-4f ?
-				    s_mapBeamParent->world.scale : 1.0f;
-				sideParent /= parentScale;
-				for (std::size_t i = 0; i < s_mapBeamCompanions.size() && i < 4; ++i) {
-					auto* companion = s_mapBeamCompanions[i].get();
-					companion->local = geo->local;
-					companion->local.translate += sideParent * kOffsets[i];
-					companion->world = geo->world;
-					companion->world.translate += sideWorld * kOffsets[i];
-					companion->previousWorld = companion->world;
-					companion->worldBound = geo->worldBound;
-					companion->worldBound.center += sideWorld * kOffsets[i];
-					companion->SetAppCulled(false);
-				}
-			}
-
-			const int colorState = triggerHeld ? 1 : 0;
-			if (s_nativeMapPointerColorState == colorState)
-				return;
-			const float alpha = s_nativeMapPointerOriginalColor.alpha;
-			const RE::NiColorA targetColor = triggerHeld ?
-			    RE::NiColorA(55.0f / 255.0f, 145.0f / 255.0f, 1.0f, alpha) :
-			    RE::NiColorA(1.0f, 1.0f, 1.0f, alpha);
-			auto styleBeam = [&](RE::BSTriShape* beam) {
-				if (!beam)
-					return false;
-				auto* shader = beam->GetGeometryRuntimeData().shaderProperty.get();
-				auto* effect = shader ? netimmerse_cast<RE::BSEffectShaderProperty*>(shader) : nullptr;
-				auto* material = effect ? effect->GetMaterial() : nullptr;
-				auto* graphics = RE::BSGraphics::State::GetSingleton();
-				if (!material || !graphics)
-					return false;
-				auto whiteTexture = graphics->GetRuntimeData().defaultTextureWhite;
-				material->sourceTexture = whiteTexture;
-				material->sourceTexturePath = RE::BSFixedString();
-				material->baseColor = targetColor;
-				material->baseColorScale = s_nativeMapPointerOriginalScale;
-				// Keep the original packed vertex layout intact. Clearing VF_COLORS on
-				// an already-created renderer mesh makes its input layout disagree with
-				// the vertex buffer and produced the solid-black beam. The shader flag is
-				// enough to ignore Bethesda's baked red vertex tint.
-				effect->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kVertexColors,
-				    s_nativeMapPointerOriginalVertexColors);
-				if (effect->effectData) {
-					effect->effectData->baseTexture = whiteTexture;
-					effect->effectData->fillColor = targetColor;
-				}
-				effect->InvalidateMaterial();
-				effect->SetupGeometry(beam);
-				// SetupGeometry may rebuild/rebind the native render data, so install the
-				// white-RGB vertex stream only after its material pass is finalized.
-				const bool vertexRGBPainted = paintMapBeamVertexRGB(beam, false);
-				beam->SetAppCulled(false);
-				return vertexRGBPainted;
-			};
-			const bool nativePainted = styleBeam(geo);
-			std::size_t companionsPainted = 0;
-			for (auto& companion : s_mapBeamCompanions) {
-				if (styleBeam(companion.get()))
-					++companionsPainted;
-			}
-			s_nativeMapPointerColorState = colorState;
-			SKSE::log::info(
-			    "LASER MapMenu companion color={} vertexRGB(native={} companions={}/{})",
-			    triggerHeld ? "blue" : "warm-white", nativePainted,
-			    companionsPainted, s_mapBeamCompanions.size());
-		};
-		updateMapPointerCompanion(menuActive && mapOpen && !statsOpen,
-		    g_pTransform->laserTriggerHeld != 0);
-
 		// Stats/Sovngarde forbids Scaleform calls. Retain the exact old movie
 		// through that interval, then clear its held state on the first safe tick.
 		if (!statsOpen && s_pressedMoviePendingStats && s_pressedMovie)
 			releasePressedMovie("post-Stats cleanup");
 
 		if (!menuActive || statsOpen) {
+			s_semanticProbe = SemanticProbeCache{};
+			s_lastGfxDriveTick = 0;
 			s_journalReturnToSystemCategories = false;
 			s_journalReturnLastPulsedState = -1;
 			s_journalReplayCategoryPending = false;
 			s_journalReplayCategoryClick = false;
 			s_journalReplayNotBefore = 0;
 			s_journalObservedSystemState = -1;
+			CancelJournalSystemFocusRepair();
+			s_journalFocusNotBefore = 0;
 			s_messageBoxHoveredButton = -1;
 			s_laserOwnsFocus = false;
 			s_seenControllerIntentSerial = g_controllerMenuIntentSerial.load(std::memory_order_acquire);
@@ -5094,12 +5118,16 @@ namespace
 		const bool generationChanged = s_planeGeneration != g_menuPlaneGeneration;
 		const bool menuNameChanged = strncmp(s_planeMenuName, g_pTransform->menuName, sizeof(s_planeMenuName)) != 0;
 		if (!s_wasActive || generationChanged || menuNameChanged) {
+			s_semanticProbe = SemanticProbeCache{};
+			s_lastGfxDriveTick = 0;
 			s_journalReturnToSystemCategories = false;
 			s_journalReturnLastPulsedState = -1;
 			s_journalReplayCategoryPending = false;
 			s_journalReplayCategoryClick = false;
 			s_journalReplayNotBefore = 0;
 			s_journalObservedSystemState = -1;
+			CancelJournalSystemFocusRepair();
+			s_journalFocusNotBefore = 0;
 			s_messageBoxHoveredButton = -1;
 			s_laserOwnsFocus = false;
 			s_seenControllerIntentSerial = g_controllerMenuIntentSerial.load(std::memory_order_acquire);
@@ -5146,6 +5174,9 @@ namespace
 		const bool advertisedMenuReady = advertisedTopMenu && advertisedTopMenu->OnStack() &&
 		    advertisedTopMenu->uiMovie;
 		if (!advertisedMenuReady) {
+			if (s_semanticProbe.valid)
+				s_semanticProbe = SemanticProbeCache{};
+			s_lastGfxDriveTick = 0;
 			s_journalReturnToSystemCategories = false;
 			s_journalReturnLastPulsedState = -1;
 			s_journalReplayCategoryPending = false;
@@ -5211,7 +5242,7 @@ namespace
 
 				if (GetTickCount64() >= s_planeNotBefore && s_planeStableFrames >= 3) {
 					s_planePublished = true;
-					SKSE::log::info("LASER live tracking ARMED menu='{}' generation={} stableFrames={} pos({:.3f},{:.3f},{:.3f})",
+					SKSE::log::debug("LASER live tracking ARMED menu='{}' generation={} stableFrames={} pos({:.3f},{:.3f},{:.3f})",
 					    s_planeMenuName, s_planeGeneration, s_planeStableFrames,
 					    g_pTransform->uiPlanePos[0], g_pTransform->uiPlanePos[1], g_pTransform->uiPlanePos[2]);
 				}
@@ -5229,7 +5260,7 @@ namespace
 			g_pTransform->cursorRangeX = cd.screenWidthX;
 			g_pTransform->cursorRangeY = cd.screenWidthY;
 			if (s_diagLogsLeft > 0)
-				SKSE::log::info("LASER cursor pos({:.1f},{:.1f}) range({:.1f},{:.1f}) sens={:.3f} showCount={}",
+				SKSE::log::debug("LASER cursor pos({:.1f},{:.1f}) range({:.1f},{:.1f}) sens={:.3f} showCount={}",
 				    cd.cursorPosX, cd.cursorPosY, cd.screenWidthX, cd.screenWidthY,
 				    cd.cursorSensitivity, cd.showCursorCount);
 		}
@@ -5237,11 +5268,7 @@ namespace
 		if (s_diagLogsLeft > 0)
 			s_diagLogsLeft--;
 
-		// ---- Closed-loop cursor drive (once per rendered frame) ----
-		uint32_t frameSeq = g_pTransform->laserFrameSeq;
-		if (frameSeq == s_lastFrameSeq)
-			return;
-		s_lastFrameSeq = frameSeq;
+		// ---- Cursor drive (already gated to one pump per rendered frame) ----
 
 		const bool bookMode = bookOpen;
 		if (bookMode) {
@@ -5259,7 +5286,7 @@ namespace
 				s_lastReleaseSeq = releaseSeq;
 				if (GetTickCount64() >= s_clickRearmNotBefore) {
 					s_clickArmed = true;
-					SKSE::log::info("LASER BookMenu gesture input armed");
+					SKSE::log::debug("LASER BookMenu gesture input armed");
 				}
 			}
 
@@ -5293,7 +5320,7 @@ namespace
 				s_bookGestureMoved = false;
 				s_bookAnchorV = g_pTransform->laserV;
 				s_bookPressU = g_pTransform->laserU;
-				SKSE::log::info("LASER BookMenu gesture DOWN type={} uv({:.3f},{:.3f})",
+				SKSE::log::debug("LASER BookMenu gesture DOWN type={} uv({:.3f},{:.3f})",
 				    isNote ? "note" : "book", s_bookPressU, s_bookAnchorV);
 			}
 
@@ -5369,12 +5396,12 @@ namespace
 							movie.NotifyMouseState(s_journalReplayX, s_journalReplayY, 1u, 0);
 							movie.NotifyMouseState(s_journalReplayX, s_journalReplayY, 0u, 0);
 						}
-						SKSE::log::info(
+						SKSE::log::debug(
 						    "LASER Journal System restored left CategoryList and replayed {} at ({:.1f},{:.1f})",
 						    s_journalReplayCategoryClick ? "click" : "hover",
 						    s_journalReplayX, s_journalReplayY);
 					} else {
-						SKSE::log::info("LASER Journal System focus restored to left CategoryList");
+						SKSE::log::debug("LASER Journal System focus restored to left CategoryList");
 					}
 					s_journalReturnToSystemCategories = false;
 					s_journalReturnLastPulsedState = -1;
@@ -5387,7 +5414,7 @@ namespace
 				s_journalReplayNotBefore = 0;
 				SendGFxKeyPulse(*advertisedTopMenu->uiMovie, RE::GFxKey::kTab);
 				s_journalReturnLastPulsedState = systemState;
-				SKSE::log::info("LASER Journal System return-left step from state={}", systemState);
+				SKSE::log::debug("LASER Journal System return-left step from state={}", systemState);
 			}
 		}
 
@@ -5420,20 +5447,26 @@ namespace
 				s_lastReleaseSeq = g_pTransform->laserReleaseSeq;
 			}
 
-			if (readable && currentTab == 2 && systemState != 13) {
+			if (readable && currentTab == 2 && systemState >= 0 && systemState <= 15 && systemState != 13) {
+				const auto now = GetTickCount64();
 				if (systemState != s_journalObservedSystemState) {
-					const bool repaired = RepairJournalSystemFocus(
-					    *advertisedTopMenu->uiMovie, systemState);
-					SKSE::log::info(
-					    "MENU Journal System state={} native focus repair={}",
-					    systemState, repaired);
+					CancelJournalSystemFocusRepair();
 					s_journalObservedSystemState = systemState;
+					s_journalFocusNotBefore = now + 80;
+				} else if (s_journalFocusNotBefore && now >= s_journalFocusNotBefore &&
+				    now >= s_clickRearmNotBefore) {
+					QueueJournalSystemFocusRepair(advertisedTopMenu->uiMovie, systemState);
+					s_journalFocusNotBefore = 0;
 				}
-			} else if (!readable || currentTab != 2) {
+			} else {
 				s_journalObservedSystemState = -1;
+				CancelJournalSystemFocusRepair();
+				s_journalFocusNotBefore = 0;
 			}
 		} else {
 			s_journalObservedSystemState = -1;
+			CancelJournalSystemFocusRepair();
+			s_journalFocusNotBefore = 0;
 		}
 
 		if (!mc)
@@ -5470,54 +5503,6 @@ namespace
 			// same transition quarantine that already blocks click edges.
 			const bool menuSemanticInputReady = semanticNow >= s_clickRearmNotBefore;
 			const bool messageBoxOpen = strcmp(s_planeMenuName, "MessageBoxMenu") == 0;
-			const bool alternatePerspectiveMenu = menuSemanticInputReady && laserMovie &&
-			    strcmp(s_planeMenuName, "CustomMenu") == 0 &&
-			    IsAlternatePerspectiveMenu(*laserMovie);
-
-			// A hit proves where the laser can act, but it does not prove user intent.
-			// Ownership is sticky: native stick/button input owns the menu until the
-			// user deliberately moves the laser or presses its trigger over a target.
-			// This prevents a resting ray from undoing SkyUI's controller focus every
-			// frame. Dialogue and Map keep their established laser-owned behavior.
-			bool buttonHit = false;
-			JournalLeftPaneAction journalTarget = JournalLeftPaneAction::kNone;
-			if (menuSemanticInputReady && laserMovie && !dialogueOpen && !mapOpen) {
-				buttonHit = laserMovie->HitTest(
-				    targetX, targetY, RE::GFxMovieView::HitTestType::kButtonEvents, 0);
-				if (journalOpen) {
-					int ignoredSystemState = -1;
-					journalTarget = ResolveJournalLeftPaneAction(
-					    *laserMovie, targetX, targetY, ignoredSystemState);
-				}
-			}
-			const bool itemListHit = menuSemanticInputReady && laserMovie && !buttonHit &&
-			    PointerOverVRItemList(*laserMovie, s_planeMenuName, targetX, targetY);
-			RaceMenuLaserTarget alternatePerspectiveTarget;
-			const bool alternatePerspectiveTargetHit = alternatePerspectiveMenu &&
-			    ResolveAlternatePerspectiveLaserTarget(
-			        *laserMovie, targetX, targetY, alternatePerspectiveTarget);
-			int messageBoxHoverButton = -1;
-			const bool messageBoxButtonHit = menuSemanticInputReady && messageBoxOpen && laserMovie &&
-			    GetMessageBoxButtonAtViewportPoint(*laserMovie, targetX, targetY,
-			        messageBoxHoverButton, nullptr);
-			RaceMenuLaserTarget raceMenuTarget;
-			const bool raceMenuTargetHit = menuSemanticInputReady && raceMenuOpen && laserMovie &&
-			    ResolveRaceMenuLaserTarget(
-			        *laserMovie, targetX, targetY, raceMenuTarget);
-			bool mcmListHit = false;
-			RE::GFxValue mcmScrollBar;
-			const bool mcmScrollBarHit = menuSemanticInputReady && journalOpen && laserMovie &&
-			    ResolveMCMScrollTarget(
-			        *laserMovie, targetX, targetY, mcmListHit, mcmScrollBar);
-			// RaceMenu sliders use track clicks and drags whose empty track regions do
-			// not always advertise kButtonEvents. Treat its whole proven quad as an
-			// input surface; the SWF still decides whether the pointed control reacts.
-			const bool laserTargetInteractive = dialogueOpen || mapOpen ||
-			    (menuSemanticInputReady && raceMenuOpen) || buttonHit ||
-			    itemListHit || alternatePerspectiveTargetHit || messageBoxButtonHit || mcmListHit ||
-			    s_verticalScrollBarDragging ||
-			    journalTarget != JournalLeftPaneAction::kNone;
-
 			const uint32_t pressSeq = g_pTransform->laserPressSeq;
 			const uint32_t releaseSeq = g_pTransform->laserReleaseSeq;
 			const ULONGLONG intentNow = semanticNow;
@@ -5528,12 +5513,115 @@ namespace
 					s_clickArmed = true;
 			}
 			const bool newLaserPress = s_clickArmed && pressSeq != s_lastPressSeq;
+			const bool newLaserRelease = s_clickArmed && releaseSeq != s_lastReleaseSeq;
+
+			// Keep the OpenXR ray and plane pose at the headset's full refresh rate, but
+			// make Scaleform input strictly change-driven. The old 20 Hz stationary
+			// keepalive repeatedly walked complex menu trees even though neither the ray
+			// nor the hovered control had changed. Moving hover is capped at ~30 Hz;
+			// menu transitions and every physical button edge bypass the limiter. A
+			// click therefore probes the current point immediately, while a resting ray
+			// performs no Scaleform work at all.
+			const float semanticDx = targetX - s_semanticProbe.x;
+			const float semanticDy = targetY - s_semanticProbe.y;
+			const bool semanticMoved = !s_semanticProbe.valid ||
+			    semanticDx * semanticDx + semanticDy * semanticDy >= 2.25f;
+			constexpr ULONGLONG kMovingScaleformIntervalMs = 33;
+			const bool semanticProbeDue = menuSemanticInputReady && laserMovie &&
+			    (!s_semanticProbe.valid ||
+			        s_semanticProbe.menuGeneration != s_planeGeneration ||
+			        s_semanticProbe.movie != laserMovie.get() ||
+			        newLaserPress || newLaserRelease ||
+			        (semanticMoved &&
+			            semanticNow - s_semanticProbe.tick >= kMovingScaleformIntervalMs));
+			if (semanticProbeDue) {
+				const auto semanticStarted = std::chrono::steady_clock::now();
+				SemanticProbeCache next;
+				next.valid = true;
+				next.menuGeneration = s_planeGeneration;
+				next.movie = laserMovie.get();
+				next.tick = semanticNow;
+				next.x = targetX;
+				next.y = targetY;
+				next.alternatePerspectiveMenu = strcmp(s_planeMenuName, "CustomMenu") == 0 &&
+				    IsAlternatePerspectiveMenu(*laserMovie);
+				if (!dialogueOpen) {
+					next.pointerTargetHit = ProbeLaserPointerTarget(*laserMovie, s_planeMenuName,
+					    targetX, targetY, rangeX, rangeY, menuSemanticInputReady);
+					if (journalOpen) {
+						int ignoredSystemState = -1;
+						next.journalTarget = ResolveJournalLeftPaneAction(
+						    *laserMovie, targetX, targetY, ignoredSystemState);
+					}
+				}
+				next.itemListHit = !next.pointerTargetHit &&
+				    PointerOverVRItemList(*laserMovie, s_planeMenuName, targetX, targetY);
+				next.alternatePerspectiveTargetHit = next.alternatePerspectiveMenu &&
+				    ResolveAlternatePerspectiveLaserTarget(
+				        *laserMovie, targetX, targetY, next.alternatePerspectiveTarget);
+				next.messageBoxButtonHit = messageBoxOpen &&
+				    GetMessageBoxButtonAtViewportPoint(*laserMovie, targetX, targetY,
+				        next.messageBoxHoverButton, nullptr);
+				next.raceMenuTargetHit = raceMenuOpen &&
+				    ResolveRaceMenuLaserTarget(
+				        *laserMovie, targetX, targetY, next.raceMenuTarget);
+				RE::GFxValue mcmPanel;
+				next.mcmReady = journalOpen && GetReadyMCMPanel(*laserMovie, mcmPanel);
+				next.mcmOptionHit = next.mcmReady &&
+				    ResolveMCMOptionTarget(*laserMovie, targetX, targetY, next.mcmOption, &next.mcmOptionArea);
+				next.mcmScrollBarHit = journalOpen &&
+				    ResolveMCMScrollTarget(
+				        *laserMovie, targetX, targetY, next.mcmListHit, next.mcmScrollBar);
+				s_semanticProbe = std::move(next);
+
+				const auto semanticMicros = std::chrono::duration_cast<std::chrono::microseconds>(
+				    std::chrono::steady_clock::now() - semanticStarted).count();
+				if (semanticMicros >= 4000 && semanticNow - s_lastSlowSemanticLog >= 2000) {
+					s_lastSlowSemanticLog = semanticNow;
+					SKSE::log::warn(
+					    "LASER slow semantic probe menu='{}' duration={:.2f}ms",
+					    s_planeMenuName, static_cast<double>(semanticMicros) / 1000.0);
+				}
+			}
+
+			const bool alternatePerspectiveMenu = s_semanticProbe.valid &&
+			    s_semanticProbe.alternatePerspectiveMenu;
+			const bool pointerTargetHit = s_semanticProbe.valid && s_semanticProbe.pointerTargetHit;
+			const JournalLeftPaneAction journalTarget = s_semanticProbe.valid ?
+			    s_semanticProbe.journalTarget : JournalLeftPaneAction::kNone;
+			const bool itemListHit = s_semanticProbe.valid && s_semanticProbe.itemListHit;
+			RaceMenuLaserTarget& alternatePerspectiveTarget =
+			    s_semanticProbe.alternatePerspectiveTarget;
+			const bool alternatePerspectiveTargetHit = s_semanticProbe.valid &&
+			    s_semanticProbe.alternatePerspectiveTargetHit;
+			const int messageBoxHoverButton = s_semanticProbe.valid ?
+			    s_semanticProbe.messageBoxHoverButton : -1;
+			const bool messageBoxButtonHit = s_semanticProbe.valid &&
+			    s_semanticProbe.messageBoxButtonHit;
+			RaceMenuLaserTarget& raceMenuTarget = s_semanticProbe.raceMenuTarget;
+			const bool raceMenuTargetHit = s_semanticProbe.valid &&
+			    s_semanticProbe.raceMenuTargetHit;
+			const bool mcmReady = s_semanticProbe.valid && s_semanticProbe.mcmReady;
+			const bool mcmOptionHit = s_semanticProbe.valid && s_semanticProbe.mcmOptionHit;
+			const bool mcmOptionArea = s_semanticProbe.valid && s_semanticProbe.mcmOptionArea;
+			const bool mcmListHit = s_semanticProbe.valid && s_semanticProbe.mcmListHit;
+			RE::GFxValue& mcmScrollBar = s_semanticProbe.mcmScrollBar;
+			const bool mcmScrollBarHit = s_semanticProbe.valid &&
+			    s_semanticProbe.mcmScrollBarHit;
+			// RaceMenu sliders use track clicks and drags whose empty track regions do
+			// not always advertise kButtonEvents. Treat its whole proven quad as an
+			// input surface; the SWF still decides whether the pointed control reacts.
+			const bool laserTargetInteractive = dialogueOpen ||
+			    (menuSemanticInputReady && raceMenuOpen) || pointerTargetHit ||
+			    itemListHit || alternatePerspectiveTargetHit || messageBoxButtonHit || mcmListHit || mcmOptionHit ||
+			    s_verticalScrollBarDragging ||
+			    journalTarget != JournalLeftPaneAction::kNone;
 
 			const auto controllerIntentSerial =
 			    g_controllerMenuIntentSerial.load(std::memory_order_acquire);
 			if (controllerIntentSerial != s_seenControllerIntentSerial) {
 				s_seenControllerIntentSerial = controllerIntentSerial;
-				if (!dialogueOpen && !mapOpen) {
+				if (!dialogueOpen) {
 					// A click/drag on StatsList's right scrollbar moves Scaleform focus
 					// away from the left CategoryList. As soon as a native controller is
 					// used again, hand focus back through SkyUI's own page routine. The
@@ -5552,9 +5640,11 @@ namespace
 						}
 					}
 					if (s_laserOwnsFocus) {
-						SKSE::log::info("MENU INPUT owner=CONTROLLER menu='{}' (native input)",
+						SKSE::log::debug("MENU INPUT owner=CONTROLLER menu='{}' (native input)",
 						    s_planeMenuName);
 					}
+					const bool restoreMCM = journalOpen &&
+					    (s_laserOwnsFocus || s_verticalScrollBarDragging || s_mouseHeld);
 					s_laserOwnsFocus = false;
 					s_controllerLaserLockUntil = intentNow + 180;
 					s_laserMotionAnchorValid = true;
@@ -5563,6 +5653,12 @@ namespace
 					s_laserMotionAnchorTick = intentNow;
 					if (s_mouseHeld || s_pressedMovie)
 						releasePressedMovie("native controller intent");
+					if (restoreMCM) {
+						s_verticalScrollBarDragging = false;
+						s_verticalDragScrollBar.SetUndefined();
+						const bool restored = RestoreMCMControllerFocus(*laserMovie);
+						SKSE::log::debug("LASER MCM controller handoff restored={}", restored);
+					}
 					s_gfxMousePrimed = false;
 				}
 			}
@@ -5598,18 +5694,18 @@ namespace
 
 			const bool explicitLaserIntent = laserTargetInteractive &&
 			    (newLaserPress || meaningfulLaserMotion);
-			if (dialogueOpen || mapOpen) {
+			if (dialogueOpen) {
 				s_laserOwnsFocus = true;
 			} else if (explicitLaserIntent && !s_laserOwnsFocus) {
 				s_laserOwnsFocus = true;
-				SKSE::log::info(
-				    "MENU INPUT owner=LASER menu='{}' intent={} target(button={}, itemList={}, altStart={}, messageBox={}, journal={})",
-				    s_planeMenuName, newLaserPress ? "trigger" : "motion", buttonHit,
+				SKSE::log::debug(
+				    "MENU INPUT owner=LASER menu='{}' intent={} target(pointer={}, itemList={}, altStart={}, messageBox={}, journal={})",
+				    s_planeMenuName, newLaserPress ? "trigger" : "motion", pointerTargetHit,
 				    itemListHit, alternatePerspectiveTargetHit, messageBoxHoverButton,
 				    static_cast<int>(journalTarget));
 			}
 
-			const bool laserShouldDrive = dialogueOpen || mapOpen ||
+			const bool laserShouldDrive = dialogueOpen ||
 			    (s_laserOwnsFocus && laserTargetInteractive);
 			if (!laserShouldDrive) {
 				// Leave SkyUI's native focus untouched while the controller owns it.
@@ -5625,6 +5721,11 @@ namespace
 
 				if (newLaserPress) {
 					s_lastPressSeq = pressSeq;
+					// An unrecognized MCM row must not activate an old focused option.
+					if (mcmReady) {
+						SKSE::log::debug("LASER MCM missed target at ({:.1f},{:.1f}); no focused fallback", targetX, targetY);
+						return;
+					}
 					bool activated = false;
 					if (strcmp(s_planeMenuName, "TweenMenu") == 0) {
 						activated = ActivateHighlightedTweenSelection(*laserMovie);
@@ -5773,7 +5874,17 @@ namespace
 			// menu's movie — the same channel the VR keyboard's GFxCharEvent
 			// injection has used safely for months. Game thread, tracked menus
 			// only, never StatsMenu, no MovieDef access = no Sovngarde risk.
-			if (laserMovie) {
+			const float gfxDriveDx = targetX - s_lastGfxDriveX;
+			const float gfxDriveDy = targetY - s_lastGfxDriveY;
+			const bool gfxPointerMoved = !s_gfxMousePrimed ||
+			    gfxDriveDx * gfxDriveDx + gfxDriveDy * gfxDriveDy >= 2.25f;
+			const bool activeScaleformDrag = s_raceSliderDragging ||
+			    s_verticalScrollBarDragging || s_pressedMovieUsesSculpt;
+			const bool gfxDriveDue = !s_gfxMousePrimed || newLaserPress || newLaserRelease ||
+			    activeScaleformDrag ||
+			    (gfxPointerMoved &&
+			        semanticNow - s_lastGfxDriveTick >= kMovingScaleformIntervalMs);
+			if (laserMovie && gfxDriveDue) {
 				// Hover is authoritative. Do not synthesize a Down-arrow to prime
 				// list focus; it can move selection away from the pointed-at row.
 				const bool firstGfxMouse = !s_gfxMousePrimed;
@@ -5783,7 +5894,7 @@ namespace
 					const auto oldCursorCount = laserMovie->GetMouseCursorCount();
 					if (!raceMenuOpen && oldCursorCount == 0)
 						laserMovie->SetMouseCursorCount(1);
-					SKSE::log::info(
+					SKSE::log::debug(
 					    "LASER GFx mouse menu='{}' cursorCount {}->{} viewport buf={}x{} rect=({},{} {}x{})",
 					    s_planeMenuName, oldCursorCount, laserMovie->GetMouseCursorCount(), viewport.bufferWidth,
 					    viewport.bufferHeight, viewport.left, viewport.top, viewport.width, viewport.height);
@@ -5795,7 +5906,12 @@ namespace
 				// so never duplicate it with HandleEvent there. Other flat menus retain
 				// the proven GFx event path; Dialogue only synchronizes position before
 				// activating its focused choice with Return.
-				if (journalOpen) {
+				if (journalOpen && mcmOptionArea && !mcmScrollBarHit) {
+					// Dynamic MCM rows use their actual geometry and native selection
+					// callback, avoiding the VR AS2 mouse hit-test mismatch.
+					laserMovie->NotifyMouseState(-10000.0f, -10000.0f, 0u, 0);
+					HoverMCMOption(s_semanticProbe.mcmOption);
+				} else if (journalOpen) {
 					const bool notifyMouseHeld = s_mouseHeld && s_pressedMovieUsesNotifyMouse &&
 					    s_pressedMovie && s_pressedMovie.get() == laserMovie.get();
 					laserMovie->NotifyMouseState(targetX, targetY, notifyMouseHeld ? 1u : 0u, 0);
@@ -5818,17 +5934,18 @@ namespace
 					float mouseX = 0.0f, mouseY = 0.0f;
 					std::uint32_t mouseButtons = 0;
 					laserMovie->GetMouseState(0, &mouseX, &mouseY, &mouseButtons);
-					const bool diagnosticButtonHit = laserMovie->HitTest(
-					    targetX, targetY, RE::GFxMovieView::HitTestType::kButtonEvents, 0);
-					SKSE::log::info(
-					    "LASER GFx state menu='{}' target({:.1f},{:.1f}) mouse({:.1f},{:.1f}) buttons={} buttonHit={}",
-					    s_planeMenuName, targetX, targetY, mouseX, mouseY, mouseButtons, diagnosticButtonHit);
+					SKSE::log::debug(
+					    "LASER GFx state menu='{}' target({:.1f},{:.1f}) mouse({:.1f},{:.1f}) buttons={} pointerTarget={}",
+					    s_planeMenuName, targetX, targetY, mouseX, mouseY, mouseButtons, pointerTargetHit);
 					s_gfxMousePrimed = true;
 				}
-				if (s_pressedMovie && s_pressedMovie.get() == laserMovie.get()) {
-					s_pressedMovieX = targetX;
-					s_pressedMovieY = targetY;
-				}
+				s_lastGfxDriveTick = semanticNow;
+				s_lastGfxDriveX = targetX;
+				s_lastGfxDriveY = targetY;
+			}
+			if (s_pressedMovie && s_pressedMovie.get() == laserMovie.get()) {
+				s_pressedMovieX = targetX;
+				s_pressedMovieY = targetY;
 			}
 
 			// Throttled drive diagnostics (every 2s while pointing).
@@ -5839,7 +5956,7 @@ namespace
 			ULONGLONG nowDiag = GetTickCount64();
 			if (nowDiag - s_lastDriveDiag > 2000) {
 				s_lastDriveDiag = nowDiag;
-				SKSE::log::info("LASER drive-direct uv({:.3f},{:.3f}) target({:.1f},{:.1f}) drift={:.1f} sz({:.1f},{:.1f}) showCount={}",
+				SKSE::log::debug("LASER drive-direct uv({:.3f},{:.3f}) target({:.1f},{:.1f}) drift={:.1f} sz({:.1f},{:.1f}) showCount={}",
 				    g_pTransform->laserU, g_pTransform->laserV, targetX, targetY,
 				    errMag, cd.safeZoneX, cd.safeZoneY, cd.showCursorCount);
 			}
@@ -5856,7 +5973,7 @@ namespace
 				s_lastReleaseSeq = releaseSeq;
 				if (GetTickCount64() >= s_clickRearmNotBefore) {
 					s_clickArmed = true;
-					SKSE::log::info("LASER click input armed for '{}'", s_planeMenuName);
+					SKSE::log::debug("LASER click input armed for '{}'", s_planeMenuName);
 				}
 			}
 			if (s_clickArmed && pressSeq != s_lastPressSeq) {
@@ -5876,7 +5993,7 @@ namespace
 						s_mouseHeld = false;
 						s_pressedMovie = nullptr;
 						s_pressedMovieUsesNotifyMouse = false;
-						SKSE::log::info("LASER Dialogue choice ACTIVATE at ({:.1f},{:.1f})", targetX, targetY);
+						SKSE::log::debug("LASER Dialogue choice ACTIVATE at ({:.1f},{:.1f})", targetX, targetY);
 					} else if (strcmp(s_planeMenuName, "TweenMenu") == 0) {
 						ActivateHighlightedTweenSelection(*laserMovie);
 						// Semantic activation is atomic. Never send a mouse-up into the
@@ -5906,7 +6023,7 @@ namespace
 							s_mouseHeld = false;
 							s_pressedMovie = nullptr;
 							s_pressedMovieUsesNotifyMouse = false;
-							SKSE::log::info(
+							SKSE::log::debug(
 							    "LASER Alternate Perspective scrollbar drag START at ({:.1f},{:.1f})",
 							    targetX, targetY);
 						}
@@ -5918,9 +6035,16 @@ namespace
 						s_mouseHeld = false;
 						s_pressedMovie = nullptr;
 						s_pressedMovieUsesNotifyMouse = false;
-						SKSE::log::info(
+						SKSE::log::debug(
 						    "LASER Alternate Perspective item ACTIVATE index={} result={} at ({:.1f},{:.1f})",
 						    activatedIndex, activated, targetX, targetY);
+					} else if (mcmOptionArea && !mcmScrollBarHit) {
+						const bool activated = mcmOptionHit && ActivateMCMOption(*laserMovie, targetX, targetY);
+						s_mouseHeld = false;
+						s_pressedMovie = nullptr;
+						s_pressedMovieUsesNotifyMouse = false;
+						SKSE::log::debug("LASER MCM option ACTIVATE index={} result={} at ({:.1f},{:.1f})",
+						    s_semanticProbe.mcmOption.index, activated, targetX, targetY);
 					} else if (mcmScrollBarHit) {
 						// MCM's dynamic CLIK scrollbar is not reported consistently by
 						// GFx's button-event hit test. Drive its public position setter
@@ -5932,7 +6056,7 @@ namespace
 							s_mouseHeld = false;
 							s_pressedMovie = nullptr;
 							s_pressedMovieUsesNotifyMouse = false;
-							SKSE::log::info(
+							SKSE::log::debug(
 							    "LASER MCM vertical scrollbar drag START at ({:.1f},{:.1f})",
 							    targetX, targetY);
 						}
@@ -5951,7 +6075,7 @@ namespace
 							s_mouseHeld = false;
 							s_pressedMovie = nullptr;
 							s_pressedMovieUsesNotifyMouse = false;
-							SKSE::log::info(
+							SKSE::log::debug(
 							    "LASER Journal System confirmation consumed at state={}", confirmState);
 							return;
 						}
@@ -5974,7 +6098,7 @@ namespace
 							s_mouseHeld = false;
 							s_pressedMovie = nullptr;
 							s_pressedMovieUsesNotifyMouse = false;
-							SKSE::log::info(
+							SKSE::log::debug(
 							    "LASER Journal System return-left requested from state={}", systemState);
 							return;
 						}
@@ -6000,7 +6124,7 @@ namespace
 						s_pressedMovieY = targetY;
 						s_mouseHeld = true;
 						s_pressedMovieUsesNotifyMouse = true;
-						SKSE::log::info("LASER notify-click DOWN menu='{}' at ({:.1f},{:.1f})",
+						SKSE::log::debug("LASER notify-click DOWN menu='{}' at ({:.1f},{:.1f})",
 						    s_planeMenuName, targetX, targetY);
 					} else if (raceMenuOpen && raceMenuTargetHit) {
 						if (raceMenuTarget.kind == RaceMenuLaserTargetKind::kSculptCanvas) {
@@ -6018,7 +6142,7 @@ namespace
 								s_mouseHeld = true;
 								s_pressedMovieUsesNotifyMouse = false;
 								s_pressedMovieUsesSculpt = true;
-								SKSE::log::info(
+								SKSE::log::debug(
 								    "LASER RaceMenu sculpt BEGIN local({:.1f},{:.1f}) viewport({:.1f},{:.1f})",
 								    localX, localY, targetX, targetY);
 							} else {
@@ -6041,7 +6165,7 @@ namespace
 								s_mouseHeld = false;
 								s_pressedMovie = nullptr;
 								s_pressedMovieUsesNotifyMouse = false;
-								SKSE::log::info(
+								SKSE::log::debug(
 								    "LASER RaceMenu semantic ACTIVATE kind={} index={} at ({:.1f},{:.1f})",
 								    static_cast<int>(raceMenuTarget.kind), raceMenuTarget.index,
 								    targetX, targetY);
@@ -6054,7 +6178,7 @@ namespace
 						s_pressedMovieY = targetY;
 						s_mouseHeld = true;
 						s_pressedMovieUsesNotifyMouse = true;
-						SKSE::log::info(
+						SKSE::log::debug(
 						    "LASER {} notify-click DOWN at ({:.1f},{:.1f})",
 						    raceMenuOpen ? "RaceMenu" : "Alternate Perspective",
 						    targetX, targetY);
@@ -6067,7 +6191,7 @@ namespace
 						s_pressedMovieY = targetY;
 						s_mouseHeld = true;
 						s_pressedMovieUsesNotifyMouse = false;
-						SKSE::log::info("LASER gfx-click DOWN menu='{}' at ({:.1f},{:.1f})",
+						SKSE::log::debug("LASER gfx-click DOWN menu='{}' at ({:.1f},{:.1f})",
 						    s_planeMenuName, targetX, targetY);
 					}
 				}
@@ -6082,6 +6206,9 @@ namespace
 					releasePressedMovie("trigger release");
 			}
 		} else {
+			if (s_semanticProbe.valid)
+				s_semanticProbe = SemanticProbeCache{};
+			s_lastGfxDriveTick = 0;
 			s_lastPressSeq = g_pTransform->laserPressSeq;
 			s_lastReleaseSeq = g_pTransform->laserReleaseSeq;
 			if (s_mouseHeld || s_pressedMovie)
@@ -6164,7 +6291,7 @@ namespace
 
 		if (s_diagLogsLeft > 0) {
 			s_diagLogsLeft--;
-			SKSE::log::info("Console pick: node={} from({:.0f},{:.0f},{:.0f}) dir({:.2f},{:.2f},{:.2f}) hit={:08X}",
+			SKSE::log::debug("Console pick: node={} from({:.0f},{:.0f},{:.0f}) dir({:.2f},{:.2f},{:.2f}) hit={:08X}",
 			    vrData->UIPointerNode ? "UIPointer" : "RightWand",
 			    from.x, from.y, from.z, dir.x, dir.y, dir.z,
 			    hitRef ? hitRef->GetFormID() : 0);
@@ -6213,10 +6340,10 @@ namespace
 
 		auto pc = RE::PlayerCharacter::GetSingleton();
 		auto vrData = pc ? pc->GetVRNodeData() : nullptr;
-		if (!g_consoleOpen.load(std::memory_order_acquire)) {
+		if (g_mapMenuOpen || !g_consoleOpen.load(std::memory_order_acquire)) {
 			if (s_sessionActive) {
 				publishNoHits();
-				SKSE::log::info("Console world laser closed; flat pointer ownership released");
+				SKSE::log::debug("Console world laser inactive; OCU hit state cleared");
 			}
 			s_sessionActive = false;
 			s_lastFrameSequence = 0;
@@ -6227,12 +6354,8 @@ namespace
 		if (!g_pConsoleLaser || !pc || !pc->Is3DLoaded() || !vrData)
 			return;
 
-		// Hide the flat console pointer only. Normal Scaleform menus own their
-		// cursor visibility separately and are not modified here.
-		if (auto mc = RE::MenuCursor::GetSingleton())
-			mc->SetCursorVisibility(false);
-		if (vrData->UIPointerGeo)
-			vrData->UIPointerGeo->SetAppCulled(true);
+		// Skyrim owns native cursor and UIPointerGeo visibility. Hiding either
+		// here can leak into MapMenu after console close. Only manage OCU's ray.
 
 		uint8_t rayValid[2] = {};
 		float rayOriginFromHmd[2][3] = {};
@@ -6270,7 +6393,7 @@ namespace
 			s_lastFrameSequence = 0;
 			for (int side = 0; side < 2; ++side)
 				s_lastTriggerSequence[side] = triggerSequence[side];
-			SKSE::log::info("Console world laser armed: OpenXR -> RoomNode -> Havok");
+			SKSE::log::debug("Console world laser armed: OpenXR -> RoomNode -> Havok");
 		}
 		if (frameSequence == s_lastFrameSequence)
 			return;
@@ -6378,7 +6501,7 @@ namespace
 			s_lastTriggerSequence[side] = triggerSequence[side];
 			RE::TESObjectREFR* selected = hitRefs[side];
 			if (!selected) {
-				SKSE::log::info("Console {} trigger: no selectable reference under laser",
+				SKSE::log::debug("Console {} trigger: no selectable reference under laser",
 					side == 0 ? "LEFT" : "RIGHT");
 				continue;
 			}
@@ -6396,7 +6519,7 @@ namespace
 					(name && name[0]) ? name : "<unnamed>",
 					selected->GetFormID(), base ? base->GetFormID() : 0);
 			}
-			SKSE::log::info("Console {} trigger selected ref {:08X}",
+			SKSE::log::debug("Console {} trigger selected ref {:08X}",
 				side == 0 ? "LEFT" : "RIGHT", s_selectedFormId);
 		}
 
@@ -6420,6 +6543,20 @@ namespace
 		}
 	}
 
+	// At most one maintenance task may be queued or executing. Read engine
+	// state only on the game thread, and sample the latest state when it runs.
+	void QueueBridgeMaintenance()
+	{
+		if (g_renderTargetRefreshTaskPending.exchange(true, std::memory_order_acq_rel))
+			return;
+		SKSE::GetTaskInterface()->AddTask([]() {
+			ObserveInitialBridgeMenuState();
+			RefreshMenuActivityFromGameState();
+			RefreshBridgeRenderTargets();
+			g_renderTargetRefreshTaskPending.store(false, std::memory_order_release);
+		});
+	}
+
 	// Scheduler: posts the pump onto the game thread while menus are active.
 	// Single AddTask per tick (never self-requeueing, so no same-frame loops).
 	void StartLaserPumpScheduler()
@@ -6427,26 +6564,38 @@ namespace
 		if (g_laserPumpRunning.exchange(true))
 			return;
 		std::thread([]() {
-			int rtRefreshTick = 0;
 			int consolePickTick = 0;
 			while (g_laserPumpRunning.load()) {
-				if (g_pTransform && g_pTransform->active)
-					SKSE::GetTaskInterface()->AddTask(LaserCursorPumpOnce);
+				if (g_pTransform && g_pTransform->active &&
+				    !g_laserPumpTaskPending.exchange(true, std::memory_order_acq_rel)) {
+					SKSE::GetTaskInterface()->AddTask([]() {
+						LaserCursorPumpOnce();
+						g_laserPumpTaskPending.store(false, std::memory_order_release);
+					});
+				}
 				// Match the live controller ray while console is open. When closed,
-				// retain a cheap ~10Hz cleanup tick to restore native pointer state.
+				// retain a cheap ~10Hz cleanup tick to clear OCU's console hit state.
 				if (g_consoleOpen.load(std::memory_order_acquire)) {
 					consolePickTick = 0;
-					SKSE::GetTaskInterface()->AddTask(ConsoleWorldPickOnce);
+					if (!g_consolePickTaskPending.exchange(true, std::memory_order_acq_rel)) {
+						SKSE::GetTaskInterface()->AddTask([]() {
+							ConsoleWorldPickOnce();
+							g_consolePickTaskPending.store(false, std::memory_order_release);
+						});
+					}
 				} else if (++consolePickTick >= 12) {
 					consolePickTick = 0;
-					SKSE::GetTaskInterface()->AddTask(ConsoleWorldPickOnce);
+					if (!g_consolePickTaskPending.exchange(true, std::memory_order_acq_rel)) {
+						SKSE::GetTaskInterface()->AddTask([]() {
+							ConsoleWorldPickOnce();
+							g_consolePickTaskPending.store(false, std::memory_order_release);
+						});
+					}
 				}
-				// ~1/sec: re-capture game render targets in case a render-scale
-				// mod (Community Shaders VR etc.) recreated them
-				if (++rtRefreshTick >= 125) {
-					rtRefreshTick = 0;
-					SKSE::GetTaskInterface()->AddTask(RefreshBridgeRenderTargets);
-				}
+				// Reconcile pause state after event dispatch and promptly observe
+				// recreated render targets. Stable resources take the identity-only
+				// fast path; a stalled game thread cannot accumulate queued work.
+				QueueBridgeMaintenance();
 				std::this_thread::sleep_for(std::chrono::milliseconds(8));
 			}
 		}).detach();
@@ -6474,11 +6623,11 @@ namespace
 			g_waitingForKeyboard = true;
 		}
 
-		SKSE::log::info("BSVirtualKeyboardDevice::Start() intercepted");
-		SKSE::log::info("  startingText: \"{}\"", a_info->startingText ? a_info->startingText : "(null)");
-		SKSE::log::info("  maxChars: {}", a_info->maxChars);
-		SKSE::log::info("  doneCallback: {:p}", reinterpret_cast<void*>(a_info->doneCallback));
-		SKSE::log::info("  cancelCallback: {:p}", reinterpret_cast<void*>(a_info->cancelCallback));
+		SKSE::log::debug("BSVirtualKeyboardDevice::Start() intercepted");
+		SKSE::log::debug("  startingText: omitted");
+		SKSE::log::debug("  maxChars: {}", a_info->maxChars);
+		SKSE::log::debug("  doneCallback: {:p}", reinterpret_cast<void*>(a_info->doneCallback));
+		SKSE::log::debug("  cancelCallback: {:p}", reinterpret_cast<void*>(a_info->cancelCallback));
 
 		// Call ShowKeyboard through the OpenVR overlay interface (Open Composite intercepts this)
 		auto overlay = RE::BSOpenVR::GetCleanIVROverlay();
@@ -6490,7 +6639,7 @@ namespace
 			constexpr uint32_t SKYRIM_HARD_LIMIT = 31;
 			uint32_t gameLimit = (a_info->maxChars > 1) ? (a_info->maxChars - 1) : SKYRIM_HARD_LIMIT;
 			uint32_t charLimit = (gameLimit < SKYRIM_HARD_LIMIT) ? gameLimit : SKYRIM_HARD_LIMIT;
-			SKSE::log::info("  charLimit: {} (game maxChars: {})", charLimit, a_info->maxChars);
+			SKSE::log::debug("  charLimit: {} (game maxChars: {})", charLimit, a_info->maxChars);
 
 			auto err = overlay->ShowKeyboard(
 				vr::k_EGamepadTextInputModeNormal,
@@ -6506,7 +6655,7 @@ namespace
 				std::lock_guard<std::mutex> lock(g_callbackMutex);
 				g_waitingForKeyboard = false;
 			} else {
-				SKSE::log::info("VR keyboard shown successfully");
+				SKSE::log::debug("VR keyboard shown successfully");
 			}
 		} else {
 			SKSE::log::error("Failed to get IVROverlay interface");
@@ -6592,7 +6741,7 @@ namespace
 						// Stop a held stream (hold button released)
 						if (handCaster)
 							handCaster->InterruptCast(false);
-						SKSE::log::info("Gesture cast: '{}' stream stopped ({} hand)", spell->GetName(), hand == 0 ? "left" : "right");
+						SKSE::log::debug("Gesture cast: '{}' stream stopped ({} hand)", spell->GetName(), hand == 0 ? "left" : "right");
 						return;
 					}
 					if (mode == 3) {
@@ -6606,7 +6755,7 @@ namespace
 						}
 						if (handCaster) {
 							handCaster->CastSpellImmediate(spell, false, nullptr, 1.0f, false, 0.0f, player);
-							SKSE::log::info("Gesture cast: '{}' streaming from {} hand until release", spell->GetName(), hand == 0 ? "left" : "right");
+							SKSE::log::debug("Gesture cast: '{}' streaming from {} hand until release", spell->GetName(), hand == 0 ? "left" : "right");
 						}
 						return;
 					}
@@ -6630,7 +6779,7 @@ namespace
 							if (concentration) {
 								// Quick-release burst: let the stream run 2s,
 								// then stop the caster (nothing else ever will).
-								SKSE::log::info("Gesture cast: '{}' streaming a 2s burst from {} hand", spell->GetName(), hand == 0 ? "left" : "right");
+								SKSE::log::debug("Gesture cast: '{}' streaming a 2s burst from {} hand", spell->GetName(), hand == 0 ? "left" : "right");
 								std::thread([hand]() {
 									std::this_thread::sleep_for(std::chrono::seconds(2));
 									SKSE::GetTaskInterface()->AddTask([hand]() {
@@ -6645,7 +6794,7 @@ namespace
 									});
 								}).detach();
 							} else {
-								SKSE::log::info("Gesture cast: '{}' fired from {} hand ({:.0f} magicka)", spell->GetName(), hand == 0 ? "left" : "right", cost);
+								SKSE::log::debug("Gesture cast: '{}' fired from {} hand ({:.0f} magicka)", spell->GetName(), hand == 0 ? "left" : "right", cost);
 							}
 						}
 					} else {
@@ -6656,7 +6805,7 @@ namespace
 						auto* slot = static_cast<RE::BGSEquipSlot*>(
 							RE::TESForm::LookupByID(mode == 1 ? 0x00013F43 : 0x00013F42));
 						RE::ActorEquipManager::GetSingleton()->EquipSpell(player, spell, slot);
-						SKSE::log::info("Gesture cast: '{}' equipped to {} hand", spell->GetName(), mode == 1 ? "left" : "right");
+						SKSE::log::debug("Gesture cast: '{}' equipped to {} hand", spell->GetName(), mode == 1 ? "left" : "right");
 					}
 				});
 				return 0;
@@ -6675,7 +6824,7 @@ namespace
 						queue->AddButtonEvent(RE::INPUT_DEVICE::kKeyboard, 0, scancode,
 							down ? 1.0f : 0.0f, down ? 0.0f : 0.06f);
 				});
-				SKSE::log::info("Gesture key {} scancode 0x{:X} queued into game input", down ? "DOWN" : "UP", scancode);
+				SKSE::log::debug("Gesture key {} scancode 0x{:X} queued into game input", down ? "DOWN" : "UP", scancode);
 				return 0;
 			}
 
@@ -6690,7 +6839,7 @@ namespace
 							nullptr);
 					}
 				});
-				SKSE::log::info("Console {} requested by VR keyboard", show ? "SHOW" : "HIDE");
+				SKSE::log::debug("Console {} requested by VR keyboard", show ? "SHOW" : "HIDE");
 				return 0;
 			}
 
@@ -6725,11 +6874,11 @@ namespace
 						overlay->GetKeyboardText(text, sizeof(text));
 					}
 
-					SKSE::log::info("Keyboard done, text: \"{}\"", text);
+					SKSE::log::debug("Keyboard done (entered text omitted)");
 					doneCb(userParam, text);
 				} else if (a_wParam == 0 && cancelCb) {
 					// Keyboard Cancelled
-					SKSE::log::info("Keyboard cancelled");
+					SKSE::log::debug("Keyboard cancelled");
 					cancelCb();
 				}
 			}
@@ -6910,6 +7059,20 @@ namespace
 
 	void InstallVirtualKeyboardHook()
 	{
+		// Observe only the game's naming confirmation, rather than guessing that
+		// any OK button over RaceMenu is permission to open a keyboard.
+		REL::Relocation<std::uintptr_t> namingVtable{ RE::ConfirmAndNameCallback::VTABLE[0] };
+		auto* namingSlot = reinterpret_cast<std::uintptr_t*>(namingVtable.address()) + 1;
+		DWORD namingProtect = 0;
+		if (VirtualProtect(namingSlot, sizeof(*namingSlot), PAGE_EXECUTE_READWRITE, &namingProtect)) {
+			g_originalConfirmAndNameRun = reinterpret_cast<ConfirmAndNameRun>(*namingSlot);
+			*namingSlot = reinterpret_cast<std::uintptr_t>(&HookedConfirmAndName);
+			VirtualProtect(namingSlot, sizeof(*namingSlot), namingProtect, &namingProtect);
+			SKSE::log::info("RaceMenu ConfirmAndName callback observed for laser keyboard recovery");
+		} else {
+			SKSE::log::error("Could not observe RaceMenu ConfirmAndName callback (error: {})", GetLastError());
+		}
+
 		auto inputMgr = RE::BSInputDeviceManager::GetSingleton();
 		if (!inputMgr) {
 			SKSE::log::error("Failed to get BSInputDeviceManager singleton");
@@ -6922,25 +7085,25 @@ namespace
 			return;
 		}
 
-		SKSE::log::info("Virtual keyboard device found at {:p}", reinterpret_cast<void*>(vkbd));
+		SKSE::log::debug("Virtual keyboard device found at {:p}", reinterpret_cast<void*>(vkbd));
 
 		// Get vtable pointer
 		auto vtable = *reinterpret_cast<std::uintptr_t**>(vkbd);
-		SKSE::log::info("VTable at {:p}", reinterpret_cast<void*>(vtable));
+		SKSE::log::debug("VTable at {:p}", reinterpret_cast<void*>(vtable));
 
 		// Slot 0x0B = Start() virtual function
 		constexpr std::size_t kStartSlot = 0x0B;
 
 		// Save original (should be a no-op, but save it anyway)
 		g_originalStart = reinterpret_cast<Start_t>(vtable[kStartSlot]);
-		SKSE::log::info("Original Start() at {:p}", reinterpret_cast<void*>(g_originalStart));
+		SKSE::log::debug("Original Start() at {:p}", reinterpret_cast<void*>(g_originalStart));
 
 		// Patch vtable to point to our hook
 		DWORD oldProtect = 0;
 		if (VirtualProtect(&vtable[kStartSlot], sizeof(std::uintptr_t), PAGE_EXECUTE_READWRITE, &oldProtect)) {
 			vtable[kStartSlot] = reinterpret_cast<std::uintptr_t>(&HookedStart);
 			VirtualProtect(&vtable[kStartSlot], sizeof(std::uintptr_t), oldProtect, &oldProtect);
-			SKSE::log::info("BSVirtualKeyboardDevice::Start() hooked successfully");
+			SKSE::log::debug("BSVirtualKeyboardDevice::Start() hooked successfully");
 		} else {
 			SKSE::log::error("Failed to VirtualProtect vtable for Start() hook (error: {})", GetLastError());
 		}
@@ -9853,6 +10016,8 @@ uint main() : SV_Target { return 255; }
 		SKSE::log::info("FPRender: vtable[0x25] (StartAccum)       = {:p}", reinterpret_cast<void*>(vtable[0x25]));
 	}
 
+#include "DapaPlayerMask.inl"
+
 	// =========================================================================
 	// [EXPERIMENTAL — DISABLED] WASD+E Keyboard Remap
 	// =========================================================================
@@ -9918,7 +10083,7 @@ uint main() : SV_Target { return 255; }
 		for (auto& mapping : keyboardMappings) {
 			for (const auto& remap : remaps) {
 				if (mapping.eventID == remap.eventName) {
-					SKSE::log::info("RemapMovementKeys: {} (0x{:02X} -> 0x{:02X})",
+					SKSE::log::debug("RemapMovementKeys: {} (0x{:02X} -> 0x{:02X})",
 						remap.eventName, mapping.inputKey, remap.newKey);
 					mapping.inputKey = remap.newKey;
 					remapped++;
@@ -9927,7 +10092,7 @@ uint main() : SV_Target { return 255; }
 			}
 		}
 
-		SKSE::log::info("RemapMovementKeys: Remapped {} keyboard bindings (WASD+E freed for typing)", remapped);
+		SKSE::log::debug("RemapMovementKeys: Remapped {} keyboard bindings (WASD+E freed for typing)", remapped);
 	}
 
 	// =========================================================================
@@ -10244,16 +10409,74 @@ uint main() : SV_Target { return 255; }
 		}
 	}
 
+	bool IsDapaEnabledInGameIni()
+	{
+		wchar_t executablePath[MAX_PATH]{};
+		const DWORD pathLength = GetModuleFileNameW(
+		    nullptr, executablePath, static_cast<DWORD>(std::size(executablePath)));
+		if (pathLength == 0 || pathLength >= std::size(executablePath)) {
+			SKSE::log::warn(
+			    "DAPA: could not resolve SkyrimVR.exe path; first-person render hooks will stay disabled");
+			return false;
+		}
+
+		wchar_t* fileName = wcsrchr(executablePath, L'\\');
+		if (!fileName) {
+			SKSE::log::warn(
+			    "DAPA: malformed SkyrimVR.exe path; first-person render hooks will stay disabled");
+			return false;
+		}
+		*(fileName + 1) = L'\0';
+		if (wcslen(executablePath) + wcslen(L"opencomposite.ini") >=
+		    std::size(executablePath)) {
+			SKSE::log::warn(
+			    "DAPA: opencomposite.ini path is too long; first-person render hooks will stay disabled");
+			return false;
+		}
+		wcscat_s(executablePath, L"opencomposite.ini");
+
+		wchar_t configuredValue[32]{};
+		GetPrivateProfileStringW(L"", L"afwEnabled", L"false", configuredValue, 32, executablePath);
+		if (_wcsicmp(configuredValue,L"true")==0 || _wcsicmp(configuredValue,L"yes")==0 ||
+		    _wcsicmp(configuredValue,L"on")==0 || wcscmp(configuredValue,L"1")==0) return false;
+		// OCU's global video settings live under the literal empty [] section.
+		// Also accept a future/hand-written [asw] section without changing the
+		// current Configurator's file format.
+		GetPrivateProfileStringW(L"", L"aswEnabled", L"__missing__",
+		    configuredValue, static_cast<DWORD>(std::size(configuredValue)),
+		    executablePath);
+		if (_wcsicmp(configuredValue, L"__missing__") == 0) {
+			GetPrivateProfileStringW(L"asw", L"aswEnabled", L"false",
+			    configuredValue, static_cast<DWORD>(std::size(configuredValue)),
+			    executablePath);
+		}
+		return _wcsicmp(configuredValue, L"true") == 0 ||
+		       _wcsicmp(configuredValue, L"yes") == 0 ||
+		       _wcsicmp(configuredValue, L"on") == 0 ||
+		       wcscmp(configuredValue, L"1") == 0;
+	}
+
 	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
 		switch (a_msg->type) {
+		case SKSE::MessagingInterface::kPostPostLoad:
+			SyncDiagnosticLogging();
+			DapaHiggs::Connect();
+			break;
+		case SKSE::MessagingInterface::kPreLoadGame:
+			DapaHiggs::SetEnabled(false);
+			break;
 		case SKSE::MessagingInterface::kDataLoaded:
+			SyncDiagnosticLogging();
+			DapaSpellWheel::Initialize();
+			DapaCrossbow::Initialize();
 			SKSE::log::info("Game data loaded, installing hooks");
 			InstallWndProcHook();
 			InstallVirtualKeyboardHook();
 			CreateSharedMemory();
 			CreateConsoleLaserBridge();
 			CreateRenderTargetBridge();
+			if (!IsDapaEnabledInGameIni()) {
 			InstallShaderAccumulatorHook();
 			CreateStencilStagingTexture();
 			InstallClearDSVHook();
@@ -10270,6 +10493,9 @@ uint main() : SV_Target { return 255; }
 				},[](ID3D11DeviceContext* context)->bool{return afw_probe::DrawObserver::Attach(context,ObserveBodyDraw);},QueryFinishedScene);
 			InstallNativeExecutionCapture();
             InstallDirectStereo();
+			} else {
+				InstallDapaSetupGeometryHook();
+			}
 			FindAndStoreNiCamera();  // Try immediately (may need retry after save/new game)
 
 			// Register menu state watcher for MCM laser pointer system
@@ -10291,8 +10517,13 @@ uint main() : SV_Target { return 255; }
 
 		case SKSE::MessagingInterface::kPostLoadGame:
 		case SKSE::MessagingInterface::kNewGame:
+			if (IsDapaEnabledInGameIni()) {
+				InstallSetupGeometryHook();
+				PlayerMask::NotifyUnavailableAfterLoad();
+			}
+			DapaHiggs::SetEnabled(PlayerMask::ready.load(std::memory_order_acquire));
 			FindAndStoreNiCamera();  // Retry after scene graph is fully loaded
-			TestRendererShadowState();  // Diagnostic: verify game VP matrices
+			if (g_diagnosticLogging.load(std::memory_order_relaxed)) TestRendererShadowState();
 			DumpGestureSpellList();  // Re-dump with the character's known spells tagged
 			CombatHaptics::RegisterAnimSink();  // player anim graph exists now (arrow release)
 			break;
@@ -10327,8 +10558,9 @@ uint main() : SV_Target { return 255; }
 		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path->string(), true);
 		auto log = std::make_shared<spdlog::logger>("OpenCompositeInput", std::move(sink));
 		log->set_level(spdlog::level::info);
-		log->flush_on(spdlog::level::info);
+		log->flush_on(spdlog::level::warn);
 		spdlog::set_default_logger(std::move(log));
+		SyncDiagnosticLogging();
 	}
 }
 
@@ -10340,11 +10572,14 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	// The optional engine experiment only accepts its reflected VS+PS contract.
 	afw_engine::Controller::EarlyInstall();
 
-	SKSE::log::info("OpenCompositeInput v3.2.0 loaded");
+	SKSE::log::info("OpenCompositeInput v5.0.3 loaded");
+	SKSE::log::info("OCU SKSE package: 5.0.3 / journal-ui-focus-v2 / menu-targets-v1 / prompt-bridge-refresh-v1 / menu-reconcile-v1 / DAPA exact-mask-v1 / accepted-draw-api-v1 / held-geometry ownership / startup-menu-state-v1 / dapa-mask-lease-v1");
 	SKSE::log::info("AFW DrawDispatch V104: shared nested-original guard; fixed and discovered hooks observe each original once");
 	SKSE::log::info("  VR keyboard bridge + Scaleform char injection + menu state tracking");
+		SKSE::log::info("  RaceMenu keyboard test: confirmed-naming-v4 / VR-button-slot-8");
 	SKSE::log::info("  + Render target bridge (MV + depth) for FSR 2/3 integration");
 	SKSE::log::info("  + Laser cursor pump v2 (Scaleform-free: uiNode plane + BSInputEventQueue)");
+	SKSE::log::info("  + Event-driven Scaleform laser input (30 Hz moving, zero idle probes)");
 
 	auto messaging = SKSE::GetMessagingInterface();
 	if (!messaging || !messaging->RegisterListener(OnMessage)) {

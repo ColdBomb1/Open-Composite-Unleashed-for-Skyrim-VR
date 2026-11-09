@@ -16,6 +16,9 @@ Release/
 *.exp
 libs/
 scripts/
+!/OpenCompositeSkyrimVR/scripts/
+/OpenCompositeSkyrimVR/scripts/*
+!/OpenCompositeSkyrimVR/scripts/VerifyUserPackage.py
 
 # Published executables
 *.exe
@@ -59,3 +62,10 @@ BodyTracking/Captures/
 /OpenCompositeSkyrimVR/tests/baselines/*/local-runtime/
 **/__pycache__/
 *.obj
+# Local publication helpers and Python bytecode
+/.publish-links/
+__pycache__/
+*.pyc
+
+# Shelved audio recovery deployment backups
+/OCU Audio Recovery- Skyrim SKSE/shelved_deployed_copies/

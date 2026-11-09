@@ -24,6 +24,10 @@ set(XR_VALIDATION_FILE_NAME "" CACHE STRING "A filename to set XR_CORE_VALIDATIO
 
 option(USE_SYSTEM_OPENXR "Try using system installation of OpenXR if available" OFF)
 option(USE_SYSTEM_GLM "Try using system installation of glm if available" OFF)
+option(OCU_DAPA_CAPTURE "Enable developer DAPA recording gestures, hotkey and desktop requests (not for shipping)" OFF)
+if(OCU_DAPA_CAPTURE)
+	add_compile_definitions(OCU_DAPA_CAPTURE=1)
+endif()
 
 # Directory for generated files, those being split headers and stubs
 set(GENERATED_DIR ${CMAKE_BINARY_DIR}/generated)
@@ -198,6 +202,10 @@ add_library(DrvOpenXR STATIC
 
 	DrvOpenXR/XrBackend.cpp
 	DrvOpenXR/XrBackend.h
+	DrvOpenXR/CableTrackingOverlay.cpp
+	DrvOpenXR/CableTrackingOverlay.h
+	DrvOpenXR/FoveationDebugOverlay.cpp
+	DrvOpenXR/FoveationDebugOverlay.h
 
 	DrvOpenXR/XrTrackedDevice.cpp
 	DrvOpenXR/XrTrackedDevice.h
@@ -213,9 +221,13 @@ add_library(DrvOpenXR STATIC
 
 	DrvOpenXR/ASWProvider.cpp
 	DrvOpenXR/ASWProvider.h
-
 	DrvOpenXR/SpaceWarpProvider.cpp
 	DrvOpenXR/SpaceWarpProvider.h
+	DrvOpenXR/DapaProvider.cpp
+	DrvOpenXR/DapaProvider.h
+	DrvOpenXR/DapaCapture.cpp
+	DrvOpenXR/DapaCapture.h
+
 
 	DrvOpenXR/tmp_gfx/TemporaryGraphics.cpp
 	DrvOpenXR/tmp_gfx/TemporaryGraphics.h
@@ -229,7 +241,7 @@ add_library(DrvOpenXR STATIC
 )
 target_include_directories(DrvOpenXR PUBLIC DrvOpenXR/pub ${CMAKE_BINARY_DIR})
 target_include_directories(DrvOpenXR PRIVATE DrvOpenXR OpenOVR)
-target_link_libraries(DrvOpenXR PUBLIC OpenVR ${XrLib} ${glmLib} d3d12.lib dxgi.lib)
+target_link_libraries(DrvOpenXR PUBLIC OpenVR ${XrLib} ${glmLib} d3d12.lib dxgi.lib windowscodecs.lib ole32.lib shell32.lib)
 target_compile_definitions(DrvOpenXR PRIVATE ${GRAPHICS_API_SUPPORT_FLAGS} -D_CRT_SECURE_NO_WARNINGS)
 source_group(Public REGULAR_EXPRESSION DrvOpenXR/pub/*)
 
@@ -257,6 +269,9 @@ endif ()
 set(OVR_PCH_EXCLUDED
 	OpenOVR/Misc/ini.c
 	OpenOVR/Misc/lodepng.cpp
+	OpenOVR/Misc/EffectFoveationState.cpp
+	OpenOVR/Misc/PointerState.cpp
+	OpenOVR/Misc/PointerTracking.cpp
 )
 
 add_library(OCCore STATIC
@@ -270,8 +285,23 @@ add_library(OCCore STATIC
 	OpenOVR/Compositor/DlssUpscaler.cpp
 	OpenOVR/Compositor/DlssUpscaler.h
 	OpenOVR/Compositor/VRSManager.cpp
+	OpenOVR/Compositor/FoveationBlackoutRenderer.cpp
+	OpenOVR/Compositor/FoveationBlackoutRenderer.h
+	OpenOVR/Compositor/MenuLayerRenderer.cpp
+	OpenOVR/Compositor/MenuLayerRenderer.h
+	OpenOVR/Compositor/SkyrimMenuTargets.h
+	OpenOVR/Compositor/VRSShaderGuard.cpp
+	OpenOVR/Compositor/VRSShaderGuard.h
+	OpenOVR/Compositor/ExactPixelShader.h
+	OpenOVR/Compositor/VRSAlphaCoverageScope.cpp
+	OpenOVR/Compositor/VRSAlphaCoverageScope.h
 	OpenOVR/Compositor/VRSManager.h
+	OpenOVR/Compositor/RDMRenderScope.cpp
+	OpenOVR/Compositor/RDMRenderScope.h
+	OpenOVR/Compositor/DensityMaskManager.cpp
+	OpenOVR/Compositor/DensityMaskManager.h
 	OpenOVR/Compositor/VRSGaze.h
+	OpenOVR/Compositor/VRSPattern.h
 	OpenOVR/Compositor/dx10compositor.cpp
 	OpenOVR/Compositor/dx12compositor.cpp
 	OpenOVR/Compositor/glcompositor.cpp
@@ -293,6 +323,9 @@ add_library(OCCore STATIC
 	OpenOVR/Misc/OVRPerfHook.h
 	OpenOVR/Misc/NetworkTrackers.cpp
 	OpenOVR/Misc/NetworkTrackers.h
+	OpenOVR/Misc/Input/OscLocomotion.cpp
+	OpenOVR/Misc/Input/OscLocomotion.h
+	OpenOVR/Misc/Input/LocomotionFrame.h
 	OpenOVR/Misc/CameraLegCalibration.cpp
 	OpenOVR/Misc/CameraLegCalibration.h
 	OpenOVR/Misc/WalkInPlace.cpp
@@ -304,10 +337,13 @@ add_library(OCCore STATIC
 	OpenOVR/Misc/Keyboard/KeyboardLayout.cpp
 	OpenOVR/Misc/Keyboard/SudoFontMeta.cpp
 	OpenOVR/Misc/Keyboard/LaserRaySmoothing.cpp
+	OpenOVR/Misc/Keyboard/LaserTextureAtlas.cpp
 	OpenOVR/Misc/Keyboard/VRKeyboard.cpp
 	OpenOVR/Misc/Keyboard/VRMenuLaser.cpp
 	OpenOVR/Misc/Input/InteractionProfile.cpp
 	OpenOVR/Misc/Input/OculusInteractionProfile.cpp
+	OpenOVR/Misc/Input/FrameInteractionProfile.cpp
+	OpenOVR/Misc/Input/KhrGenericInteractionProfile.cpp
 	OpenOVR/Misc/Input/KhrSimpleInteractionProfile.cpp
 	OpenOVR/Misc/Input/ViveInteractionProfile.cpp
 	OpenOVR/Misc/Input/IndexControllerInteractionProfile.cpp
@@ -376,6 +412,8 @@ add_library(OCCore STATIC
 	OpenOVR/Misc/Keyboard/VRKeyboard.h
 	OpenOVR/Misc/Input/InteractionProfile.h
 	OpenOVR/Misc/Input/OculusInteractionProfile.h
+	OpenOVR/Misc/Input/FrameInteractionProfile.h
+	OpenOVR/Misc/Input/KhrGenericInteractionProfile.h
 	OpenOVR/Misc/Input/KhrSimpleInteractionProfile.h
 	OpenOVR/Misc/lodepng.h
 	OpenOVR/Misc/ScopeGuard.h
@@ -414,6 +452,7 @@ add_library(OCCore STATIC
 	OpenVRHeaders/custom_interfaces/IVRCompositor_017.h
 	OpenVRHeaders/custom_interfaces/IVRCompositor_028.h
 	OpenVRHeaders/custom_interfaces/IVROverlay_027.h
+	OpenVRHeaders/custom_interfaces/IVROverlay_028.h
 	OpenVRHeaders/custom_interfaces/IVRSystem_023.h
 	OpenVRHeaders/custom_interfaces/IVRMailbox_001.h
 	OpenVRHeaders/custom_interfaces/IVRInputInternal_002.h
@@ -464,7 +503,7 @@ target_link_libraries(OCCore OpenVR Vulkan ${XrLib} ${glmLib})
 
 # Link MinHook for OVR perf stats hooking (Windows only)
 if (WIN32)
-	target_link_libraries(OCCore minhook)
+	target_link_libraries(OCCore minhook shell32.lib)
 	target_include_directories(OCCore PRIVATE libs/minhook/include)
 endif()
 
@@ -701,6 +740,34 @@ if (WIN32)
         set_target_properties(OCUDlssUILayerTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
 	endif()
 	# Production OSC frame/gait and WIP semantics, without UDP threads or sleeps.
+	add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/tests/ExternalMovementProduction.inc"
+		COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractExternalMovementTest.py"
+			"${CMAKE_CURRENT_SOURCE_DIR}/OpenOVR/Reimpl/BaseInput.cpp" "${CMAKE_BINARY_DIR}/tests/ExternalMovementProduction.inc"
+		DEPENDS tests/ExtractExternalMovementTest.py OpenOVR/Reimpl/BaseInput.cpp VERBATIM)
+	add_executable(OCUExternalMovementTest EXCLUDE_FROM_ALL tests/ExternalMovementTests.cpp
+		"${CMAKE_BINARY_DIR}/tests/ExternalMovementProduction.inc")
+	target_compile_definitions(OCUExternalMovementTest PRIVATE SUPPORT_DX11)
+	target_include_directories(OCUExternalMovementTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/tests")
+	set_target_properties(OCUExternalMovementTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/tests/BridgePublicationProduction.inc"
+		COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractBridgePublicationTest.py"
+			"${CMAKE_CURRENT_SOURCE_DIR}/OpenOVR/Compositor/dx11compositor.cpp" "${CMAKE_BINARY_DIR}/tests/BridgePublicationProduction.inc"
+		DEPENDS tests/ExtractBridgePublicationTest.py OpenOVR/Compositor/dx11compositor.cpp VERBATIM)
+	add_executable(OCUBridgePublicationTest EXCLUDE_FROM_ALL tests/BridgePublicationTests.cpp
+		"${CMAKE_BINARY_DIR}/tests/BridgePublicationProduction.inc")
+	target_include_directories(OCUBridgePublicationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/tests")
+	set_target_properties(OCUBridgePublicationTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUBodyTrackerBindingsTest EXCLUDE_FROM_ALL tests/BodyTrackerBindingsTests.cpp)
+	add_executable(OCUBodyTrackerPoseTest EXCLUDE_FROM_ALL tests/BodyTrackerPoseTests.cpp)
+	foreach(tracker_test OCUBodyTrackerBindingsTest OCUBodyTrackerPoseTest)
+		target_include_directories(${tracker_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${XrDir}/include)
+		set_target_properties(${tracker_test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	endforeach()
+	add_executable(OCUInputSessionRecoveryTest EXCLUDE_FROM_ALL tests/InputSessionRecoveryTests.cpp)
+	target_include_directories(OCUInputSessionRecoveryTest PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR} ${XrDir}/include)
+	set_target_properties(OCUInputSessionRecoveryTest PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
 	add_executable(OCURuntimeSemanticsSelfTest EXCLUDE_FROM_ALL
 		tests/RuntimeSemanticsSelfTest.cpp
 		OpenOVR/Misc/NetworkTrackers.cpp
@@ -719,4 +786,335 @@ if (WIN32)
 		${CMAKE_CURRENT_SOURCE_DIR})
 	set_target_properties(OCUVRSGazeSelfTest PROPERTIES
 		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+
+	add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/tests/FoveationConfigProduction.inl"
+		COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractFoveationConfigTest.py"
+			"${CMAKE_CURRENT_SOURCE_DIR}/OpenOVR/Misc/Config.cpp" "${CMAKE_BINARY_DIR}/tests/FoveationConfigProduction.inl"
+		DEPENDS tests/ExtractFoveationConfigTest.py OpenOVR/Misc/Config.cpp VERBATIM)
+	add_executable(OCUFoveationConfigTest EXCLUDE_FROM_ALL tests/FoveationConfigTests.cpp
+		"${CMAKE_BINARY_DIR}/tests/FoveationConfigProduction.inl")
+	target_include_directories(OCUFoveationConfigTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/tests")
+	set_target_properties(OCUFoveationConfigTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+
+	add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/tests/FoveationGeometryProduction.inl"
+		COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractFoveationGeometryTest.py"
+			"${CMAKE_CURRENT_SOURCE_DIR}/OpenOVR/Compositor/dx11compositor.cpp"
+			"${CMAKE_BINARY_DIR}/tests/FoveationGeometryProduction.inl"
+		DEPENDS tests/ExtractFoveationGeometryTest.py OpenOVR/Compositor/dx11compositor.cpp VERBATIM)
+	add_executable(OCUFoveationGeometryTest EXCLUDE_FROM_ALL tests/FoveationGeometryTests.cpp
+		OpenOVR/Misc/EffectFoveationState.cpp "${CMAKE_BINARY_DIR}/tests/FoveationGeometryProduction.inl")
+	target_compile_definitions(OCUFoveationGeometryTest PRIVATE NOMINMAX)
+	target_include_directories(OCUFoveationGeometryTest PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/tests" "${XrDir}/include")
+	target_link_libraries(OCUFoveationGeometryTest PRIVATE d3d11)
+	set_target_properties(OCUFoveationGeometryTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+
+    add_executable(OCUPointerStateTest EXCLUDE_FROM_ALL
+        tests/PointerStateTests.cpp OpenOVR/Misc/PointerState.cpp)
+    target_compile_definitions(OCUPointerStateTest PRIVATE NOMINMAX)
+    target_include_directories(OCUPointerStateTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(OCUPointerStateTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+
+	add_executable(OCUEffectFoveationSelfTest EXCLUDE_FROM_ALL
+		tests/EffectFoveationTests.cpp OpenOVR/Misc/EffectFoveationState.cpp)
+	target_compile_definitions(OCUEffectFoveationSelfTest PRIVATE NOMINMAX)
+	target_include_directories(OCUEffectFoveationSelfTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	set_target_properties(OCUEffectFoveationSelfTest PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+
+	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/nvapi/nvapi.h")
+		add_executable(OCUVRSBlackoutCullTest EXCLUDE_FROM_ALL
+			tests/VRSBlackoutCullTests.cpp OpenOVR/Compositor/VRSManager.cpp)
+		target_compile_definitions(OCUVRSBlackoutCullTest PRIVATE NOMINMAX OC_HAS_NVAPI)
+		target_include_directories(OCUVRSBlackoutCullTest PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} OpenOVR ${CMAKE_BINARY_DIR} libs/nvapi)
+		target_link_libraries(OCUVRSBlackoutCullTest PRIVATE OpenVR OpenXR glm d3d11 d3dcompiler dxgi
+			${CMAKE_CURRENT_SOURCE_DIR}/libs/nvapi/amd64/nvapi64.lib)
+		set_target_properties(OCUVRSBlackoutCullTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+		add_executable(OCUDapaMaskVRSD3D11Test EXCLUDE_FROM_ALL
+			tests/DapaMaskVRSInteractionTests.cpp OpenOVR/Compositor/VRSManager.cpp
+			OpenOVR/Compositor/VRSShaderGuard.cpp)
+		target_compile_definitions(OCUDapaMaskVRSD3D11Test PRIVATE NOMINMAX OC_HAS_NVAPI)
+		target_include_directories(OCUDapaMaskVRSD3D11Test PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} OpenOVR ${CMAKE_BINARY_DIR} libs/nvapi libs/minhook/include)
+		target_link_libraries(OCUDapaMaskVRSD3D11Test PRIVATE OpenVR OpenXR glm d3d11 d3dcompiler dxgi minhook
+			${CMAKE_CURRENT_SOURCE_DIR}/libs/nvapi/amd64/nvapi64.lib)
+		set_target_properties(OCUDapaMaskVRSD3D11Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+		add_executable(OCUVRSTerrainDepthD3D11Test EXCLUDE_FROM_ALL
+			tests/VRSTerrainDepthD3D11Tests.cpp OpenOVR/Compositor/VRSManager.cpp
+			OpenOVR/Compositor/VRSShaderGuard.cpp)
+		target_compile_definitions(OCUVRSTerrainDepthD3D11Test PRIVATE NOMINMAX OC_HAS_NVAPI)
+		target_include_directories(OCUVRSTerrainDepthD3D11Test PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} OpenOVR ${CMAKE_BINARY_DIR} libs/nvapi libs/minhook/include)
+		target_link_libraries(OCUVRSTerrainDepthD3D11Test PRIVATE OpenVR OpenXR glm d3d11 d3dcompiler dxgi minhook
+			${CMAKE_CURRENT_SOURCE_DIR}/libs/nvapi/amd64/nvapi64.lib)
+		set_target_properties(OCUVRSTerrainDepthD3D11Test PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+		add_executable(OCUVRSAlphaCoverageD3D11Test EXCLUDE_FROM_ALL
+			tests/VRSAlphaCoverageD3D11Tests.cpp OpenOVR/Compositor/VRSManager.cpp
+			OpenOVR/Compositor/VRSShaderGuard.cpp OpenOVR/Compositor/VRSAlphaCoverageScope.cpp
+			OpenOVR/Compositor/RDMRenderScope.cpp OpenOVR/Compositor/DensityMaskManager.cpp)
+		target_compile_definitions(OCUVRSAlphaCoverageD3D11Test PRIVATE NOMINMAX OC_HAS_NVAPI)
+		target_include_directories(OCUVRSAlphaCoverageD3D11Test PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} OpenOVR ${CMAKE_BINARY_DIR} libs/nvapi libs/minhook/include)
+		target_link_libraries(OCUVRSAlphaCoverageD3D11Test PRIVATE OpenVR OpenXR glm d3d11 d3dcompiler dxgi dxguid minhook
+			${CMAKE_CURRENT_SOURCE_DIR}/libs/nvapi/amd64/nvapi64.lib)
+		set_target_properties(OCUVRSAlphaCoverageD3D11Test PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+		add_executable(OCUVRSSceneD3D11Test EXCLUDE_FROM_ALL
+			tests/VRSSceneD3D11Tests.cpp OpenOVR/Compositor/VRSManager.cpp)
+		target_compile_definitions(OCUVRSSceneD3D11Test PRIVATE NOMINMAX OC_HAS_NVAPI)
+		target_include_directories(OCUVRSSceneD3D11Test PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} OpenOVR ${CMAKE_BINARY_DIR} libs/nvapi)
+		target_link_libraries(OCUVRSSceneD3D11Test PRIVATE OpenVR OpenXR glm d3d11 d3dcompiler dxgi
+			${CMAKE_CURRENT_SOURCE_DIR}/libs/nvapi/amd64/nvapi64.lib)
+		set_target_properties(OCUVRSSceneD3D11Test PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+		add_executable(OCUVRSProjectionUploadD3D11Test EXCLUDE_FROM_ALL
+			tests/VRSProjectionUploadD3D11Tests.cpp)
+		target_compile_definitions(OCUVRSProjectionUploadD3D11Test PRIVATE NOMINMAX OC_HAS_NVAPI)
+		target_include_directories(OCUVRSProjectionUploadD3D11Test PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} OpenOVR ${CMAKE_BINARY_DIR} libs/nvapi)
+		target_link_libraries(OCUVRSProjectionUploadD3D11Test PRIVATE OpenVR OpenXR glm d3d11 dxgi dxguid
+			${CMAKE_CURRENT_SOURCE_DIR}/libs/nvapi/amd64/nvapi64.lib)
+		set_target_properties(OCUVRSProjectionUploadD3D11Test PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+		add_executable(OCUVRSCoverageD3D11Test EXCLUDE_FROM_ALL
+			tests/VRSCoverageD3D11Tests.cpp OpenOVR/Compositor/VRSManager.cpp
+			OpenOVR/Compositor/VRSShaderGuard.cpp)
+		target_compile_definitions(OCUVRSCoverageD3D11Test PRIVATE NOMINMAX OC_HAS_NVAPI)
+		target_include_directories(OCUVRSCoverageD3D11Test PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR} OpenOVR ${CMAKE_BINARY_DIR} libs/nvapi libs/minhook/include)
+		target_link_libraries(OCUVRSCoverageD3D11Test PRIVATE OpenVR OpenXR glm d3d11 d3dcompiler dxgi minhook
+			${CMAKE_CURRENT_SOURCE_DIR}/libs/nvapi/amd64/nvapi64.lib)
+		set_target_properties(OCUVRSCoverageD3D11Test PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	endif()
+	add_executable(OCUVRSTerrainGuardTest EXCLUDE_FROM_ALL
+		tests/VRSTerrainGuardTests.cpp OpenOVR/Compositor/VRSShaderGuard.cpp)
+	target_compile_definitions(OCUVRSTerrainGuardTest PRIVATE NOMINMAX OCU_VRS_GUARD_SELF_TEST)
+	target_include_directories(OCUVRSTerrainGuardTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} libs/minhook/include)
+	target_link_libraries(OCUVRSTerrainGuardTest PRIVATE d3d11 d3dcompiler dxgi minhook)
+	set_target_properties(OCUVRSTerrainGuardTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+
+    add_executable(OCURDMHandoffD3D11Test EXCLUDE_FROM_ALL
+        tests/RDMHandoffD3D11Tests.cpp OpenOVR/Compositor/RDMRenderScope.cpp
+        OpenOVR/Compositor/DensityMaskManager.cpp OpenOVR/Compositor/VRSShaderGuard.cpp)
+    target_compile_definitions(OCURDMHandoffD3D11Test PRIVATE NOMINMAX)
+    target_include_directories(OCURDMHandoffD3D11Test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} libs/minhook/include)
+    target_link_libraries(OCURDMHandoffD3D11Test PRIVATE d3d11 d3dcompiler dxgi dxguid minhook)
+    # Optional local fixture for the inline hook chain used by CSX. This test
+    # dependency is never linked into the runtime or shipped in the mod.
+    set(OCU_RDM_TEST_DETOURS_ROOT "" CACHE PATH "Installed Microsoft Detours prefix for RDM integration tests")
+    if(OCU_RDM_TEST_DETOURS_ROOT)
+        if(NOT EXISTS "${OCU_RDM_TEST_DETOURS_ROOT}/include/detours/detours.h" OR
+           NOT EXISTS "${OCU_RDM_TEST_DETOURS_ROOT}/lib/detours.lib")
+            message(FATAL_ERROR "OCU_RDM_TEST_DETOURS_ROOT must contain Detours headers and static library")
+        endif()
+        target_compile_definitions(OCURDMHandoffD3D11Test PRIVATE OCU_RDM_TEST_DETOURS)
+        target_include_directories(OCURDMHandoffD3D11Test PRIVATE "${OCU_RDM_TEST_DETOURS_ROOT}/include")
+        target_link_libraries(OCURDMHandoffD3D11Test PRIVATE "${OCU_RDM_TEST_DETOURS_ROOT}/lib/detours.lib")
+    endif()
+    set_target_properties(OCURDMHandoffD3D11Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_executable(OCUMenuLayerHookD3D11Test EXCLUDE_FROM_ALL
+        tests/MenuLayerHookD3D11Tests.cpp OpenOVR/Compositor/MenuLayerRenderer.cpp
+        OpenOVR/Compositor/RDMRenderScope.cpp OpenOVR/Compositor/DensityMaskManager.cpp
+        OpenOVR/Compositor/VRSShaderGuard.cpp)
+    target_compile_definitions(OCUMenuLayerHookD3D11Test PRIVATE NOMINMAX)
+    target_include_directories(OCUMenuLayerHookD3D11Test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} libs/minhook/include)
+    target_link_libraries(OCUMenuLayerHookD3D11Test PRIVATE d3d11 d3dcompiler dxgi dxguid minhook)
+    set_target_properties(OCUMenuLayerHookD3D11Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_executable(OCURDMPerformanceD3D11Test EXCLUDE_FROM_ALL
+        tests/RDMPerformanceD3D11Tests.cpp OpenOVR/Compositor/RDMRenderScope.cpp
+        OpenOVR/Compositor/DensityMaskManager.cpp OpenOVR/Compositor/VRSShaderGuard.cpp)
+    target_compile_definitions(OCURDMPerformanceD3D11Test PRIVATE NOMINMAX)
+    target_include_directories(OCURDMPerformanceD3D11Test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} libs/minhook/include)
+    target_link_libraries(OCURDMPerformanceD3D11Test PRIVATE d3d11 d3dcompiler dxgi dxguid minhook)
+    set_target_properties(OCURDMPerformanceD3D11Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_executable(OCURDMGpuTimingD3D11Test EXCLUDE_FROM_ALL tests/RDMGpuTimingD3D11Tests.cpp)
+    target_compile_definitions(OCURDMGpuTimingD3D11Test PRIVATE NOMINMAX)
+    target_include_directories(OCURDMGpuTimingD3D11Test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(OCURDMGpuTimingD3D11Test PRIVATE d3d11 d3dcompiler dxgi)
+    set_target_properties(OCURDMGpuTimingD3D11Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_executable(OCURDMGuideStateD3D11Test EXCLUDE_FROM_ALL
+        tests/RDMGuideStateD3D11Tests.cpp OpenOVR/Compositor/DensityMaskManager.cpp)
+    target_compile_definitions(OCURDMGuideStateD3D11Test PRIVATE NOMINMAX)
+    target_include_directories(OCURDMGuideStateD3D11Test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(OCURDMGuideStateD3D11Test PRIVATE d3d11 d3dcompiler dxgi dxguid)
+    set_target_properties(OCURDMGuideStateD3D11Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	# The producer lives in the sibling SKSE project. Extract its real lifecycle
+	# functions instead of duplicating a mock of their clear/publication policy.
+	set(OCU_DAPA_MASK_PRODUCER_SOURCE
+		"${CMAKE_CURRENT_SOURCE_DIR}/../OpenCompositeInput- Skyrim SKSE/OpenCompositeInput/src/DapaPlayerMask.inl"
+		CACHE FILEPATH "SKSE player-mask source for the DAPA lifecycle regression")
+	add_executable(OCUDapaMaskBridgeTest EXCLUDE_FROM_ALL tests/DapaMaskBridgeTests.cpp)
+	add_custom_command(OUTPUT
+		"${CMAKE_BINARY_DIR}/tests/DapaMaskConsumerProduction.inc"
+		"${CMAKE_BINARY_DIR}/tests/DapaBodyMaskCopyProduction.inc"
+		"${CMAKE_BINARY_DIR}/tests/DapaMaskCacheValidProduction.inc"
+		COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractDapaMaskConsumerTest.py"
+			"${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/tests"
+		DEPENDS tests/ExtractDapaMaskConsumerTest.py OpenOVR/Compositor/dx11compositor.cpp
+			DrvOpenXR/DapaProvider.cpp VERBATIM)
+	add_executable(OCUDapaMaskConsumerTest EXCLUDE_FROM_ALL tests/DapaMaskConsumerTests.cpp
+		"${CMAKE_BINARY_DIR}/tests/DapaMaskConsumerProduction.inc"
+		"${CMAKE_BINARY_DIR}/tests/DapaBodyMaskCopyProduction.inc"
+		"${CMAKE_BINARY_DIR}/tests/DapaMaskCacheValidProduction.inc")
+	foreach(maskTest OCUDapaMaskBridgeTest OCUDapaMaskConsumerTest)
+		target_include_directories(${maskTest} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} "${CMAKE_BINARY_DIR}/tests")
+		set_target_properties(${maskTest} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	endforeach()
+	if(EXISTS "${OCU_DAPA_MASK_PRODUCER_SOURCE}")
+		add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/tests/DapaMaskLifecycleProduction.inc"
+			COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractDapaMaskLifecycleTest.py"
+				"${CMAKE_CURRENT_SOURCE_DIR}/OpenOVR/Compositor/dx11compositor.cpp"
+				"${OCU_DAPA_MASK_PRODUCER_SOURCE}" "${CMAKE_BINARY_DIR}/tests/DapaMaskLifecycleProduction.inc"
+			DEPENDS tests/ExtractDapaMaskLifecycleTest.py OpenOVR/Compositor/dx11compositor.cpp
+				"${OCU_DAPA_MASK_PRODUCER_SOURCE}" VERBATIM)
+		add_executable(OCUDapaMaskLifecycleD3D11Test EXCLUDE_FROM_ALL
+			tests/DapaMaskLifecycleD3D11Tests.cpp "${CMAKE_BINARY_DIR}/tests/DapaMaskLifecycleProduction.inc")
+		target_compile_definitions(OCUDapaMaskLifecycleD3D11Test PRIVATE NOMINMAX)
+		target_include_directories(OCUDapaMaskLifecycleD3D11Test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} "${CMAKE_BINARY_DIR}/tests")
+		target_link_libraries(OCUDapaMaskLifecycleD3D11Test PRIVATE d3d11 d3dcompiler)
+		set_target_properties(OCUDapaMaskLifecycleD3D11Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	endif()
+    add_executable(OCURDMPackedResolveTest EXCLUDE_FROM_ALL tests/RDMPackedResolveTests.cpp OpenOVR/Compositor/DensityMaskManager.cpp)
+    target_compile_definitions(OCURDMPackedResolveTest PRIVATE NOMINMAX)
+    target_include_directories(OCURDMPackedResolveTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(OCURDMPackedResolveTest PRIVATE d3d11 d3dcompiler dxgi dxguid)
+    set_target_properties(OCURDMPackedResolveTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDensityMaskD3D11Test EXCLUDE_FROM_ALL
+		tests/DensityMaskD3D11Tests.cpp
+		OpenOVR/Compositor/DensityMaskManager.cpp)
+	target_compile_definitions(OCUDensityMaskD3D11Test PRIVATE NOMINMAX)
+	target_include_directories(OCUDensityMaskD3D11Test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(OCUDensityMaskD3D11Test PRIVATE d3d11 d3dcompiler dxgi dxguid)
+	set_target_properties(OCUDensityMaskD3D11Test PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/tests/KeyboardModifierProduction.inc"
+        COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractKeyboardModifierTest.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/OpenOVR/Misc/Keyboard/VRKeyboard.cpp" "${CMAKE_BINARY_DIR}/tests/KeyboardModifierProduction.inc"
+        DEPENDS tests/ExtractKeyboardModifierTest.py OpenOVR/Misc/Keyboard/VRKeyboard.cpp VERBATIM)
+    add_executable(OCUKeyboardModifierTest EXCLUDE_FROM_ALL tests/KeyboardModifierTests.cpp "${CMAKE_BINARY_DIR}/tests/KeyboardModifierProduction.inc")
+    target_include_directories(OCUKeyboardModifierTest PRIVATE "${CMAKE_BINARY_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_target_properties(OCUKeyboardModifierTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_executable(OCUCableTrackingTest EXCLUDE_FROM_ALL tests/CableTrackingTests.cpp)
+    target_include_directories(OCUCableTrackingTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(OCUCableTrackingTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_executable(OCUCableOverlayTest EXCLUDE_FROM_ALL tests/CableOverlayTests.cpp DrvOpenXR/CableTrackingOverlay.cpp)
+    target_compile_definitions(OCUCableOverlayTest PRIVATE NOMINMAX SUPPORT_DX11)
+    target_include_directories(OCUCableOverlayTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${XrDir}/include)
+    target_link_libraries(OCUCableOverlayTest PRIVATE d3d11 gdi32)
+    set_target_properties(OCUCableOverlayTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUFoveationDebugOverlayTest EXCLUDE_FROM_ALL
+		tests/FoveationDebugOverlayTests.cpp DrvOpenXR/FoveationDebugOverlay.cpp)
+	add_executable(OCURDMBlackoutCullTest EXCLUDE_FROM_ALL
+		tests/RDMBlackoutCullTests.cpp OpenOVR/Compositor/DensityMaskManager.cpp)
+	add_executable(OCUFoveationBlackoutD3D11Test EXCLUDE_FROM_ALL
+		tests/FoveationBlackoutD3D11Tests.cpp OpenOVR/Compositor/FoveationBlackoutRenderer.cpp)
+	add_executable(OCUDapaBlackoutShaderTest EXCLUDE_FROM_ALL tests/DapaBlackoutShaderTests.cpp)
+	add_executable(OCUMenuLayerD3D11Test EXCLUDE_FROM_ALL
+		tests/MenuLayerD3D11Tests.cpp OpenOVR/Compositor/MenuLayerRenderer.cpp
+		OpenOVR/Compositor/VRSShaderGuard.cpp)
+	target_link_libraries(OCUMenuLayerD3D11Test PRIVATE minhook)
+	add_executable(OCUMenuShaderMetadataD3D11Test EXCLUDE_FROM_ALL
+		tests/MenuShaderMetadataD3D11Tests.cpp OpenOVR/Compositor/VRSShaderGuard.cpp)
+	target_compile_definitions(OCUMenuShaderMetadataD3D11Test PRIVATE NOMINMAX)
+	target_include_directories(OCUMenuShaderMetadataD3D11Test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} libs/minhook/include)
+	target_link_libraries(OCUMenuShaderMetadataD3D11Test PRIVATE d3d11 d3dcompiler dxgi minhook)
+	set_target_properties(OCUMenuShaderMetadataD3D11Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	foreach(cullTest OCURDMBlackoutCullTest OCUFoveationBlackoutD3D11Test OCUDapaBlackoutShaderTest OCUMenuLayerD3D11Test)
+		target_compile_definitions(${cullTest} PRIVATE NOMINMAX)
+		target_include_directories(${cullTest} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+		target_link_libraries(${cullTest} PRIVATE d3d11 d3dcompiler dxgi dxguid)
+		set_target_properties(${cullTest} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	endforeach()
+	target_compile_definitions(OCUFoveationDebugOverlayTest PRIVATE NOMINMAX SUPPORT_DX11)
+	target_include_directories(OCUFoveationDebugOverlayTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${XrDir}/include)
+	target_link_libraries(OCUFoveationDebugOverlayTest PRIVATE d3d11)
+	set_target_properties(OCUFoveationDebugOverlayTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/tests/EyeGazeSamplerProduction.inc"
+		COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractEyeGazeSamplerTest.py"
+			"${CMAKE_CURRENT_SOURCE_DIR}/OpenOVR/Reimpl/BaseInput.cpp"
+			"${CMAKE_CURRENT_SOURCE_DIR}/OpenOVR/Misc/xrutil.cpp" "${CMAKE_BINARY_DIR}/tests/EyeGazeSamplerProduction.inc"
+		DEPENDS tests/ExtractEyeGazeSamplerTest.py OpenOVR/Reimpl/BaseInput.cpp OpenOVR/Misc/xrutil.cpp VERBATIM)
+	add_executable(OCUEyeGazeSamplerTest EXCLUDE_FROM_ALL
+		tests/EyeGazeSamplerTests.cpp "${CMAKE_BINARY_DIR}/tests/EyeGazeSamplerProduction.inc")
+	target_include_directories(OCUEyeGazeSamplerTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${XrDir}/include "${CMAKE_BINARY_DIR}/tests")
+	set_target_properties(OCUEyeGazeSamplerTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDapaTimingTest EXCLUDE_FROM_ALL tests/DapaTimingTests.cpp)
+	set(OCU_DAPA_MENU_GENERATED
+		"${CMAKE_BINARY_DIR}/tests/FoveationMenuDraw.inc"
+		"${CMAKE_BINARY_DIR}/tests/DapaMenuBridge.inc" "${CMAKE_BINARY_DIR}/tests/DapaMenuProvider.inc"
+		"${CMAKE_BINARY_DIR}/tests/DapaMenuCacheAdmission.inc" "${CMAKE_BINARY_DIR}/tests/DapaMenuScheduler.inc")
+	add_custom_command(OUTPUT ${OCU_DAPA_MENU_GENERATED}
+		COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ExtractDapaMenuTest.py"
+			"${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/tests"
+		DEPENDS tests/ExtractDapaMenuTest.py OpenOVR/Compositor/dx11compositor.cpp
+			DrvOpenXR/DapaProvider.h DrvOpenXR/DapaProvider.cpp DrvOpenXR/XrBackend.cpp VERBATIM)
+	add_executable(OCUDapaMenuTest EXCLUDE_FROM_ALL tests/DapaMenuTests.cpp ${OCU_DAPA_MENU_GENERATED})
+	target_include_directories(OCUDapaMenuTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${XrDir}/include "${CMAKE_BINARY_DIR}/tests")
+	set_target_properties(OCUDapaMenuTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDapaGpuTimingTest EXCLUDE_FROM_ALL tests/DapaGpuTimingTests.cpp)
+	target_compile_definitions(OCUDapaGpuTimingTest PRIVATE NOMINMAX)
+	target_include_directories(OCUDapaGpuTimingTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(OCUDapaGpuTimingTest PRIVATE d3d11)
+	set_target_properties(OCUDapaGpuTimingTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDapaDepthTransferTest EXCLUDE_FROM_ALL tests/DapaDepthTransferTests.cpp)
+	target_compile_definitions(OCUDapaDepthTransferTest PRIVATE NOMINMAX)
+	target_include_directories(OCUDapaDepthTransferTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(OCUDapaDepthTransferTest PRIVATE d3d11)
+	set_target_properties(OCUDapaDepthTransferTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCULoggingPolicyTest EXCLUDE_FROM_ALL tests/LoggingPolicyTests.cpp)
+	target_include_directories(OCULoggingPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	set_target_properties(OCULoggingPolicyTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCURDMDiagnosticScheduleTest EXCLUDE_FROM_ALL tests/RDMDiagnosticScheduleTests.cpp)
+	target_include_directories(OCURDMDiagnosticScheduleTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	set_target_properties(OCURDMDiagnosticScheduleTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDapaReplay EXCLUDE_FROM_ALL tests/DapaReplay.cpp
+		${XrDir}/src/external/jsoncpp/src/lib_json/json_reader.cpp
+		${XrDir}/src/external/jsoncpp/src/lib_json/json_value.cpp
+		${XrDir}/src/external/jsoncpp/src/lib_json/json_writer.cpp)
+	target_compile_definitions(OCUDapaReplay PRIVATE NOMINMAX)
+	target_include_directories(OCUDapaReplay PRIVATE ${XrDir}/src/external/jsoncpp/include)
+	target_link_libraries(OCUDapaReplay PRIVATE d3d11 d3dcompiler windowscodecs ole32)
+	set_target_properties(OCUDapaReplay PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDapaMotionTest EXCLUDE_FROM_ALL tests/DapaMotionTests.cpp)
+	add_executable(OCUDapaComputeStateTest EXCLUDE_FROM_ALL tests/DapaComputeStateTests.cpp)
+	target_compile_definitions(OCUDapaComputeStateTest PRIVATE NOMINMAX)
+	target_include_directories(OCUDapaComputeStateTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(OCUDapaComputeStateTest PRIVATE d3d11 d3dcompiler)
+	set_target_properties(OCUDapaComputeStateTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDepthExtractTest EXCLUDE_FROM_ALL tests/DepthExtractTests.cpp)
+	target_compile_definitions(OCUDepthExtractTest PRIVATE NOMINMAX)
+	target_include_directories(OCUDepthExtractTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(OCUDepthExtractTest PRIVATE d3d11 d3dcompiler)
+	set_target_properties(OCUDepthExtractTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	add_executable(OCUDapaCaptureTest EXCLUDE_FROM_ALL tests/DapaCaptureTests.cpp DrvOpenXR/DapaCapture.cpp)
+	target_compile_definitions(OCUDapaCaptureTest PRIVATE NOMINMAX OCU_DAPA_CAPTURE=1)
+	target_include_directories(OCUDapaCaptureTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(OCUDapaCaptureTest PRIVATE d3d11 d3dcompiler windowscodecs ole32 shell32)
+	set_target_properties(OCUDapaCaptureTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	if(NOT OCU_DAPA_CAPTURE)
+		add_executable(OCUDapaCaptureShippingTest EXCLUDE_FROM_ALL tests/DapaCaptureShippingTests.cpp DrvOpenXR/DapaCapture.cpp)
+		target_compile_definitions(OCUDapaCaptureShippingTest PRIVATE NOMINMAX)
+		target_include_directories(OCUDapaCaptureShippingTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+		target_link_libraries(OCUDapaCaptureShippingTest PRIVATE d3d11 d3dcompiler windowscodecs ole32 shell32)
+		set_target_properties(OCUDapaCaptureShippingTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	endif()
+	target_compile_definitions(OCUDapaMotionTest PRIVATE NOMINMAX)
+	target_include_directories(OCUDapaMotionTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(OCUDapaMotionTest PRIVATE d3d11 d3dcompiler)
+	set_target_properties(OCUDapaMotionTest PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+	target_compile_definitions(OCUDapaTimingTest PRIVATE NOMINMAX)
+	target_include_directories(OCUDapaTimingTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${XrDir}/include)
+	set_target_properties(OCUDapaTimingTest PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
 endif()
+
+target_sources(DrvOpenXR PRIVATE DrvOpenXR/DapaNativePlayerMotion.cpp)
+add_executable(OCUDapaCharacterMotionTest EXCLUDE_FROM_ALL tests/DapaCharacterMotionTests.cpp DrvOpenXR/DapaNativePlayerMotion.cpp)
+target_include_directories(OCUDapaCharacterMotionTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(OCUDapaCharacterMotionTest PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(OCUDapaCharacterMotionTest PRIVATE d3d11 d3dcompiler)

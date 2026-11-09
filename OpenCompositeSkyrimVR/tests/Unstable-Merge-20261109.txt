@@ -1,0 +1,82 @@
+Local Unstable integration after the AFW / DLSS / FSR checkpoint
+==============================================================
+Date: 2026-11-09
+Branch/worktree: codex/fsr-correctness, dlss-foveated worktree.
+Checkpoint parent: 0283080 (codex/afw-dlss-fsr-checkpoint-20261109).
+Incoming upstream/Unstable: 3fa81b91a57bcc0f09939121936f2dc380ead881.
+Remote: https://github.com/Wondernuttz/Open-Composite-Unleashed-for-Skyrim-VR.git
+The remote tip was rechecked before finalizing. Local merge only; no push/deploy.
+
+Resolution decisions
+--------------------
+1. Retain the checkpoint ASWProvider.cpp/.h implementation byte-for-byte in
+   source terms. It owns AFW. Upstream's substantially different DAPA provider
+   lives in DapaProvider.cpp/.h; its implementation matches upstream apart from
+   the class/global names. Native AFW and DAPA initialization/scheduling are
+   mutually exclusive, with AFW taking priority. Both providers have cleanup.
+   Keep the legacy SpaceWarp source dependencies; its initialization remains
+   disabled as in the checkpoint.
+2. Retain the accepted DLSS and FSR wrapper source/headers. In particular do not
+   restore an older asynchronous FSR output path or collapse real/warp histories.
+   Native total motion, jitter normalization, mip ownership, DLSS foveation,
+   peripheral accumulation/exclusions and FSR's bounded optional audit survive.
+3. Combine the existing render-target/UI hooks with upstream VRS/RDM target
+   notifications. Keep AFW's regional depth-extraction shader and constants
+   paired; an automatically merged full-frame shader was incompatible.
+   Upstream menu separation is excluded where AFW or native foveated DLSS already
+   owns UI boundaries. AFW retains its menu jitter policy and per-eye layers.
+4. Preserve the 720-byte bridge including the AFW tail. DAPA uses the reserved
+   words at upstream's asserted offsets (540, 676, 680, 684), without moving AFW
+   fields. Keep upstream publication/lifetime protection and menu reconciliation.
+   Publish AFW Journal-only eligibility from the reconciled menu state.
+   The startup test caught competing old named-menu initialization; startup now
+   fails closed via isMenuOpen until actual menu observation, as upstream intends.
+5. Retain the AFW companion hook path for AFW/native upscaling. Install the new
+   DAPA player-mask hooks only for DAPA, avoiding two SetupGeometry owners.
+   Preserve AFW controller pose updates and shader precompilation. Retain required
+   legacy config accessors used by AFW alongside upstream configuration additions.
+6. Combine construct-on-first-use logging with upstream locking, buffering and
+   Documents-folder resolution. Bring in the upstream pointer/menu, input,
+   configurator, rendering and build changes through the normal merge.
+
+Offline validation
+------------------
+Release runtime OCOVR, companion OpenCompositeInput and .NET configurator build.
+Configurator: zero warnings/errors. C++ builds retain existing compiler warnings.
+The following executable checks passed:
+- Temporal GPU suite (FSR/DLSS motion, jitter, masks, history, accumulation),
+  DLSS contract, DLSS foveation and peripheral temporal/exclusion tests.
+  Temporal/foveation suites report zero D3D11 debug errors.
+- DLSS UI layer: 69,078 checks; AFW native-layer fixture: 61 contract and 94 GPU
+  checks, 15,823 exact pixel tuples.
+- AFW precompiled shaders: 11 byte-identical release shaders (458,508 bytes),
+  hardware and WARP creation. AFW direct stereo draw: 48 cases, 420 negative cases,
+  1,810,272 compared pixels, exact selected pixels and untouched partner.
+- Bridge publication: 22 checks and 80,000 concurrent connected reads.
+- DAPA menu/cache/scheduler: 316; mask consumer/copy: 72; mask lifecycle: 124;
+  timing/recovery and hardware character motion: 80,888 checks.
+- Pointer state; menu-layer GPU (18,777) and real-hook GPU (173);
+  runtime semantics; MCM laser (3,628); laser hit (168).
+- Companion menu reconciliation (120, including AFW Journal/mixed-menu cases),
+  bridge startup (29), refresh (280), maintenance; DAPA hook startup and CSX API.
+Extraction fixtures were updated for the separate DAPA name and the combined
+source layout. They still execute production code rather than replacing it.
+Capture-dependent AFWBurleyContextTest was built but not run with a capture.
+Logs/results remain local in build-foveated/merge-test-results and merge-*.log.
+
+Build artifacts before merge commit (not installed)
+--------------------------------------------------
+build-foveated/bin/Release/vrclient_x64.dll SHA256:
+6EC8BC466E5A2EB13FE00DEF81FF8EA0D6581CA37265C8F8960DB1B20C7A02CD
+build-foveated-input/Release/OpenCompositeInput.dll SHA256:
+067425431E5FF5AFD6687DA973CB2C65F6EC82B020E962060B1BD0704036E748
+
+Limits / preservation
+---------------------
+Offline checks do not establish in-game visual quality/performance for the
+combined merge or all AFW/VRS/RDM combinations. Deploy runtime and companion
+together when testing this integration; neither was installed by this task.
+All nine deployed checkpoint files still match their backup hashes. The primary
+AFW worktree remains tracked-clean at dd80f738e04d90c07e14062495483a1e1cb42c2f.
+No shader/vendor/config changes, full-frame captures or headset diagnostics were
+deployed. Remaining accepted FSR foliage/texture aliasing is not claimed solved.

@@ -25,8 +25,7 @@ namespace OpenCompositeConfigurator
     // the detected skeleton drawn over it.
     //
     // MediaPipe's 33-point metric skeleton is the only active camera source.
-    // The older ONNX/RTMW implementation remains below as dormant migration
-    // code, but World3D never loads, runs, previews or publishes from it.
+    // Retired ONNX/RTMW inference and its Legacy2D sender have been removed.
     // ═══════════════════════════════════════════════════════════════════════
     public partial class MainForm
     {
@@ -39,10 +38,7 @@ namespace OpenCompositeConfigurator
         private ComboBox _cmbWalkActivation = null!;
         private ComboBox _cmbBodyDevice = null!;
         private ComboBox _cmbBodyPoseSource = null!;
-        private volatile int _bodyDeviceSel = -1; // Dormant Legacy2D solver setting; World3D is MediaPipe CPU.
-        // World3D is the only supported camera tracking source. Properties keep
-        // the old branches compilable for now while making the runtime choice
-        // immutable and preventing an old ui.json from re-enabling Legacy2D.
+        // Only MediaPipe World3D is selectable, including when loading old ui.json files.
         private bool _bodyRequestedWorld3D => true;
         private bool _bodyUseWorld3D => true;
         private int _bodyActiveTrackerSource;
@@ -99,15 +95,12 @@ namespace OpenCompositeConfigurator
         private readonly object _bodyOscGate = new object();
         private readonly Dictionary<string, byte[]> _bodyOscPackets = new(StringComparer.Ordinal);
 
-        private const int CocoBodyKeypointCount = 17;
         private const int BodyFootKeypointCount = 23;
         private const int TrackedKeypointCount = 133;
-        private const float BodyJointMinConfidence = 0.30f;
         // RTMW's ankle/foot scores fall sharply when a leg points toward the
         // camera even though the reported landmark still follows the limb.
         // Treat those lower-body points as weak measurements instead of
         // freezing them at the exact moment a knee extends into a kick.
-        private const float LegJointMinConfidence = 0.10f;
         // Camera skeleton coordinates are deliberately expressed against one
         // fixed reference body size. The game performs the real player-height
         // scale from the HMD, so a stale hidden HeightCm setting must never
@@ -124,64 +117,6 @@ namespace OpenCompositeConfigurator
         private readonly object _bodyKpLock = new object();
         private volatile bool _bodyPoseValid;
         private volatile bool _bodyKatDetected;
-
-        // Stable camera-to-body calibration. A per-frame ankle average cannot
-        // be used as the floor: lifting one foot moves that average and erases
-        // half the lift (and a bad frame can explode the body scale).
-        private bool _bodyFloorValid;
-        private float _bodyFloorY;
-        private bool _bodyScaleValid;
-        private float _bodyMetersPerUnit;
-
-        // The camera pose is monocular, but apparent thigh/shin shortening
-        // still carries useful out-of-plane motion. Remember each leg's
-        // longest planted projection and recover a conservative forward depth
-        // with Pythagoras so a real knee lift/kick is not flattened to z=0.
-        private readonly float[] _bodyThighProjection = new float[2];
-        private readonly float[] _bodyShinProjection = new float[2];
-        private readonly float[] _bodyKneeDepth = new float[2];
-        private readonly float[] _bodyFootDepth = new float[2];
-        private readonly long[] _bodyDepthUpdateTimeMs = new long[2];
-        private readonly float[] _bodyLegStraightness = new float[2];
-        private readonly float[] _bodyFootLift = new float[2];
-        // Planted, hip-relative lateral foot offsets in meters. Forward kicks
-        // should extend along body-forward, not inherit monocular ankle jitter
-        // as a half-meter sideways target.
-        private readonly float[] _bodyFootNeutralOffsetM = new float[2];
-        private readonly bool[] _bodyFootNeutralValid = new bool[2];
-
-        // Exact virtual foot positions emitted to the OSC receiver, plus their
-        // source-frame finite-difference velocity. Capturing these alongside
-        // landmarks lets us replay the values seen by gait/kick arbitration.
-        private readonly float[,] _bodyOutputFootPosition = new float[2, 3];
-        private readonly float[,] _bodyOutputFootVelocity = new float[2, 3];
-        private readonly bool[] _bodyOutputFootValid = new bool[2];
-        private readonly long[] _bodyOutputFootTimeMs = new long[2];
-        private readonly float[] _bodyOutputArmFeature = new float[2];
-        private readonly float[] _bodyOutputHandY = new float[2];
-        private float _bodyOutputArmPhase;
-        private bool _bodyOutputArmValid;
-
-        // Smoothed virtual-tracker euler rotations: waist, left foot, right
-        // foot. Physical Vive trackers deliver orientation as well as position;
-        // keeping this state turns the camera feed into the same 6DoF contract.
-        private readonly float[,] _bodyTrackerEuler = new float[3, 3];
-        private readonly bool[] _bodyTrackerEulerValid = new bool[3];
-
-        // Camera-skeleton arm phase. The gait detector must not depend on
-        // inside-out controller position because Quest controllers glide when
-        // the headset cameras lose them below/behind the torso. A slow center
-        // removes per-person asymmetry from the left-vs-right arm feature.
-        private bool _bodyArmPhaseValid;
-        private float _bodyArmPhaseCenter;
-
-        // A pose is not a kick merely because one camera frame reports a high
-        // or straight foot. This state machine learns a neutral baseline for
-        // each leg and requires the timed chamber -> extension sequence seen in
-        // the calibration captures. It also rejects the ankle-over-knee flips
-        // RTMW emits when a front-facing kick briefly self-occludes.
-        private readonly CameraLowerBodyClassifier _bodyLegClassifier = new();
-        private CameraLowerBodyClassification _bodyLegClassification;
 
         private const string FbtModUrl = "https://www.nexusmods.com/skyrimspecialedition/mods/185070";
 
@@ -230,17 +165,6 @@ namespace OpenCompositeConfigurator
             KpLBigToe = 17, KpLSmallToe = 18, KpLHeel = 19,
             KpRBigToe = 20, KpRSmallToe = 21, KpRHeel = 22;
 
-        private static readonly (int a, int b)[] SkeletonBones =
-        {
-            (KpLSho, KpRSho), (KpLSho, KpLElb), (KpLElb, KpLWri),
-            (KpRSho, KpRElb), (KpRElb, KpRWri),
-            (KpLSho, KpLHip), (KpRSho, KpRHip), (KpLHip, KpRHip),
-            (KpLHip, KpLKnee), (KpLKnee, KpLAnk),
-            (KpRHip, KpRKnee), (KpRKnee, KpRAnk),
-            (KpLAnk, KpLHeel), (KpLHeel, KpLBigToe), (KpLBigToe, KpLSmallToe), (KpLSmallToe, KpLHeel),
-            (KpRAnk, KpRHeel), (KpRHeel, KpRBigToe), (KpRBigToe, KpRSmallToe), (KpRSmallToe, KpRHeel),
-        };
-
         // MediaPipe Pose's normalized 33-point topology. This is used only for
         // the preview when the continuous World 3D frame actually owns output;
         // emitted positions still come from metric WorldPosition landmarks.
@@ -271,21 +195,6 @@ namespace OpenCompositeConfigurator
             (MediaPipe33LandmarkIndex.RightHeel, MediaPipe33LandmarkIndex.RightFootIndex),
             (MediaPipe33LandmarkIndex.RightAnkle, MediaPipe33LandmarkIndex.RightFootIndex),
         };
-
-        // Relative 21-point hand topology: wrist, four thumb joints, then four
-        // joints for index/middle/ring/pinky.
-        private static readonly (int a, int b)[] HandBones =
-        {
-            (0, 1), (1, 2), (2, 3), (3, 4),
-            (0, 5), (5, 6), (6, 7), (7, 8),
-            (0, 9), (9, 10), (10, 11), (11, 12),
-            (0, 13), (13, 14), (14, 15), (15, 16),
-            (0, 17), (17, 18), (18, 19), (19, 20),
-        };
-
-        // Wrist plus the four finger roots form a steadier arm endpoint than
-        // the single COCO wrist point when the full hand head is visible.
-        private static readonly int[] PalmPointOffsets = { 0, 5, 9, 13, 17 };
 
         private void BuildBodyTrackingTab()
         {
@@ -934,6 +843,7 @@ namespace OpenCompositeConfigurator
 
         private void SaveBodyUi()
         {
+            if (!ShowDevTools) return;
             try
             {
                 var st = new BodyUiState
@@ -1022,11 +932,9 @@ namespace OpenCompositeConfigurator
 
             int camIndex = _cmbBodyCamera.SelectedIndex;
             string source = camIndex == 1 ? _txtBodyCamUrl.Text.Trim() : "0";
-            _bodyDeviceSel = -1; // Dormant Legacy2D path; MediaPipe owns this session.
             Volatile.Write(ref _bodyActiveTrackerSource, (int)BodyTrackerSource.None);
             SaveBodyUi(); // a successful Start config is worth remembering
 
-            ResetBodyCoordinateCalibration();
             _bodyCalibrationFileName = "";
             _bodyCapRunning = true;
             int captureGeneration = Interlocked.Increment(ref _bodyCaptureGeneration);
@@ -1117,39 +1025,6 @@ namespace OpenCompositeConfigurator
             catch { }
         }
 
-        // Losing the lower body is not just a missing-frame event. The next
-        // full-frame pose can use a different crop/origin, so every value that
-        // converts image coordinates into virtual tracker space must be
-        // relearned before packets resume.
-        private void ResetBodyCoordinateCalibration()
-        {
-            _bodyFloorValid = false;
-            _bodyScaleValid = false;
-            Array.Clear(_bodyThighProjection);
-            Array.Clear(_bodyShinProjection);
-            Array.Clear(_bodyKneeDepth);
-            Array.Clear(_bodyFootDepth);
-            Array.Clear(_bodyDepthUpdateTimeMs);
-            Array.Clear(_bodyLegStraightness);
-            Array.Clear(_bodyFootLift);
-            Array.Clear(_bodyFootNeutralOffsetM);
-            Array.Clear(_bodyFootNeutralValid);
-            Array.Clear(_bodyOutputFootPosition);
-            Array.Clear(_bodyOutputFootVelocity);
-            Array.Clear(_bodyOutputFootValid);
-            Array.Clear(_bodyOutputFootTimeMs);
-            Array.Clear(_bodyOutputArmFeature);
-            Array.Clear(_bodyOutputHandY);
-            _bodyOutputArmPhase = 0f;
-            _bodyOutputArmValid = false;
-            Array.Clear(_bodyTrackerEuler);
-            Array.Clear(_bodyTrackerEulerValid);
-            _bodyArmPhaseValid = false;
-            _bodyArmPhaseCenter = 0f;
-            _bodyLegClassifier.Reset();
-            _bodyLegClassification = default;
-        }
-
         private void StopBodyCapture()
         {
             _bodyCapRunning = false;
@@ -1197,125 +1072,10 @@ namespace OpenCompositeConfigurator
 
         // ── Capture worker ────────────────────────────────────────────────
 
-        private static void WriteBodyCalibrationHeader(StreamWriter writer)
-        {
-            var line = new System.Text.StringBuilder(
-                "t_ms;utc_iso;segment;view_yaw_deg;action;leg;take;stream_ready;mean_core_conf;mean_foot_conf;reference_height_m;floor_valid;floor_y;scale_valid;meters_per_unit;lknee_angle_deg;rknee_angle_deg;lstraight;rstraight;lknee_depth;rknee_depth;lfoot_depth;rfoot_depth;llift;rlift;lout_valid;lout_x;lout_y;lout_z;lout_vx;lout_vy;lout_vz;rout_valid;rout_x;rout_y;rout_z;rout_vx;rout_vy;rout_vz;arms_valid;larm_feature;rarm_feature;arm_phase;lhand_y;rhand_y;lstate;rstate;ltransport_state;rtransport_state;lstate_conf;rstate_conf;lflip_rejected;rflip_rejected;coordinated_gait");
-            foreach (string joint in BodyCaptureJointNames)
-            {
-                line.Append(";f_").Append(joint).Append("_x");
-                line.Append(";f_").Append(joint).Append("_y");
-                line.Append(";f_").Append(joint).Append("_conf");
-                line.Append(";r_").Append(joint).Append("_x");
-                line.Append(";r_").Append(joint).Append("_y");
-                line.Append(";r_").Append(joint).Append("_conf");
-            }
-            writer.WriteLine(line.ToString());
-        }
-
-        private void WriteBodyCalibrationSample(
-            StreamWriter writer,
-            long captureT0,
-            long nowMs,
-            bool streamReady,
-            float[,] filtered,
-            float[] rawX,
-            float[] rawY,
-            float[] rawC)
-        {
-            string F(float value) => value.ToString("0.00000", System.Globalization.CultureInfo.InvariantCulture);
-            float KneeAngle(int hip, int knee, int ankle)
-            {
-                if (filtered[hip, 2] < LegJointMinConfidence
-                    || filtered[knee, 2] < LegJointMinConfidence
-                    || filtered[ankle, 2] < LegJointMinConfidence)
-                    return -1f;
-                float ax = filtered[hip, 0] - filtered[knee, 0];
-                float ay = filtered[hip, 1] - filtered[knee, 1];
-                float bx = filtered[ankle, 0] - filtered[knee, 0];
-                float by = filtered[ankle, 1] - filtered[knee, 1];
-                float denom = MathF.Sqrt((ax * ax + ay * ay) * (bx * bx + by * by));
-                if (denom < 0.00001f) return -1f;
-                float cosine = Math.Clamp((ax * bx + ay * by) / denom, -1f, 1f);
-                return MathF.Acos(cosine) * (180f / MathF.PI);
-            }
-
-            float meanCoreConf = 0f;
-            for (int i = KpLSho; i <= KpRAnk; i++) meanCoreConf += filtered[i, 2];
-            meanCoreConf /= (KpRAnk - KpLSho + 1);
-            float meanFootConf = 0f;
-            for (int i = KpLBigToe; i <= KpRHeel; i++) meanFootConf += filtered[i, 2];
-            meanFootConf /= (KpRHeel - KpLBigToe + 1);
-
-            var line = new System.Text.StringBuilder(2300);
-            line.Append((nowMs - captureT0).ToString(System.Globalization.CultureInfo.InvariantCulture));
-            line.Append(';').Append(DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
-            line.Append(';').Append(Volatile.Read(ref _bodyCalibrationSegment));
-            line.Append(';').Append(_bodyCalibrationView);
-            line.Append(';').Append(_bodyCalibrationAction);
-            line.Append(';').Append(_bodyCalibrationLeg);
-            line.Append(';').Append(Volatile.Read(ref _bodyCalibrationTake));
-            line.Append(';').Append(streamReady ? '1' : '0');
-            line.Append(';').Append(F(meanCoreConf));
-            line.Append(';').Append(F(meanFootConf));
-            line.Append(';').Append(F(BodyReferenceHeightM));
-            line.Append(';').Append(_bodyFloorValid ? '1' : '0');
-            line.Append(';').Append(F(_bodyFloorY));
-            line.Append(';').Append(_bodyScaleValid ? '1' : '0');
-            line.Append(';').Append(F(_bodyMetersPerUnit));
-            line.Append(';').Append(F(KneeAngle(KpLHip, KpLKnee, KpLAnk)));
-            line.Append(';').Append(F(KneeAngle(KpRHip, KpRKnee, KpRAnk)));
-            line.Append(';').Append(F(_bodyLegStraightness[0]));
-            line.Append(';').Append(F(_bodyLegStraightness[1]));
-            line.Append(';').Append(F(_bodyKneeDepth[0]));
-            line.Append(';').Append(F(_bodyKneeDepth[1]));
-            line.Append(';').Append(F(_bodyFootDepth[0]));
-            line.Append(';').Append(F(_bodyFootDepth[1]));
-            line.Append(';').Append(F(_bodyFootLift[0]));
-            line.Append(';').Append(F(_bodyFootLift[1]));
-            for (int side = 0; side < 2; side++)
-            {
-                line.Append(';').Append(_bodyOutputFootValid[side] ? '1' : '0');
-                line.Append(';').Append(F(_bodyOutputFootPosition[side, 0]));
-                line.Append(';').Append(F(_bodyOutputFootPosition[side, 1]));
-                line.Append(';').Append(F(_bodyOutputFootPosition[side, 2]));
-                line.Append(';').Append(F(_bodyOutputFootVelocity[side, 0]));
-                line.Append(';').Append(F(_bodyOutputFootVelocity[side, 1]));
-                line.Append(';').Append(F(_bodyOutputFootVelocity[side, 2]));
-            }
-            line.Append(';').Append(_bodyOutputArmValid ? '1' : '0');
-            line.Append(';').Append(F(_bodyOutputArmFeature[0]));
-            line.Append(';').Append(F(_bodyOutputArmFeature[1]));
-            line.Append(';').Append(F(_bodyOutputArmPhase));
-            line.Append(';').Append(F(_bodyOutputHandY[0]));
-            line.Append(';').Append(F(_bodyOutputHandY[1]));
-            line.Append(';').Append((int)_bodyLegClassification.Left.State);
-            line.Append(';').Append((int)_bodyLegClassification.Right.State);
-            line.Append(';').Append((int)_bodyLegClassification.Left.TransportState);
-            line.Append(';').Append((int)_bodyLegClassification.Right.TransportState);
-            line.Append(';').Append(F(_bodyLegClassification.Left.Confidence));
-            line.Append(';').Append(F(_bodyLegClassification.Right.Confidence));
-            line.Append(';').Append(_bodyLegClassification.Left.AnatomicalFlipRejected ? '1' : '0');
-            line.Append(';').Append(_bodyLegClassification.Right.AnatomicalFlipRejected ? '1' : '0');
-            line.Append(';').Append(_bodyLegClassification.CoordinatedGait ? '1' : '0');
-
-            for (int i = KpLSho; i <= KpRHeel; i++)
-            {
-                line.Append(';').Append(F(filtered[i, 0]));
-                line.Append(';').Append(F(filtered[i, 1]));
-                line.Append(';').Append(F(filtered[i, 2]));
-                line.Append(';').Append(F(rawX[i]));
-                line.Append(';').Append(F(rawY[i]));
-                line.Append(';').Append(F(rawC[i]));
-            }
-            writer.WriteLine(line.ToString());
-        }
-
         private void BodyCaptureLoop(string source, int captureGeneration)
         {
             OpenCvSharp.VideoCapture? cap = null;
             StreamWriter? diag = null;
-            StreamWriter? calibrationDiag = null;
             World3DCalibrationRecorder? world3dCalibrationRecorder = null;
             Thread? grabberThread = null;
             MediaPipePoseWorker? world3dWorker = null;
@@ -1530,50 +1290,10 @@ namespace OpenCompositeConfigurator
                 grabber.Start();
                 cap = null; // ownership moved to the grabber thread
 
-                using var resized = new OpenCvSharp.Mat();
                 using var world3dScaled = new OpenCvSharp.Mat();
                 using var world3dRgb = new OpenCvSharp.Mat();
-                // Keep the dormant Legacy2D implementation source-compatible
-                // without allocating any of its pose/filter buffers in World3D.
-                var kp = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount, 3] : new float[0, 0];
-                var prevKp = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount, 3] : new float[0, 0];
-                var posePrimary = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount * 3] : Array.Empty<float>();
-                var poseSecondary = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount * 3] : Array.Empty<float>();
-                bool havePrev = false;
-                float lastSpan = 0.5f; // normalized body span, for the speed ceiling
-                long lastPoseFilterMs = 0;
-                int fullBodyMissFrames = 0;
-                int fullBodyGoodFrames = 0;
-                bool bodyStreamReady = false;
-
-                // Motion diagnostics: per-frame raw jump, filtered jump and
-                // mirror-pass disagreement for key joints, so jitter can be
-                // measured instead of argued about. Overwritten each Start.
-                var abDisagree = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount] : Array.Empty<float>();
-                var rawStep = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount] : Array.Empty<float>();
-                // Per-joint EMA of half the mirror-pass gap: keeps single-pass
-                // fallback centered instead of lurching across the full gap.
-                var abHalfGapX = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount] : Array.Empty<float>();
-                var abHalfGapY = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount] : Array.Empty<float>();
-                var rawKx = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount] : Array.Empty<float>();
-                var rawKy = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount] : Array.Empty<float>();
-                var rawKc = !_bodyUseWorld3D
-                    ? new float[TrackedKeypointCount] : Array.Empty<float>();
                 long world3dDiagLastWriteMs = 0;
                 long world3dDiagLastFlushMs = 0;
-                long calibrationT0 = 0;
-                long calibrationLastWriteMs = 0;
-                long calibrationLastFlushMs = 0;
                 bool calibrationWasRecording = false;
                 long lastInferenceStartMs = 0;
                 try
@@ -1666,388 +1386,6 @@ namespace OpenCompositeConfigurator
                         }
                     }
 
-                    bool poseOk = false;
-#if OCU_LEGACY_RTMP
-                    if (!_bodyUseWorld3D && pose != null)
-                    {
-                        try
-                        {
-                            // Aspect-correct model input. Feeding a squished
-                            // portrait frame skews every joint; instead run on
-                            // a SQUARE region: a crop tracking the previous
-                            // pose when we have one (person fills the input =
-                            // far steadier joints, the official MoveNet
-                            // recipe), else the letterboxed full frame.
-                            int fw = frame.Width, fh = frame.Height;
-                            float ox, oy, sx, sy;
-                            OpenCvSharp.Mat square;
-
-                            int confPrev = 0;
-                            float minX = 1, minY = 1, maxX = 0, maxY = 0;
-                            if (havePrev)
-                            {
-                                // Skip the whole face (0-4, nose/eyes/ears): a
-                                // VR headset makes the model hallucinate them,
-                                // and facing the camera dead-on it can't even
-                                // decide which side the ears are on. They must
-                                // never steer the tracking box.
-                                for (int i = 0; i < BodyFootKeypointCount; i++)
-                                {
-                                    if (i <= 4) continue;
-                                    if (prevKp[i, 2] < 0.3f) continue;
-                                    confPrev++;
-                                    minX = Math.Min(minX, prevKp[i, 0]); maxX = Math.Max(maxX, prevKp[i, 0]);
-                                    minY = Math.Min(minY, prevKp[i, 1]); maxY = Math.Max(maxY, prevKp[i, 1]);
-                                }
-                            }
-
-                            // Region aspect matches the MODEL input (square for
-                            // MoveNet, portrait 3:4 for RTMW) so resize never
-                            // distorts the person.
-                            float ar = poseW / (float)poseH;
-                            if (confPrev >= 6)
-                            {
-                                float cxN = (minX + maxX) / 2f, cyN = (minY + maxY) / 2f;
-                                float needH = Math.Max((maxY - minY) * fh, (maxX - minX) * fw / ar) * 1.9f;
-                                int cH = (int)Math.Clamp(needH, 0.25f * fh, Math.Min(fh, fw / ar));
-                                int cW = Math.Min(fw, (int)(cH * ar));
-                                int rx = Math.Clamp((int)(cxN * fw - cW / 2f), 0, fw - cW);
-                                int ry = Math.Clamp((int)(cyN * fh - cH / 2f), 0, fh - cH);
-                                square = new OpenCvSharp.Mat(frame, new OpenCvSharp.Rect(rx, ry, cW, cH));
-                                ox = rx / (float)fw; oy = ry / (float)fh;
-                                sx = cW / (float)fw; sy = cH / (float)fh;
-                            }
-                            else
-                            {
-                                // Pad the full frame out to the model aspect
-                                int tW, tH;
-                                if (fw / (float)fh > ar) { tW = fw; tH = (int)(fw / ar); }
-                                else { tH = fh; tW = (int)(fh * ar); }
-                                int padX = (tW - fw) / 2, padY = (tH - fh) / 2;
-                                square = new OpenCvSharp.Mat();
-                                OpenCvSharp.Cv2.CopyMakeBorder(frame, square, padY, tH - fh - padY, padX, tW - fw - padX,
-                                    OpenCvSharp.BorderTypes.Constant, OpenCvSharp.Scalar.Black);
-                                ox = -padX / (float)fw; oy = -padY / (float)fh;
-                                sx = tW / (float)fw; sy = tH / (float)fh;
-                            }
-
-                            using (square)
-                                OpenCvSharp.Cv2.Resize(square, resized, new OpenCvSharp.Size(poseW, poseH));
-                            // Dual-flip inference: run the model on the square
-                            // AND its mirror, un-mirror the second result, and
-                            // confidence-average the pair. MoveNet carries a
-                            // horizontal placement bias whose sign flips under
-                            // mirroring (measured ~10% of frame width on a live
-                            // scene), so the average cancels it. Left/right
-                            // joint labels swap in the mirrored pass and are
-                            // swapped back via KpMirror.
-                            bool outTOk = poseBuffers != null
-                                && RunPoseOnSquare(pose, resized, poseBuffers, posePrimary);
-                            var outT = posePrimary;
-                            // Dual-flip averaging is a MoveNet crutch (cancels
-                            // its mirror bias). RTMW is flip-trained: no bias,
-                            // so one pass = same accuracy at twice the fps.
-                            int decodedCount = poseRtm ? TrackedKeypointCount : CocoBodyKeypointCount;
-                            if (!poseRtm && outTOk)
-                            {
-                                using var flippedSq = new OpenCvSharp.Mat();
-                                OpenCvSharp.Cv2.Flip(resized, flippedSq, OpenCvSharp.FlipMode.Y);
-                                bool outBOk = poseBuffers != null
-                                    && RunPoseOnSquare(pose, flippedSq, poseBuffers, poseSecondary);
-                                var outB = poseSecondary;
-                                if (outBOk)
-                                {
-                                    for (int i = 0; i < CocoBodyKeypointCount; i++)
-                                    {
-                                        int j = KpMirror[i];
-                                        float ya = outT[i * 3 + 0], xa = outT[i * 3 + 1], ca = outT[i * 3 + 2];
-                                        float yb = outB[j * 3 + 0], xb = 1f - outB[j * 3 + 1], cb = outB[j * 3 + 2];
-                                        abDisagree[i] = (ca > 0.2f && cb > 0.2f)
-                                            ? MathF.Sqrt((xa - xb) * (xa - xb) + (ya - yb) * (ya - yb))
-                                            : -1f;
-                                        // MEASURED (motion_diag): the passes sit
-                                        // ~10% of frame apart, stably. The old
-                                        // confidence-WEIGHTED average toggled
-                                        // between A / B / midpoint as weights
-                                        // fluctuated = 10%-of-frame teleports
-                                        // while standing still. Fix: fixed 50/50
-                                        // center, and single-pass fallback is
-                                        // corrected by the remembered half-gap
-                                        // so the center never lurches.
-                                        if (ca > 0.2f && cb > 0.2f)
-                                        {
-                                            abHalfGapX[i] += 0.05f * ((xb - xa) / 2f - abHalfGapX[i]);
-                                            abHalfGapY[i] += 0.05f * ((yb - ya) / 2f - abHalfGapY[i]);
-                                            outT[i * 3 + 0] = (ya + yb) / 2f;
-                                            outT[i * 3 + 1] = (xa + xb) / 2f;
-                                            outT[i * 3 + 2] = (ca + cb) / 2f;
-                                        }
-                                        else if (cb > ca)
-                                        {
-                                            outT[i * 3 + 0] = yb - abHalfGapY[i];
-                                            outT[i * 3 + 1] = xb - abHalfGapX[i];
-                                            outT[i * 3 + 2] = cb * 0.9f;
-                                        }
-                                        else
-                                        {
-                                            outT[i * 3 + 0] = ya + abHalfGapY[i];
-                                            outT[i * 3 + 1] = xa + abHalfGapX[i];
-                                            outT[i * 3 + 2] = ca * 0.9f;
-                                        }
-                                    }
-                                }
-                            }
-                            if (outTOk)
-                            {
-                                // Inference may run at ~10 FPS on CPU or 30+ FPS
-                                // on a spare GPU. Normalize the motion ceiling and
-                                // filter response to real elapsed time so changing
-                                // devices cannot change the resulting body motion.
-                                long poseFilterNowMs = Environment.TickCount64;
-                                float poseFilterDt = lastPoseFilterMs != 0
-                                    ? Math.Clamp((poseFilterNowMs - lastPoseFilterMs) / 1000f, 1f / 90f, 0.15f)
-                                    : 1f / 30f;
-                                lastPoseFilterMs = poseFilterNowMs;
-
-                                Array.Fill(rawStep, -1f);
-
-                                // Map model coords (square-relative) to
-                                // full-frame normalized, all joints first.
-                                Array.Clear(rawKc);
-                                for (int i = 0; i < decodedCount; i++)
-                                {
-                                    rawKx[i] = ox + outT[i * 3 + 1] * sx;
-                                    rawKy[i] = oy + outT[i * 3 + 0] * sy;
-                                    rawKc[i] = outT[i * 3 + 2];
-                                }
-
-                                // ANTI-FLIP GUARD (the standard remedy for the
-                                // model swapping left/right labels, which reads
-                                // as the torso twisting around): if matching
-                                // this frame's pair CROSSED to last frame beats
-                                // the direct match by a clear margin, the
-                                // labels flipped — swap them back.
-                                // MoveNet ONLY: RTMW's labels are reliable, and
-                                // the guard's hysteresis can LATCH a swap when
-                                // you turn around = stuck criss-crossed limbs.
-                                if (havePrev && !poseRtm)
-                                {
-                                    foreach (var (L, R) in KpPairs)
-                                    {
-                                        if (L >= decodedCount || R >= decodedCount) continue;
-                                        if (rawKc[L] < 0.3f || rawKc[R] < 0.3f
-                                            || prevKp[L, 2] < 0.3f || prevKp[R, 2] < 0.3f)
-                                            continue;
-                                        float DistSq(float ax, float ay, int p)
-                                        {
-                                            float ddx = ax - prevKp[p, 0], ddy = ay - prevKp[p, 1];
-                                            return ddx * ddx + ddy * ddy;
-                                        }
-                                        float keep = DistSq(rawKx[L], rawKy[L], L) + DistSq(rawKx[R], rawKy[R], R);
-                                        float swap = DistSq(rawKx[L], rawKy[L], R) + DistSq(rawKx[R], rawKy[R], L);
-                                        if (swap < keep * 0.7f)
-                                        {
-                                            (rawKx[L], rawKx[R]) = (rawKx[R], rawKx[L]);
-                                            (rawKy[L], rawKy[R]) = (rawKy[R], rawKy[L]);
-                                            (rawKc[L], rawKc[R]) = (rawKc[R], rawKc[L]);
-                                        }
-                                    }
-                                }
-
-                                for (int i = 0; i < TrackedKeypointCount; i++)
-                                {
-                                    float fxN = rawKx[i];
-                                    float fyN = rawKy[i];
-                                    float conf = rawKc[i];
-                                    bool weakLegMeasurement = poseRtm && i >= KpLKnee && i <= KpRHeel;
-                                    float confidenceGate = weakLegMeasurement
-                                        ? LegJointMinConfidence
-                                        : BodyJointMinConfidence;
-
-                                    if (havePrev)
-                                    {
-                                        if (conf >= confidenceGate)
-                                        {
-                                            float dx = fxN - prevKp[i, 0], dy = fyN - prevKp[i, 1];
-                                            float dist = MathF.Sqrt(dx * dx + dy * dy);
-                                            rawStep[i] = dist; // diagnostic: pre-filter jump
-
-                                            // HARD HUMAN-SPEED CEILING: a fast
-                                            // kick peaks ~8 m/s ≈ 20% of body
-                                            // span per 30fps tick. Anything
-                                            // faster is physically impossible —
-                                            // clamp the step, never pass it.
-                                            //
-                                            // ARM JOINTS (shoulders/elbows/
-                                            // wrists, 5-10) get half the ceiling
-                                            // and heavy damping: MoveNet's arm
-                                            // detection is its noisiest (worse
-                                            // with controllers in hand), and in
-                                            // VR the controllers track the arms
-                                            // anyway — camera arms only feed the
-                                            // preview + slow alignment refs.
-                                            // Extra arm damping is a MoveNet
-                                            // crutch (wild wrists); RTMW's arms
-                                            // are clean — full responsiveness.
-                                            bool armJoint = !poseRtm && i >= 5 && i <= 10;
-                                            bool legJoint = i >= KpLKnee && i <= KpRHeel;
-                                            float spansPerSecond = armJoint ? 3.0f : legJoint ? 7.0f : 6.0f;
-                                            float maxStep = Math.Clamp(spansPerSecond * lastSpan * poseFilterDt,
-                                                armJoint ? 0.015f : 0.025f,
-                                                legJoint ? 0.18f : armJoint ? 0.07f : 0.12f);
-                                            if (dist > maxStep)
-                                            {
-                                                float k = maxStep / dist;
-                                                dx *= k;
-                                                dy *= k;
-                                                dist = maxStep;
-                                            }
-
-                                            // Damping: calm when still, quicker
-                                            // when moving, but never raw.
-                                            float nominalAlpha = armJoint ? 0.12f : legJoint ? 0.24f : 0.20f;
-                                            float baseAlpha = 1f - MathF.Pow(1f - nominalAlpha, poseFilterDt * 30f);
-                                            float motionGain = armJoint ? 4f : legJoint ? 10f : 8f;
-                                            float maxAlpha = armJoint ? 0.48f : legJoint ? 0.92f : 0.85f;
-                                            float alpha = Math.Clamp(baseAlpha + dist * motionGain, baseAlpha, maxAlpha);
-                                            if (weakLegMeasurement && conf < BodyJointMinConfidence)
-                                            {
-                                                // Low-score leg landmarks are useful but noisy. Keep
-                                                // their motion, constrained by the human-speed ceiling,
-                                                // with response proportional to the model's certainty.
-                                                float trust = Math.Clamp((conf - LegJointMinConfidence) /
-                                                    (BodyJointMinConfidence - LegJointMinConfidence), 0f, 1f);
-                                                alpha = baseAlpha + (alpha - baseAlpha) * (0.35f + 0.65f * trust);
-                                            }
-                                            fxN = prevKp[i, 0] + alpha * dx;
-                                            fyN = prevKp[i, 1] + alpha * dy;
-                                        }
-                                        else
-                                        {
-                                            // Joint lost this frame: hold the
-                                            // cached position and decay its
-                                            // confidence instead of letting raw
-                                            // low-conf guesses (or the re-lock
-                                            // frame) slam through unfiltered.
-                                            fxN = prevKp[i, 0];
-                                            fyN = prevKp[i, 1];
-                                            float decay = MathF.Pow(0.93f, poseFilterDt * 30f);
-                                            conf = prevKp[i, 2] * decay;
-                                        }
-                                    }
-
-                                    kp[i, 0] = fxN;
-                                    kp[i, 1] = fyN;
-                                    kp[i, 2] = conf;
-                                }
-                                poseOk = true;
-
-                                // Crop tracking is allowed only while the RAW
-                                // model can still see the complete body. The
-                                // old path treated "wrists still visible" as a
-                                // valid pose, kept an upper-body crop forever,
-                                // and silently stopped emitting both feet.
-                                // Four misses reject a transient occlusion;
-                                // three clean full-frame reads are required
-                                // before virtual trackers resume on a freshly
-                                // calibrated coordinate frame.
-                                float lowerBodyGate = poseRtm ? LegJointMinConfidence : BodyJointMinConfidence;
-                                bool skeletonCoreVisible = rawKc[KpLSho] >= BodyJointMinConfidence
-                                    && rawKc[KpRSho] >= BodyJointMinConfidence
-                                    && rawKc[KpLHip] >= BodyJointMinConfidence
-                                    && rawKc[KpRHip] >= BodyJointMinConfidence
-                                    && rawKc[KpLKnee] >= lowerBodyGate
-                                    && rawKc[KpRKnee] >= lowerBodyGate;
-                                bool leftFootVisible = rawKc[KpLAnk] >= lowerBodyGate
-                                    || rawKc[KpLHeel] >= lowerBodyGate
-                                    || rawKc[KpLBigToe] >= lowerBodyGate
-                                    || rawKc[KpLSmallToe] >= lowerBodyGate;
-                                bool rightFootVisible = rawKc[KpRAnk] >= lowerBodyGate
-                                    || rawKc[KpRHeel] >= lowerBodyGate
-                                    || rawKc[KpRBigToe] >= lowerBodyGate
-                                    || rawKc[KpRSmallToe] >= lowerBodyGate;
-                                if (skeletonCoreVisible)
-                                {
-                                    if (bodyStreamReady)
-                                    {
-                                        // Once the floor/body frame is locked,
-                                        // a weak ankle is a per-leg event. Do not
-                                        // throw away both legs and recalibrate.
-                                        fullBodyMissFrames = 0;
-                                    }
-                                    else if (leftFootVisible && rightFootVisible)
-                                    {
-                                        fullBodyMissFrames = 0;
-                                        fullBodyGoodFrames++;
-                                    }
-                                    else
-                                    {
-                                        // Before initial lock, periodically fall
-                                        // back to the full camera frame so an
-                                        // upper-body crop cannot hide the feet
-                                        // forever.
-                                        fullBodyGoodFrames = 0;
-                                        fullBodyMissFrames++;
-                                        if (fullBodyMissFrames == 4)
-                                        {
-                                            ResetBodyCoordinateCalibration();
-                                            BodySetStatus("Feet not locked - step back into full camera frame", Color.FromArgb(255, 170, 80));
-                                        }
-                                    }
-                                    if (!bodyStreamReady && fullBodyGoodFrames >= 3)
-                                    {
-                                        bodyStreamReady = true;
-                                        BodySetStatus(trackingStatusText, Color.FromArgb(120, 220, 120));
-                                    }
-                                }
-                                else
-                                {
-                                    fullBodyGoodFrames = 0;
-                                    fullBodyMissFrames++;
-                                    if (fullBodyMissFrames == 4)
-                                    {
-                                        bodyStreamReady = false;
-                                        ResetBodyCoordinateCalibration();
-                                        BodySetStatus("Feet/body lost - step back into full camera frame", Color.FromArgb(255, 170, 80));
-                                    }
-                                }
-
-                                Array.Copy(kp, prevKp, kp.Length);
-                                // After sustained lower-body loss, inference
-                                // stays on the full camera frame until the
-                                // complete skeleton is reacquired. This breaks
-                                // the stale upper-body-crop feedback loop.
-                                havePrev = fullBodyMissFrames < 4;
-                                lastSpan = EstimateSpan(kp, lastSpan);
-
-                                // Manual nudge AFTER the tracker state is
-                                // stored: applying it inside the smoothing/
-                                // crop feedback would compound it each frame.
-                                float nx = _bodyOffX / 100f, ny = _bodyOffY / 100f;
-                                if (nx != 0f || ny != 0f)
-                                {
-                                    for (int i = 0; i < TrackedKeypointCount; i++)
-                                    {
-                                        kp[i, 0] += nx;
-                                        kp[i, 1] += ny;
-                                    }
-                                }
-                            }
-                        }
-                        catch { poseOk = false; }
-                    }
-#endif
-                    if (!poseOk)
-                    {
-                        havePrev = false; // reset the crop tracker so we don't chase a stale box
-                        lastPoseFilterMs = 0;
-                        fullBodyMissFrames = 4;
-                        fullBodyGoodFrames = 0;
-                        if (bodyStreamReady)
-                            ResetBodyCoordinateCalibration();
-                        bodyStreamReady = false;
-                    }
-
                     // Stop/restart may happen while native inference is blocked.
                     // Never let an obsolete session publish into the new one.
                     if (!IsBodyCaptureSessionActive(captureGeneration))
@@ -2129,27 +1467,6 @@ namespace OpenCompositeConfigurator
                             : default;
 
                     _bodyTrackingStreamReady = continuousSelected;
-
-                    // Dormant migration path only. The immutable World3D mode
-                    // makes this false, so the Legacy2D solver and OSC sender
-                    // cannot run alongside MediaPipe.
-                    if (!_bodyUseWorld3D && poseOk && bodyStreamReady
-                        && (_bodyStreamEnabled || _bodyCalibrationRecording))
-                    {
-                        SendBodyOsc(
-                            kp,
-                            frame.Width,
-                            frame.Height,
-                            _bodyStreamEnabled,
-                            publishLegacyTrackers: haveTrackerSelection
-                                && trackerSelection.Source == BodyTrackerSource.Legacy2D,
-                            sourceEpoch: haveTrackerSelection
-                                ? trackerSelection.OutputSourceEpoch : captureEpoch,
-                            publishGaitArms: haveTrackerSelection
-                                && trackerSelection.Source == BodyTrackerSource.Legacy2D,
-                            publishGaitLegSemantics: haveTrackerSelection
-                                && trackerSelection.Source == BodyTrackerSource.Legacy2D);
-                    }
 
                     if (_bodyStreamEnabled)
                     {
@@ -2292,52 +1609,11 @@ namespace OpenCompositeConfigurator
                                     lastRecordedWorld3dSequence = captureLandmarks.Sequence;
                                 }
                             }
-                            else if (poseOk)
-                            {
-                                if (calibrationDiag == null)
-                                {
-                                    string captureDir = Path.Combine(AppContext.BaseDirectory, "BodyTracking", "Captures");
-                                    Directory.CreateDirectory(captureDir);
-                                    string fileName = $"fbt_capture_{DateTime.Now:yyyyMMdd_HHmmss_fff}.csv";
-                                    calibrationDiag = new StreamWriter(Path.Combine(captureDir, fileName), false)
-                                    {
-                                        // A stopped take is durable even if pose
-                                        // is lost before the next inference frame.
-                                        AutoFlush = true,
-                                    };
-                                    WriteBodyCalibrationHeader(calibrationDiag);
-                                    calibrationT0 = calibrationNowMs;
-                                    calibrationLastWriteMs = 0;
-                                    calibrationLastFlushMs = calibrationNowMs;
-                                    _bodyCalibrationFileName = fileName;
-                                    BodySetCaptureStatus(
-                                        $"RECORDING Legacy2D to BodyTracking\\Captures\\{fileName}",
-                                        Color.FromArgb(255, 135, 155));
-                                }
-
-                                // One row per pose inference frame preserves the
-                                // 100-250 ms chamber-to-extension transition that
-                                // the old 10 Hz motion diagnostic could miss.
-                                if (calibrationNowMs - calibrationLastWriteMs >= 20)
-                                {
-                                    calibrationLastWriteMs = calibrationNowMs;
-                                    WriteBodyCalibrationSample(
-                                        calibrationDiag, calibrationT0, calibrationNowMs,
-                                        bodyStreamReady, kp, rawKx, rawKy, rawKc);
-                                }
-                                if (calibrationNowMs - calibrationLastFlushMs >= 1000)
-                                {
-                                    calibrationLastFlushMs = calibrationNowMs;
-                                    calibrationDiag.Flush();
-                                }
-                            }
                             calibrationWasRecording = true;
                         }
                         catch (Exception ex)
                         {
                             _bodyCalibrationRecording = false;
-                            try { calibrationDiag?.Dispose(); } catch { }
-                            calibrationDiag = null;
                             try { world3dCalibrationRecorder?.Dispose(); } catch { }
                             world3dCalibrationRecorder = null;
                             string error = "Calibration capture failed: " + ex.Message;
@@ -2350,7 +1626,6 @@ namespace OpenCompositeConfigurator
                     }
                     else if (calibrationWasRecording)
                     {
-                        try { calibrationDiag?.Flush(); } catch { }
                         calibrationWasRecording = false;
                     }
 
@@ -2475,7 +1750,6 @@ namespace OpenCompositeConfigurator
                 try { sessionOsc?.Dispose(); } catch { }
                 try { grabberThread?.Join(1000); } catch { }
                 try { diag?.Flush(); diag?.Dispose(); } catch { }
-                try { calibrationDiag?.Flush(); calibrationDiag?.Dispose(); } catch { }
                 try { world3dCalibrationRecorder?.Dispose(); } catch { }
                 try { cap?.Release(); cap?.Dispose(); } catch { }
                 try { world3dWorker?.Dispose(); } catch { }
@@ -2490,205 +1764,6 @@ namespace OpenCompositeConfigurator
 
         // COCO-WholeBody left/right partners. The last six preserve the foot
         // landmark type while swapping anatomical sides.
-        private static readonly int[] KpMirror =
-        {
-            0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15,
-            20, 21, 22, 17, 18, 19
-        };
-
-        // Left/right joint pairs for the anti-flip guard
-        private static readonly (int L, int R)[] KpPairs =
-        {
-            (1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12),
-            (13, 14), (15, 16), (17, 20), (18, 21), (19, 22)
-        };
-
-#if OCU_LEGACY_RTMP
-        // Retained only as non-built migration reference. Production World3D
-        // has no ONNX Runtime dependency and cannot execute this code.
-        // ImageNet normalization constants (RGB) used by RTMPose-family models
-        private static readonly float[] RtmMean = { 123.675f, 116.28f, 103.53f };
-        private static readonly float[] RtmStd = { 58.395f, 57.12f, 57.375f };
-
-        // Persistent input/output plumbing for the session. RTMW emits all 133
-        // COCO-WholeBody points; legacy MoveNet emits body only (17).
-        private sealed class PoseInferenceBuffers : IDisposable
-        {
-            public readonly int Width;
-            public readonly int Height;
-            public readonly bool WantsInt;
-            public readonly bool Nchw;
-            public readonly bool Rtm;
-            public readonly byte[] Pixels;
-            public readonly float[]? FloatInput;
-            public readonly int[]? IntInput;
-            public readonly string[] InputNames;
-            public readonly OrtValue[] InputValues;
-            public readonly string[] OutputNames;
-            public readonly RunOptions RunOptions = new();
-            public readonly int SimccXIndex;
-            public readonly int SimccYIndex;
-
-            public PoseInferenceBuffers(InferenceSession pose, string inputName,
-                int width, int height, bool wantsInt, bool nchw, bool rtm)
-            {
-                Width = width;
-                Height = height;
-                WantsInt = wantsInt;
-                Nchw = nchw;
-                Rtm = rtm;
-                Pixels = new byte[width * height * 3];
-                InputNames = new[] { inputName };
-                OutputNames = pose.OutputMetadata.Keys.ToArray();
-                SimccXIndex = Array.IndexOf(OutputNames, "simcc_x");
-                SimccYIndex = Array.IndexOf(OutputNames, "simcc_y");
-
-                long[] shape = (rtm || nchw)
-                    ? new long[] { 1, 3, height, width }
-                    : new long[] { 1, height, width, 3 };
-                if (wantsInt && !rtm)
-                {
-                    IntInput = new int[Pixels.Length];
-                    InputValues = new[] { OrtValue.CreateTensorValueFromMemory(IntInput, shape) };
-                }
-                else
-                {
-                    FloatInput = new float[Pixels.Length];
-                    InputValues = new[] { OrtValue.CreateTensorValueFromMemory(FloatInput, shape) };
-                }
-            }
-
-            public void Dispose()
-            {
-                foreach (var value in InputValues)
-                    value.Dispose();
-                RunOptions.Dispose();
-            }
-        }
-
-        // Reuses pinned input memory and decodes native output spans directly.
-        // OpenCV remains BGR; channel conversion is folded into tensor packing.
-        private static bool RunPoseOnSquare(InferenceSession pose, OpenCvSharp.Mat bgrSquare,
-            PoseInferenceBuffers buffers, float[] destination)
-        {
-            int w = buffers.Width, h = buffers.Height, hw = w * h;
-            Marshal.Copy(bgrSquare.Data, buffers.Pixels, 0, buffers.Pixels.Length);
-
-            if (buffers.Rtm)
-            {
-                Span<float> dst = buffers.FloatInput!;
-                for (int c = 0; c < 3; c++)
-                {
-                    int srcChannel = 2 - c;
-                    float mean = RtmMean[c], std = RtmStd[c];
-                    for (int i = 0; i < hw; i++)
-                        dst[c * hw + i] = (buffers.Pixels[i * 3 + srcChannel] - mean) / std;
-                }
-            }
-            else if (buffers.WantsInt)
-            {
-                Span<int> dst = buffers.IntInput!;
-                if (buffers.Nchw)
-                {
-                    for (int c = 0; c < 3; c++)
-                    {
-                        int srcChannel = 2 - c;
-                        for (int i = 0; i < hw; i++)
-                            dst[c * hw + i] = buffers.Pixels[i * 3 + srcChannel];
-                    }
-                }
-                else
-                {
-                    for (int i = 0; i < hw; i++)
-                    {
-                        dst[i * 3] = buffers.Pixels[i * 3 + 2];
-                        dst[i * 3 + 1] = buffers.Pixels[i * 3 + 1];
-                        dst[i * 3 + 2] = buffers.Pixels[i * 3];
-                    }
-                }
-            }
-            else
-            {
-                Span<float> dst = buffers.FloatInput!;
-                if (buffers.Nchw)
-                {
-                    for (int c = 0; c < 3; c++)
-                    {
-                        int srcChannel = 2 - c;
-                        for (int i = 0; i < hw; i++)
-                            dst[c * hw + i] = buffers.Pixels[i * 3 + srcChannel];
-                    }
-                }
-                else
-                {
-                    for (int i = 0; i < hw; i++)
-                    {
-                        dst[i * 3] = buffers.Pixels[i * 3 + 2];
-                        dst[i * 3 + 1] = buffers.Pixels[i * 3 + 1];
-                        dst[i * 3 + 2] = buffers.Pixels[i * 3];
-                    }
-                }
-            }
-
-            using var results = pose.Run(buffers.RunOptions,
-                buffers.InputNames, buffers.InputValues, buffers.OutputNames);
-            if (!buffers.Rtm)
-            {
-                var output = results.First().GetTensorDataAsSpan<float>();
-                int count = Math.Min(CocoBodyKeypointCount * 3, output.Length);
-                if (count < CocoBodyKeypointCount * 3)
-                    return false;
-                output[..count].CopyTo(destination);
-                return true;
-            }
-
-            if (buffers.SimccXIndex < 0 || buffers.SimccYIndex < 0)
-                return false;
-            var sxT = results.ElementAt(buffers.SimccXIndex).GetTensorDataAsSpan<float>();
-            var syT = results.ElementAt(buffers.SimccYIndex).GetTensorDataAsSpan<float>();
-            int binsX = sxT.Length / TrackedKeypointCount;
-            int binsY = syT.Length / TrackedKeypointCount;
-            if (binsX <= 0 || binsY <= 0)
-                return false;
-
-            for (int k = 0; k < TrackedKeypointCount; k++)
-            {
-                int axi = 0, ayi = 0;
-                float axv = float.MinValue, ayv = float.MinValue;
-                for (int b = 0; b < binsX; b++)
-                {
-                    float v = sxT[k * binsX + b];
-                    if (v > axv) { axv = v; axi = b; }
-                }
-                for (int b = 0; b < binsY; b++)
-                {
-                    float v = syT[k * binsY + b];
-                    if (v > ayv) { ayv = v; ayi = b; }
-                }
-                destination[k * 3] = (ayi / 2f) / h;
-                destination[k * 3 + 1] = (axi / 2f) / w;
-                destination[k * 3 + 2] = Math.Clamp(Math.Min(axv, ayv), 0f, 1f);
-            }
-            return true;
-        }
-#endif
-
-        // Normalized shoulders-to-ankles span from the previous frame; scales
-        // the human-speed ceiling to how large the person is in frame.
-        private static float EstimateSpan(float[,] kp, float fallback)
-        {
-            if (kp[KpLSho, 2] > 0.3f && kp[KpRSho, 2] > 0.3f
-                && (kp[KpLAnk, 2] > 0.3f || kp[KpRAnk, 2] > 0.3f))
-            {
-                float shoY = (kp[KpLSho, 1] + kp[KpRSho, 1]) / 2f;
-                float ankY = kp[KpLAnk, 2] > kp[KpRAnk, 2] ? kp[KpLAnk, 1] : kp[KpRAnk, 1];
-                float s = ankY - shoY;
-                if (s > 0.1f)
-                    return s;
-            }
-            return fallback;
-        }
-
         private static Bitmap MatToBitmap(OpenCvSharp.Mat mat)
         {
             int w = mat.Width, h = mat.Height;
@@ -2708,141 +1783,6 @@ namespace OpenCompositeConfigurator
             finally { bmp.UnlockBits(data); }
             return bmp;
         }
-
-        // ── GPU adapter enumeration (DXGI) ────────────────────────────────
-        // Lists hardware adapters in the same order DirectML indexes them, so
-        // "GPU 1" in the dropdown is the same device AppendExecutionProvider_DML(1)
-        // opens. Software adapters (Basic Render Driver) are skipped.
-
-        [DllImport("dxgi.dll")]
-        private static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr factory);
-
-        [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IDXGIFactory1
-        {
-            void _0(); void _1(); void _2(); void _3(); // IDXGIObject
-            void _4(); void _5(); void _6(); void _7(); void _8(); // IDXGIFactory
-            [PreserveSig] int EnumAdapters1(uint index, out IDXGIAdapter1 adapter);
-        }
-
-        [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IDXGIAdapter1
-        {
-            void _0(); void _1(); void _2(); void _3(); // IDXGIObject
-            void _4(); void _5(); void _6(); // IDXGIAdapter
-            [PreserveSig] int GetDesc1(out DXGI_ADAPTER_DESC1 desc);
-        }
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct DXGI_ADAPTER_DESC1
-        {
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
-            public uint VendorId, DeviceId, SubSysId, Revision;
-            public IntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
-            public long AdapterLuid;
-            public uint Flags; // 2 = DXGI_ADAPTER_FLAG_SOFTWARE
-        }
-
-        private static List<string> EnumGpuAdapters()
-        {
-            var list = new List<string>();
-            try
-            {
-                Guid iid = typeof(IDXGIFactory1).GUID;
-                if (CreateDXGIFactory1(ref iid, out IntPtr pf) != 0 || pf == IntPtr.Zero)
-                    return list;
-                var factory = (IDXGIFactory1)Marshal.GetObjectForIUnknown(pf);
-                Marshal.Release(pf);
-                for (uint i = 0; i < 8; i++)
-                {
-                    if (factory.EnumAdapters1(i, out var adapter) != 0)
-                        break;
-                    if (adapter.GetDesc1(out var desc) == 0 && (desc.Flags & 2) == 0)
-                        list.Add(desc.Description.Trim());
-                    Marshal.ReleaseComObject(adapter);
-                }
-                Marshal.ReleaseComObject(factory);
-            }
-            catch { }
-            return list;
-        }
-
-        private static void DrawSkeleton(Bitmap bmp, float[,] kp)
-        {
-            const float minConf = 0.3f;
-            using var g = Graphics.FromImage(bmp);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var bonePen = new Pen(Color.FromArgb(220, 90, 220, 120), 3f);
-            using var dotBrush = new SolidBrush(Color.FromArgb(255, 250, 200, 60));
-
-            foreach (var (a, b) in SkeletonBones)
-            {
-                if (kp[a, 2] < minConf || kp[b, 2] < minConf) continue;
-                g.DrawLine(bonePen,
-                    kp[a, 0] * bmp.Width, kp[a, 1] * bmp.Height,
-                    kp[b, 0] * bmp.Width, kp[b, 1] * bmp.Height);
-            }
-            // Face keypoints (0-4) are never drawn: under a VR headset the
-            // model guesses them, and facing the camera straight on it flips
-            // the ears/eyes side to side. The head marker is synthesized from
-            // the shoulders instead, which carry a real left/right identity.
-            for (int i = 5; i < CocoBodyKeypointCount; i++)
-            {
-                if (kp[i, 2] < minConf) continue;
-                float x = kp[i, 0] * bmp.Width, yy = kp[i, 1] * bmp.Height;
-                g.FillEllipse(dotBrush, x - 4, yy - 4, 8, 8);
-            }
-            // Feet use the same yellow joints and green bones as the body.
-            for (int i = CocoBodyKeypointCount; i < BodyFootKeypointCount; i++)
-            {
-                if (kp[i, 2] < minConf) continue;
-                float x = kp[i, 0] * bmp.Width, yy = kp[i, 1] * bmp.Height;
-                g.FillEllipse(dotBrush, x - 4, yy - 4, 8, 8);
-            }
-
-            void DrawHand(int start)
-            {
-                const float handMinConf = 0.20f;
-                foreach (var (a, b) in HandBones)
-                {
-                    int ia = start + a, ib = start + b;
-                    if (kp[ia, 2] < handMinConf || kp[ib, 2] < handMinConf) continue;
-                    g.DrawLine(bonePen,
-                        kp[ia, 0] * bmp.Width, kp[ia, 1] * bmp.Height,
-                        kp[ib, 0] * bmp.Width, kp[ib, 1] * bmp.Height);
-                }
-                for (int i = 0; i < HandKeypointCount; i++)
-                {
-                    int k = start + i;
-                    if (kp[k, 2] < handMinConf) continue;
-                    float x = kp[k, 0] * bmp.Width, yy = kp[k, 1] * bmp.Height;
-                    g.FillEllipse(dotBrush, x - 2, yy - 2, 4, 4);
-                }
-            }
-            DrawHand(LeftHandStart);
-            DrawHand(RightHandStart);
-            if (kp[KpLSho, 2] >= minConf && kp[KpRSho, 2] >= minConf)
-            {
-                float lx = kp[KpLSho, 0] * bmp.Width, ly = kp[KpLSho, 1] * bmp.Height;
-                float rx = kp[KpRSho, 0] * bmp.Width, ry = kp[KpRSho, 1] * bmp.Height;
-                float mx = (lx + rx) / 2f, my = (ly + ry) / 2f;
-                float span = Math.Max(20f, (float)Math.Sqrt((lx - rx) * (lx - rx) + (ly - ry) * (ly - ry)));
-                // Neck at ~half the first-guess length (user-fitted on camera:
-                // 0.75 floated the circle well above his actual head).
-                float radius = 0.32f * span;
-                float cy = my - 0.55f * span;
-                using var headPen = new Pen(Color.FromArgb(230, 250, 200, 60), 3f);
-                g.DrawEllipse(headPen, mx - radius, cy - radius, radius * 2, radius * 2);
-                g.DrawLine(bonePen, mx, my, mx, cy + radius); // neck
-            }
-        }
-
-        // ── OSC sender ────────────────────────────────────────────────────
-        // VRChat OSC tracker format, matching the OCU DLL's receiver:
-        // /tracking/trackers/{1..8}/position + /tracking/trackers/head/position
-        // Unity convention (x right, y up, +z forward, meters). The pose model
-        // is 2D, so forward leg depth is conservatively inferred from apparent
-        // thigh/shin shortening against their planted standing projections.
 
         private static void DrawMediaPipeSkeleton(
             Bitmap bmp,
@@ -3052,890 +1992,6 @@ namespace OpenCompositeConfigurator
             g.DrawString(headline, headlineFont, accentBrush, 16f, 11f);
             g.DrawString(detail, detailFont, detailBrush,
                 16f, 11f + headlineSize.Height);
-        }
-
-        private void SendBodyOsc(float[,] kp, int imageWidth, int imageHeight, bool sendPackets,
-            bool publishLegacyTrackers = true, uint sourceEpoch = 1,
-            bool publishGaitArms = true,
-            bool publishGaitLegSemantics = true)
-        {
-            const float minConf = BodyJointMinConfidence;
-            const float minLegConf = LegJointMinConfidence;
-            const uint legacyFrameFlags = 0x01u | 0x02u | 0x04u | 0x08u | 0x10u;
-            uint legacyPoseMask = 0;
-            if (sendPackets && _bodyOsc == null) return;
-
-            // Face keypoints are worthless under a VR headset, so scale and
-            // head anchor come from SHOULDERS + ANKLES only: shoulder-to-ankle
-            // span is ~77% of standing height, and the HMD sits ~16% of that
-            // span above the shoulder midpoint.
-            float floorCandidate = float.NegativeInfinity;
-            int floorPointCount = 0;
-            void ConsiderFloor(int i)
-            {
-                if (kp[i, 2] < minLegConf) return;
-                floorCandidate = Math.Max(floorCandidate, kp[i, 1]);
-                floorPointCount++;
-            }
-            // The emitted tracker position and lower-body classifier are both
-            // ankle-anchored, so the floor reference must use that same stable
-            // source. RTMW heel/toe detail can stay confidently pinned or jump
-            // to the other leg during occlusion; letting one such point own the
-            // global floor creates an apparent left/right tracking imbalance.
-            // Detail points are only a last-resort floor source when neither
-            // main ankle is available.
-            ConsiderFloor(KpLAnk); ConsiderFloor(KpRAnk);
-            if (floorPointCount == 0)
-            {
-                ConsiderFloor(KpLHeel); ConsiderFloor(KpRHeel);
-                ConsiderFloor(KpLBigToe); ConsiderFloor(KpRBigToe);
-                ConsiderFloor(KpLSmallToe); ConsiderFloor(KpRSmallToe);
-            }
-            if (kp[KpLSho, 2] < minConf || kp[KpRSho, 2] < minConf) return;
-            // A short foot occlusion must not stop waist/foot packets or reset
-            // the coordinate frame. Once calibrated, keep the stable floor and
-            // let the per-joint filter bridge the missing measurement.
-            if (floorPointCount == 0 && !_bodyFloorValid) return;
-
-            // Image Y grows downward. The lower of the two visible ankles is
-            // normally the planted foot, so MAX is the floor candidate; using
-            // their average made a lifted foot drag the floor upward with it.
-            // Follow newly observed lower ground promptly, but follow upward
-            // only glacially so a kick/jump cannot redefine the floor.
-            if (!_bodyFloorValid)
-            {
-                _bodyFloorY = floorCandidate;
-                _bodyFloorValid = true;
-            }
-            else if (floorPointCount > 0)
-            {
-                float floorDelta = Math.Clamp(floorCandidate - _bodyFloorY, -0.04f, 0.04f);
-                float floorAlpha = floorDelta >= 0f ? 0.12f : 0.0015f;
-                _bodyFloorY += floorAlpha * floorDelta;
-            }
-
-            float shoX = (kp[KpLSho, 0] + kp[KpRSho, 0]) / 2f;
-            float shoY = (kp[KpLSho, 1] + kp[KpRSho, 1]) / 2f;
-            float observedSpan = _bodyFloorY - shoY;
-            if (observedSpan < 0.15f) return;
-
-            float configuredHeightM = BodyReferenceHeightM;
-            float targetMetersPerUnit = configuredHeightM * 0.77f / observedSpan;
-            if (!float.IsFinite(targetMetersPerUnit) || targetMetersPerUnit < 0.25f || targetMetersPerUnit > 10f)
-                return;
-            if (!_bodyScaleValid)
-            {
-                _bodyMetersPerUnit = targetMetersPerUnit;
-                _bodyScaleValid = true;
-            }
-            else
-            {
-                // Body scale is calibration, not motion. Limit each target
-                // correction and use a slow EMA so a one-frame crop/pose error
-                // cannot turn a few-centimetre step into a half-metre teleport.
-                targetMetersPerUnit = Math.Clamp(targetMetersPerUnit,
-                    _bodyMetersPerUnit * 0.75f, _bodyMetersPerUnit * 1.25f);
-                _bodyMetersPerUnit += 0.005f * (targetMetersPerUnit - _bodyMetersPerUnit);
-            }
-            float mPerU = _bodyMetersPerUnit;
-            float span = configuredHeightM * 0.77f / mPerU;
-            float imageAspect = Legacy2DTrackerGeometry.ResolveImageAspect(
-                imageWidth, imageHeight);
-
-            void Send(string addr, float nx, float ny, float z = 0f, float liftGain = 1f)
-            {
-                // The setup camera faces the player, so image-right is the
-                // player's anatomical left. Convert it to body-local +X right
-                // before the DLL rotates this body frame into HMD space.
-                float ux = Legacy2DTrackerGeometry.MetricX(nx, mPerU, imageAspect);
-                float uy = (_bodyFloorY - ny) * mPerU;
-                if (uy > 0f && liftGain > 1f)
-                    uy *= liftGain;
-                if (sendPackets && publishLegacyTrackers)
-                    SendOscVec(addr, ux, uy, z);
-            }
-
-            bool Has(int i) => kp[i, 2] >= minConf;
-            bool HasLeg(int i) => kp[i, 2] >= minLegConf;
-            float MetricX(float nx) =>
-                Legacy2DTrackerGeometry.MetricX(nx, mPerU, imageAspect);
-            float IsotropicImageX(float nx) =>
-                Legacy2DTrackerGeometry.ToIsotropicImageX(nx, imageAspect);
-            float MetricY(float ny) => (_bodyFloorY - ny) * mPerU;
-            const float RadToDeg = 180f / MathF.PI;
-
-            float WrapDegrees(float a)
-            {
-                while (a > 180f) a -= 360f;
-                while (a < -180f) a += 360f;
-                return a;
-            }
-
-            (float x, float y, float z) SmoothEuler(int tracker, float x, float y, float z, float alpha)
-            {
-                x = WrapDegrees(x); y = WrapDegrees(y); z = WrapDegrees(z);
-                if (!_bodyTrackerEulerValid[tracker])
-                {
-                    _bodyTrackerEuler[tracker, 0] = x;
-                    _bodyTrackerEuler[tracker, 1] = y;
-                    _bodyTrackerEuler[tracker, 2] = z;
-                    _bodyTrackerEulerValid[tracker] = true;
-                }
-                else
-                {
-                    _bodyTrackerEuler[tracker, 0] = WrapDegrees(_bodyTrackerEuler[tracker, 0]
-                        + alpha * WrapDegrees(x - _bodyTrackerEuler[tracker, 0]));
-                    _bodyTrackerEuler[tracker, 1] = WrapDegrees(_bodyTrackerEuler[tracker, 1]
-                        + alpha * WrapDegrees(y - _bodyTrackerEuler[tracker, 1]));
-                    _bodyTrackerEuler[tracker, 2] = WrapDegrees(_bodyTrackerEuler[tracker, 2]
-                        + alpha * WrapDegrees(z - _bodyTrackerEuler[tracker, 2]));
-                }
-                return (_bodyTrackerEuler[tracker, 0], _bodyTrackerEuler[tracker, 1], _bodyTrackerEuler[tracker, 2]);
-            }
-
-            (float pitch, float yaw, float roll) WaistEuler()
-            {
-                if (!Has(KpLHip) || !Has(KpRHip)) return (0f, 0f, 0f);
-                float dx = MetricX(kp[KpRHip, 0]) - MetricX(kp[KpLHip, 0]);
-                float dy = MetricY(kp[KpRHip, 1]) - MetricY(kp[KpLHip, 1]);
-                // Always orient the hip line toward local +X. This makes roll
-                // independent of whether the camera driver mirrors its image.
-                if (dx < 0f) { dx = -dx; dy = -dy; }
-                float roll = Math.Clamp(MathF.Atan2(dy, Math.Max(0.001f, dx)) * RadToDeg, -35f, 35f);
-                return (0f, 0f, roll);
-            }
-
-            (bool valid, float nx, float ny, float pitch, float yaw, float roll, bool detailed) FootPose(int side)
-            {
-                int ankle = side == 0 ? KpLAnk : KpRAnk;
-                int heel = side == 0 ? KpLHeel : KpRHeel;
-                int bigToe = side == 0 ? KpLBigToe : KpRBigToe;
-                int smallToe = side == 0 ? KpLSmallToe : KpRSmallToe;
-                bool hasAnkle = HasLeg(ankle);
-                bool hasHeel = HasLeg(heel);
-                bool hasBigToe = HasLeg(bigToe);
-                bool hasSmallToe = HasLeg(smallToe);
-                bool hasToe = hasBigToe || hasSmallToe;
-                if (!hasAnkle && !hasHeel && !hasToe)
-                    return (false, 0f, 0f, 0f, 0f, 0f, false);
-
-                float toeX = 0f, toeY = 0f;
-                if (hasBigToe && hasSmallToe)
-                {
-                    toeX = (kp[bigToe, 0] + kp[smallToe, 0]) * 0.5f;
-                    toeY = (kp[bigToe, 1] + kp[smallToe, 1]) * 0.5f;
-                }
-                else if (hasToe)
-                {
-                    int toe = hasBigToe ? bigToe : smallToe;
-                    toeX = kp[toe, 0]; toeY = kp[toe, 1];
-                }
-
-                // Position follows the COCO ankle, which is the lower-body
-                // landmark used by the temporal classifier and depth solver.
-                // RTMW's small heel/toe head is valuable for foot rotation, but
-                // can remain confidently pinned to the floor while a front kick
-                // moves the ankle by half a metre. Blending those stale detail
-                // points into position made Skyrim receive a frozen foot while
-                // its knee moved. Fall back to the detail points only when the
-                // main ankle itself is unavailable.
-                float nx, ny;
-                if (hasAnkle)
-                {
-                    nx = kp[ankle, 0];
-                    ny = kp[ankle, 1];
-                }
-                else if (hasHeel && hasToe)
-                {
-                    nx = 0.45f * kp[heel, 0] + 0.55f * toeX;
-                    ny = 0.45f * kp[heel, 1] + 0.55f * toeY;
-                }
-                else if (hasHeel)
-                {
-                    nx = kp[heel, 0]; ny = kp[heel, 1];
-                }
-                else
-                {
-                    nx = toeX; ny = toeY;
-                }
-
-                if (!hasHeel || !hasToe)
-                    return (true, nx, ny, 0f, 0f, 0f, false);
-
-                float footLength = Math.Clamp(configuredHeightM * 0.145f, 0.20f, 0.32f);
-                if (hasAnkle)
-                {
-                    float ax = MetricX(kp[ankle, 0]);
-                    float ay = MetricY(kp[ankle, 1]);
-                    float hx = MetricX(kp[heel, 0]);
-                    float hy = MetricY(kp[heel, 1]);
-                    float tx = MetricX(toeX);
-                    float ty = MetricY(toeY);
-                    float heelDistance = MathF.Sqrt((hx - ax) * (hx - ax) + (hy - ay) * (hy - ay));
-                    float toeDistance = MathF.Sqrt((tx - ax) * (tx - ax) + (ty - ay) * (ty - ay));
-                    float detailLength = MathF.Sqrt((tx - hx) * (tx - hx) + (ty - hy) * (ty - hy));
-                    bool coherentDetail = heelDistance <= Math.Max(0.16f, footLength * 0.85f)
-                        && toeDistance <= Math.Max(0.24f, footLength * 1.35f)
-                        && detailLength >= 0.025f
-                        && detailLength <= footLength * 1.35f;
-                    if (!coherentDetail)
-                        return (true, nx, ny, 0f, 0f, 0f, false);
-                }
-
-                float fx = MetricX(toeX) - MetricX(kp[heel, 0]);
-                float fy = MetricY(toeY) - MetricY(kp[heel, 1]);
-                float projected2 = Math.Min(footLength * footLength - 0.0016f, fx * fx + fy * fy);
-                float fz = MathF.Sqrt(Math.Max(0.0016f, footLength * footLength - projected2));
-                float pitch = Math.Clamp(-MathF.Atan2(fy, MathF.Sqrt(fx * fx + fz * fz)) * RadToDeg, -50f, 50f);
-                float yaw = Math.Clamp(MathF.Atan2(fx, fz) * RadToDeg, -65f, 65f);
-
-                float roll = 0f;
-                if (hasBigToe && hasSmallToe)
-                {
-                    float sx = MetricX(kp[smallToe, 0]) - MetricX(kp[bigToe, 0]);
-                    float sy = MetricY(kp[smallToe, 1]) - MetricY(kp[bigToe, 1]);
-                    if (sx < 0f) { sx = -sx; sy = -sy; }
-                    roll = Math.Clamp(MathF.Atan2(sy, Math.Max(0.001f, sx)) * RadToDeg, -35f, 35f);
-                }
-                return (true, nx, ny, pitch, yaw, roll, true);
-            }
-
-            bool TryPalmPoint(int side, out float nx, out float ny)
-            {
-                int start = side == 0 ? LeftHandStart : RightHandStart;
-                float sumX = 0f, sumY = 0f, sumW = 0f;
-                int visible = 0;
-                foreach (int offset in PalmPointOffsets)
-                {
-                    int k = start + offset;
-                    float confidence = kp[k, 2];
-                    if (confidence < minConf) continue;
-                    sumX += kp[k, 0] * confidence;
-                    sumY += kp[k, 1] * confidence;
-                    sumW += confidence;
-                    visible++;
-                }
-                if (visible < 3 || sumW <= 0f)
-                {
-                    nx = ny = 0f;
-                    return false;
-                }
-                nx = sumX / sumW;
-                ny = sumY / sumW;
-                return true;
-            }
-
-            (bool valid, float feature, float handY) ArmFeature(int side)
-            {
-                int shoulder = side == 0 ? KpLSho : KpRSho;
-                int elbow = side == 0 ? KpLElb : KpRElb;
-                int wrist = side == 0 ? KpLWri : KpRWri;
-                if (!Has(shoulder) || !Has(elbow))
-                    return (false, 0f, 0f);
-
-                bool hasPalm = TryPalmPoint(side, out float handNx, out float handNy);
-                if (!hasPalm && !Has(wrist))
-                    return (false, 0f, 0f);
-                if (!hasPalm)
-                {
-                    handNx = kp[wrist, 0];
-                    handNy = kp[wrist, 1];
-                }
-
-                float sx = MetricX(kp[shoulder, 0]), sy = MetricY(kp[shoulder, 1]);
-                float ex = MetricX(kp[elbow, 0]), ey = MetricY(kp[elbow, 1]);
-                float wx = MetricX(handNx), wy = MetricY(handNy);
-                float Dist(float ax, float ay, float bx, float by)
-                {
-                    float dx = ax - bx, dy = ay - by;
-                    return MathF.Sqrt(dx * dx + dy * dy);
-                }
-
-                float upper = Dist(sx, sy, ex, ey);
-                float lower = Dist(ex, ey, wx, wy);
-                float directReach = Dist(sx, sy, wx, wy);
-                float bend = Math.Max(0f, upper + lower - directReach);
-                // Inward is anatomical: toward the torso is + for either arm.
-                float inward = side == 0 ? wx - sx : sx - wx;
-                float lift = wy - sy;
-
-                // A front camera cannot measure forward depth directly, but a
-                // real arm pump changes projected reach, elbow bend, inward
-                // travel and wrist height together. Their left-right difference
-                // is a stable signed phase signal and common body sway cancels.
-                float feature = 0.45f * directReach + 0.30f * inward
-                    + 0.20f * lift - 0.15f * bend;
-                return (true, feature, wy);
-            }
-
-            long outputNowMs = Environment.TickCount64;
-            CameraLegObservation ObserveLeg(int side)
-            {
-                int hip = side == 0 ? KpLHip : KpRHip;
-                int knee = side == 0 ? KpLKnee : KpRKnee;
-                int ankle = side == 0 ? KpLAnk : KpRAnk;
-                var output = new Vector3(
-                    _bodyOutputFootPosition[side, 0],
-                    _bodyOutputFootPosition[side, 1],
-                    _bodyOutputFootPosition[side, 2]);
-                return new CameraLegObservation(
-                    new CameraJoint2D(IsotropicImageX(kp[hip, 0]), kp[hip, 1], kp[hip, 2]),
-                    new CameraJoint2D(IsotropicImageX(kp[knee, 0]), kp[knee, 1], kp[knee, 2]),
-                    new CameraJoint2D(IsotropicImageX(kp[ankle, 0]), kp[ankle, 1], kp[ankle, 2]),
-                    Math.Max(0f, MetricY(kp[ankle, 1])),
-                    _bodyFootDepth[side],
-                    _bodyOutputFootValid[side],
-                    output);
-            }
-
-            _bodyLegClassification = _bodyLegClassifier.Update(
-                new CameraLowerBodyFrame(outputNowMs, mPerU, ObserveLeg(0), ObserveLeg(1)));
-
-            CameraLegClassification LegMotion(int side) =>
-                side == 0 ? _bodyLegClassification.Left : _bodyLegClassification.Right;
-
-            // A yawed person can place the far leg much higher in image space
-            // even while both feet are planted on the same real floor. Remove
-            // each leg's learned neutral lift before emitting tracker Y. This
-            // is the per-leg baseline missing from the old global-floor solver.
-            float LegFloorRelativeY(int side, float ny, float liftGain = 1f)
-            {
-                var motion = LegMotion(side);
-                float neutralLift = motion.BaselineReady
-                    ? Math.Max(0f, motion.NeutralLiftMeters) : 0f;
-                float y = MetricY(ny) - neutralLift;
-                if (y > 0f && liftGain > 1f)
-                    y *= liftGain;
-                return y;
-            }
-
-            void SendLeg(string addr, int side, float nx, float ny, float z = 0f, float liftGain = 1f)
-            {
-                if (!sendPackets || !publishLegacyTrackers) return;
-                SendOscVec(addr, MetricX(nx), LegFloorRelativeY(side, ny, liftGain), z);
-            }
-
-            // A front camera cannot directly observe depth, but a leg segment
-            // that swings toward the camera becomes shorter in the 2D image.
-            // Use the longest believable planted projection as its calibrated
-            // length. This is deliberately conservative and smoothed: it adds
-            // a usable forward kick without pretending monocular vision is a
-            // true six-point tracker setup.
-            (float kneeDepth, float footDepth) InferLegDepth(int side)
-            {
-                int hip = side == 0 ? KpLHip : KpRHip;
-                int knee = side == 0 ? KpLKnee : KpRKnee;
-                int ankle = side == 0 ? KpLAnk : KpRAnk;
-                var motion = LegMotion(side);
-
-                // Depth used to use fixed per-inference-frame alphas. The live
-                // CPU camera is commonly ~7 FPS while a GPU can exceed 30 FPS,
-                // so identical motion had radically different attack/decay.
-                // Preserve the existing 30 FPS tuning but normalize it to real
-                // elapsed time for both paths.
-                long previousDepthMs = _bodyDepthUpdateTimeMs[side];
-                float depthDt = previousDepthMs > 0
-                    ? Math.Clamp((outputNowMs - previousDepthMs) / 1000f, 1f / 120f, 0.25f)
-                    : 1f / 30f;
-                _bodyDepthUpdateTimeMs[side] = outputNowMs;
-                float DepthAlpha(float alphaAt30Fps) => 1f - MathF.Pow(
-                    1f - Math.Clamp(alphaAt30Fps, 0f, 1f), depthDt * 30f);
-
-                void DecayUnreliableDepth()
-                {
-                    // Brief self-occlusion is normal at kick extension. Preserve
-                    // most of an already-confirmed strike through the classifier's
-                    // grace window, but never freeze ordinary/knee-raise depth in
-                    // place when its landmarks disappear.
-                    bool kickGrace = motion.State == CameraLegMotionState.KickExtend
-                        || (motion.State == CameraLegMotionState.Recover && motion.BlocksGait);
-                    float alpha = DepthAlpha(kickGrace ? 0.025f : 0.12f);
-                    _bodyKneeDepth[side] += alpha * (0f - _bodyKneeDepth[side]);
-                    _bodyFootDepth[side] += alpha * (0f - _bodyFootDepth[side]);
-                    if (_bodyKneeDepth[side] < 0.015f) _bodyKneeDepth[side] = 0f;
-                    if (_bodyFootDepth[side] < 0.015f) _bodyFootDepth[side] = 0f;
-                }
-
-                if (kp[hip, 2] < minConf || kp[knee, 2] < minLegConf || kp[ankle, 2] < minLegConf)
-                {
-                    _bodyLegStraightness[side] = -1f;
-                    _bodyFootLift[side] = -1f;
-                    DecayUnreliableDepth();
-                    return (_bodyKneeDepth[side], _bodyFootDepth[side]);
-                }
-
-                if (motion.AnatomicalFlipRejected)
-                {
-                    // Do not advance depth from an impossible ankle-over-knee
-                    // frame. State-aware decay keeps a confirmed kick continuous
-                    // but drains an ordinary false extension instead of pinning it.
-                    _bodyLegStraightness[side] = -1f;
-                    _bodyFootLift[side] = -1f;
-                    DecayUnreliableDepth();
-                    return (_bodyKneeDepth[side], _bodyFootDepth[side]);
-                }
-
-                float Dist(int a, int b)
-                {
-                    float dx = Legacy2DTrackerGeometry.ImageDeltaToMeters(
-                        kp[a, 0] - kp[b, 0], mPerU, imageAspect);
-                    float dy = (kp[a, 1] - kp[b, 1]) * mPerU;
-                    return MathF.Sqrt(dx * dx + dy * dy);
-                }
-
-                float thigh = Dist(hip, knee);
-                float shin = Dist(knee, ankle);
-                float ankleLift = Math.Max(0f, LegFloorRelativeY(side, kp[ankle, 1]));
-                float hipAnkle = Dist(hip, ankle);
-                float straightness = Math.Clamp(hipAnkle / Math.Max(0.05f, thigh + shin), 0f, 1f);
-                _bodyLegStraightness[side] = straightness;
-                _bodyFootLift[side] = ankleLift;
-                bool planted = motion.BaselineReady && motion.IsValid
-                    ? motion.State == CameraLegMotionState.Grounded
-                    : ankleLift < 0.10f;
-                float nominalThigh = configuredHeightM * 0.245f;
-                float nominalShin = configuredHeightM * 0.246f;
-                float calibratedThigh = Math.Clamp(thigh, nominalThigh * 0.72f, nominalThigh * 1.12f);
-                float calibratedShin = Math.Clamp(shin, nominalShin * 0.72f, nominalShin * 1.12f);
-
-                if (_bodyThighProjection[side] <= 0f && planted)
-                    _bodyThighProjection[side] = calibratedThigh;
-                if (_bodyShinProjection[side] <= 0f && planted)
-                    _bodyShinProjection[side] = calibratedShin;
-                // Do not learn segment lengths from a raised/kicking pose.
-                // While planted, follow both upward AND downward calibration
-                // errors so one long crop/model frame cannot permanently pin
-                // inferred depth at its 0.75m maximum.
-                if (planted)
-                {
-                    _bodyThighProjection[side] += 0.10f * (calibratedThigh - _bodyThighProjection[side]);
-                    _bodyShinProjection[side] += 0.10f * (calibratedShin - _bodyShinProjection[side]);
-                }
-
-                float Depth(float calibrated, float projected)
-                {
-                    float d2 = calibrated * calibrated - Math.Min(calibrated, projected) * Math.Min(calibrated, projected);
-                    float d = MathF.Sqrt(Math.Max(0f, d2));
-                    return d < 0.025f ? 0f : d;
-                }
-
-                float thighDepth = planted || _bodyThighProjection[side] <= 0f
-                    ? 0f : Depth(_bodyThighProjection[side], thigh);
-                float shinDepth = planted || _bodyShinProjection[side] <= 0f
-                    ? 0f : Depth(_bodyShinProjection[side], shin);
-                // A kick has only a few inference frames before the leg starts
-                // returning. Preserve nearly all geometrically supported depth
-                // and attack it quickly; decay remains slower to avoid a snap at
-                // extension. The temporal leg classifier rejects impossible
-                // ankle/knee flips before this solve is allowed to advance.
-                float targetKnee = Math.Clamp(0.95f * thighDepth, 0f, 0.45f);
-                float targetFoot = Math.Clamp(0.95f * (thighDepth + shinDepth), 0f, 0.90f);
-
-                // SkyrimVR-FBT solves the knee from waist + foot trackers; it
-                // does not use our camera knee point to decide leg extension.
-                // When the camera clearly sees a raised, straight leg, ensure
-                // the virtual foot target actually reaches the edge of the
-                // calibrated leg sphere. The old depth target remained well
-                // inside that sphere, so two-bone IK had no choice but to keep
-                // the avatar's knee bent even during a real straight kick.
-                // A raw height/straightness threshold cannot distinguish a high
-                // march from a strike. Full reach is armed only after the
-                // classifier observes a chamber followed by distal extension;
-                // ordinary steps and held knees therefore remain bent/animated.
-                // KickExtend is only transported for a valid classifier frame.
-                // Do not impose a second confidence gate here: ankle confidence
-                // naturally falls when a straight leg points into the camera,
-                // which previously recognized the kick but withheld full reach.
-                bool confirmedKick = motion.IsValid
-                    && motion.State == CameraLegMotionState.KickExtend;
-                if (confirmedKick)
-                {
-                    // KickExtend already means the temporal classifier saw a
-                    // chamber followed by distal extension. Do not scale the
-                    // IK reach back down from the current 2D straightness: a
-                    // front-facing straight kick is foreshortened by definition
-                    // and can have a very small hip-to-ankle image projection.
-                    float legLength = nominalThigh + nominalShin;
-                    float desiredReach = legLength * 0.998f;
-
-                    // Solve depth against the position that is actually sent
-                    // to SkyrimVR-FBT. The old solve used raw image dx/dy, but
-                    // output Y has the per-leg neutral removed and a 1.45 lift
-                    // gain. That mismatch made the target get *closer* to the
-                    // pelvis during a kick, leaving the two-bone IK visibly
-                    // bent. Match the later StabilizeFootX kick clamp as well.
-                    bool bothHips = kp[KpLHip, 2] >= minConf && kp[KpRHip, 2] >= minConf;
-                    float pelvisNx = bothHips
-                        ? (kp[KpLHip, 0] + kp[KpRHip, 0]) * 0.5f : kp[hip, 0];
-                    float pelvisNy = bothHips
-                        ? (kp[KpLHip, 1] + kp[KpRHip, 1]) * 0.5f : kp[hip, 1];
-                    float outputFootNx = kp[ankle, 0];
-                    if (_bodyFootNeutralValid[side])
-                    {
-                        float hipCenterNx = bothHips ? pelvisNx : kp[hip, 0];
-                        float neutralNx = hipCenterNx + Legacy2DTrackerGeometry.MetersToImageDelta(
-                            _bodyFootNeutralOffsetM[side], mPerU, imageAspect);
-                        float kickAllowanceU = Legacy2DTrackerGeometry.MetersToImageDelta(
-                            0.42f, mPerU, imageAspect);
-                        outputFootNx = neutralNx + Math.Clamp(
-                            outputFootNx - neutralNx, -kickAllowanceU, kickAllowanceU);
-                    }
-
-                    float dx = MetricX(outputFootNx) - MetricX(pelvisNx);
-                    float outputFootY = LegFloorRelativeY(side, kp[ankle, 1], 1.45f);
-                    float pelvisY = MetricY(pelvisNy);
-                    float dy = outputFootY - pelvisY;
-                    float requiredDepth = MathF.Sqrt(Math.Max(0f,
-                        desiredReach * desiredReach - dx * dx - dy * dy));
-                    targetFoot = Math.Max(targetFoot, Math.Min(0.90f, requiredDepth));
-                    targetKnee = Math.Max(targetKnee,
-                        Math.Min(0.48f, requiredDepth * nominalThigh / legLength));
-                }
-                else
-                {
-                    // Segment foreshortening alone is ambiguous: a bent knee
-                    // raise shortens the shin projection just like a kick. Keep
-                    // a non-kick foot roughly underneath its inferred knee in
-                    // depth. Only the confirmed chamber -> extension state may
-                    // add the shin's apparent depth and straighten the leg.
-                    targetFoot = Math.Min(targetFoot, targetKnee + 0.065f);
-                }
-
-                float kneeAlphaAt30 = targetKnee > _bodyKneeDepth[side]
-                    ? confirmedKick ? 0.70f : 0.55f : planted ? 0.45f : 0.16f;
-                float footAlphaAt30 = targetFoot > _bodyFootDepth[side]
-                    ? confirmedKick ? 0.70f : 0.55f : planted ? 0.45f : 0.16f;
-                float kneeAlpha = DepthAlpha(kneeAlphaAt30);
-                float footAlpha = DepthAlpha(footAlphaAt30);
-                _bodyKneeDepth[side] += kneeAlpha * (targetKnee - _bodyKneeDepth[side]);
-                _bodyFootDepth[side] += footAlpha * (targetFoot - _bodyFootDepth[side]);
-                Legacy2DTrackerGeometry.PinGroundedDepth(
-                    planted,
-                    ref _bodyKneeDepth[side],
-                    ref _bodyFootDepth[side]);
-                return (_bodyKneeDepth[side], _bodyFootDepth[side]);
-            }
-
-            var leftDepth = InferLegDepth(0);
-            var rightDepth = InferLegDepth(1);
-            var leftFoot = FootPose(0);
-            var rightFoot = FootPose(1);
-
-            float hipCenterX = (kp[KpLHip, 0] + kp[KpRHip, 0]) * 0.5f;
-            float StabilizeFootX(int side, bool valid, float footX, float footY, float footDepth)
-            {
-                if (!valid) return footX;
-                float lift = Math.Max(0f, LegFloorRelativeY(side, footY));
-                float offsetM = Legacy2DTrackerGeometry.ImageDeltaToMeters(
-                    footX - hipCenterX, mPerU, imageAspect);
-                if (lift < 0.08f && footDepth < 0.05f)
-                {
-                    if (!_bodyFootNeutralValid[side])
-                    {
-                        _bodyFootNeutralOffsetM[side] = offsetM;
-                        _bodyFootNeutralValid[side] = true;
-                    }
-                    else
-                    {
-                        _bodyFootNeutralOffsetM[side] += 0.04f * (offsetM - _bodyFootNeutralOffsetM[side]);
-                    }
-                    return footX;
-                }
-                if (!_bodyFootNeutralValid[side] || (lift < 0.12f && footDepth < 0.08f))
-                    return footX;
-
-                float neutralX = hipCenterX + Legacy2DTrackerGeometry.MetersToImageDelta(
-                    _bodyFootNeutralOffsetM[side], mPerU, imageAspect);
-                // Permit natural hip-width motion, but prevent a forward kick
-                // from turning camera X jitter into the dominant tracker axis.
-                // At +/-45 degrees real forward extension projects mostly onto
-                // image X. The calibration set showed the old 10 cm clamp
-                // crushing exactly one leg in each mirrored view, so confirmed
-                // kick/recovery states get enough room for that real projection.
-                var motion = LegMotion(side);
-                bool kickProjection = motion.State == CameraLegMotionState.KickExtend
-                    || (motion.State == CameraLegMotionState.Recover && motion.BlocksGait);
-                float lateralAllowanceM = kickProjection
-                    ? 0.42f : 0.10f + Math.Min(0.06f, lift * 0.20f);
-                float lateralAllowanceU = Legacy2DTrackerGeometry.MetersToImageDelta(
-                    lateralAllowanceM, mPerU, imageAspect);
-                return neutralX + Math.Clamp(footX - neutralX, -lateralAllowanceU, lateralAllowanceU);
-            }
-
-            if (_bodyLegClassification.Left.AnatomicalFlipRejected)
-                leftFoot.valid = false;
-            if (_bodyLegClassification.Right.AnatomicalFlipRejected)
-                rightFoot.valid = false;
-            leftFoot.nx = StabilizeFootX(0, leftFoot.valid, leftFoot.nx, leftFoot.ny, leftDepth.footDepth);
-            rightFoot.nx = StabilizeFootX(1, rightFoot.valid, rightFoot.nx, rightFoot.ny, rightDepth.footDepth);
-
-            void UpdateOutputFoot(int side, bool valid, float nx, float ny, float z)
-            {
-                if (!valid)
-                {
-                    _bodyOutputFootValid[side] = false;
-                    _bodyOutputFootTimeMs[side] = 0;
-                    Array.Clear(_bodyOutputFootVelocity, side * 3, 3);
-                    return;
-                }
-
-                float x = MetricX(nx);
-                float y = LegFloorRelativeY(side, ny, 1.45f);
-                long previousMs = _bodyOutputFootTimeMs[side];
-                float dt = previousMs > 0 ? (outputNowMs - previousMs) / 1000f : 0f;
-                if (_bodyOutputFootValid[side] && dt >= 0.010f && dt <= 0.250f)
-                {
-                    _bodyOutputFootVelocity[side, 0] = (x - _bodyOutputFootPosition[side, 0]) / dt;
-                    _bodyOutputFootVelocity[side, 1] = (y - _bodyOutputFootPosition[side, 1]) / dt;
-                    _bodyOutputFootVelocity[side, 2] = (z - _bodyOutputFootPosition[side, 2]) / dt;
-                }
-                else
-                {
-                    _bodyOutputFootVelocity[side, 0] = 0f;
-                    _bodyOutputFootVelocity[side, 1] = 0f;
-                    _bodyOutputFootVelocity[side, 2] = 0f;
-                }
-                _bodyOutputFootPosition[side, 0] = x;
-                _bodyOutputFootPosition[side, 1] = y;
-                _bodyOutputFootPosition[side, 2] = z;
-                _bodyOutputFootTimeMs[side] = outputNowMs;
-                _bodyOutputFootValid[side] = true;
-            }
-            UpdateOutputFoot(0, leftFoot.valid, leftFoot.nx, leftFoot.ny, leftDepth.footDepth);
-            UpdateOutputFoot(1, rightFoot.valid, rightFoot.nx, rightFoot.ny, rightDepth.footDepth);
-
-            // Head (alignment reference for the DLL): synthesized above the
-            // shoulders, never from the (hallucinated) face. Its identity
-            // rotation declares the camera's body-forward frame so the DLL
-            // can lock that frame to the real HMD yaw at startup.
-            Send("/tracking/trackers/head/position", shoX, shoY - 0.16f * span);
-            if (sendPackets && publishLegacyTrackers)
-                SendOscVec("/tracking/trackers/head/rotation", 0f, 0f, 0f);
-            legacyPoseMask |= (1u << 16) | (1u << 17);
-
-            // Hand references use the detected palm center when at least three
-            // palm landmarks are visible and fall back to the body wrist when
-            // the camera loses the fingers. Walking uses the explicit skeleton
-            // phase packet below—not controller positions or fake depth.
-            if (TryPalmPoint(0, out float leftHandX, out float leftHandY))
-                Send("/tracking/trackers/lhand/position", leftHandX, leftHandY);
-            else if (kp[KpLWri, 2] > minConf)
-                Send("/tracking/trackers/lhand/position", kp[KpLWri, 0], kp[KpLWri, 1]);
-            if (TryPalmPoint(1, out float rightHandX, out float rightHandY))
-                Send("/tracking/trackers/rhand/position", rightHandX, rightHandY);
-            else if (kp[KpRWri, 2] > minConf)
-                Send("/tracking/trackers/rhand/position", kp[KpRWri, 0], kp[KpRWri, 1]);
-
-            var leftArm = ArmFeature(0);
-            var rightArm = ArmFeature(1);
-            _bodyOutputArmValid = leftArm.valid && rightArm.valid;
-            if (leftArm.valid && rightArm.valid)
-            {
-                float rawPhase = leftArm.feature - rightArm.feature;
-                if (!_bodyArmPhaseValid)
-                {
-                    _bodyArmPhaseCenter = rawPhase;
-                    _bodyArmPhaseValid = true;
-                }
-                else
-                {
-                    _bodyArmPhaseCenter += 0.004f * (rawPhase - _bodyArmPhaseCenter);
-                }
-                float phaseMeters = Math.Clamp(3.0f * (rawPhase - _bodyArmPhaseCenter), -0.40f, 0.40f);
-                _bodyOutputArmFeature[0] = leftArm.feature;
-                _bodyOutputArmFeature[1] = rightArm.feature;
-                _bodyOutputArmPhase = phaseMeters;
-                _bodyOutputHandY[0] = leftArm.handY;
-                _bodyOutputHandY[1] = rightArm.handY;
-                // x = signed L-vs-R arm phase; y/z = skeleton hand heights.
-                if (sendPackets && publishGaitArms)
-                    SendOscVec("/tracking/gait/arms", phaseMeters, leftArm.handY, rightArm.handY);
-            }
-            else
-            {
-                _bodyOutputArmPhase = 0f;
-            }
-
-            // Semantic camera-leg contract consumed by both gait arbitration
-            // and camera-foot kick passthrough in the DLL. State is a stable
-            // wire enum; angle and confidence make runtime diagnostics useful.
-            if (sendPackets && publishGaitLegSemantics)
-            {
-                SendOscVec("/tracking/gait/leg/left",
-                    (float)_bodyLegClassification.Left.TransportState,
-                    _bodyLegClassification.Left.KneeAngleDegrees,
-                    _bodyLegClassification.Left.Confidence);
-                SendOscVec("/tracking/gait/leg/right",
-                    (float)_bodyLegClassification.Right.TransportState,
-                    _bodyLegClassification.Right.KneeAngleDegrees,
-                    _bodyLegClassification.Right.Confidence);
-            }
-
-            // Three complete virtual Vive trackers: waist + both feet. Each
-            // gets position AND rotation, matching the physical 6DoF contract
-            // SkyrimVR-FBT was written for.
-            if (kp[KpLHip, 2] > minConf && kp[KpRHip, 2] > minConf)
-            {
-                Send("/tracking/trackers/1/position",
-                    (kp[KpLHip, 0] + kp[KpRHip, 0]) / 2f, (kp[KpLHip, 1] + kp[KpRHip, 1]) / 2f);
-                var waistTarget = WaistEuler();
-                var e = SmoothEuler(0, waistTarget.pitch, waistTarget.yaw, waistTarget.roll, 0.16f);
-                if (sendPackets && publishLegacyTrackers)
-                    SendOscVec("/tracking/trackers/1/rotation", e.x, e.y, e.z);
-                legacyPoseMask |= (1u << 0) | (1u << 8);
-            }
-
-            (float x, float y, float z) ResolveFootEuler(
-                int side,
-                bool detailed,
-                float detailPitch,
-                float detailYaw,
-                float detailRoll,
-                float footNx,
-                float footNy,
-                float kneeDepth,
-                float footDepth)
-            {
-                int tracker = side + 1;
-                var motion = LegMotion(side);
-
-                if (motion.IsValid && motion.State == CameraLegMotionState.Grounded)
-                {
-                    // Ground contact is the one state where heel/toe detail is
-                    // stable enough to own the foot orientation.
-                    return detailed
-                        ? SmoothEuler(tracker, detailPitch, detailYaw, detailRoll, 0.24f)
-                        : SmoothEuler(tracker, 0f, 0f, 0f, 0.10f);
-                }
-
-                bool kickPhase = motion.IsValid
-                    && (motion.State == CameraLegMotionState.KickExtend
-                        || (motion.State == CameraLegMotionState.Recover && motion.BlocksGait));
-                if (kickPhase && !motion.AnatomicalFlipRejected)
-                {
-                    int knee = side == 0 ? KpLKnee : KpRKnee;
-                    if (kp[knee, 2] >= minLegConf)
-                    {
-                        var kneePosition = new Vector3(
-                            MetricX(kp[knee, 0]),
-                            LegFloorRelativeY(side, kp[knee, 1]),
-                            kneeDepth);
-                        var footPosition = new Vector3(
-                            MetricX(footNx),
-                            LegFloorRelativeY(side, footNy, 1.45f),
-                            footDepth);
-                        if (CameraFootOrientationSolver.TrySolveKickEuler(
-                            kneePosition, footPosition, out Vector3 target))
-                        {
-                            // Attack quickly enough to follow the extension,
-                            // but retain the existing Euler continuity filter.
-                            return SmoothEuler(tracker, target.X, target.Y, target.Z, 0.45f);
-                        }
-                    }
-                }
-
-                if (motion.IsValid && motion.State != CameraLegMotionState.Grounded)
-                {
-                    // A walk step, chamber or knee hold should keep the sole
-                    // approximately level and body-forward. Ease there rather
-                    // than freezing the exact grounded angle from takeoff.
-                    float alpha = motion.State == CameraLegMotionState.Recover ? 0.18f : 0.10f;
-                    return SmoothEuler(tracker, 0f, 0f, 0f, alpha);
-                }
-
-                // Invalid semantic frames cannot safely steer orientation.
-                // Preserve continuity until tracking recovers.
-                return _bodyTrackerEulerValid[tracker]
-                    ? (_bodyTrackerEuler[tracker, 0], _bodyTrackerEuler[tracker, 1], _bodyTrackerEuler[tracker, 2])
-                    : (0f, 0f, 0f);
-            }
-
-            if (leftFoot.valid)
-            {
-                SendLeg("/tracking/trackers/2/position", 0,
-                    leftFoot.nx, leftFoot.ny, leftDepth.footDepth, 1.45f);
-                var e = ResolveFootEuler(0, leftFoot.detailed,
-                    leftFoot.pitch, leftFoot.yaw, leftFoot.roll,
-                    leftFoot.nx, leftFoot.ny,
-                    leftDepth.kneeDepth, leftDepth.footDepth);
-                if (sendPackets && publishLegacyTrackers)
-                    SendOscVec("/tracking/trackers/2/rotation", e.x, e.y, e.z);
-                legacyPoseMask |= (1u << 1) | (1u << 9);
-            }
-            if (rightFoot.valid)
-            {
-                SendLeg("/tracking/trackers/3/position", 1,
-                    rightFoot.nx, rightFoot.ny, rightDepth.footDepth, 1.45f);
-                var e = ResolveFootEuler(1, rightFoot.detailed,
-                    rightFoot.pitch, rightFoot.yaw, rightFoot.roll,
-                    rightFoot.nx, rightFoot.ny,
-                    rightDepth.kneeDepth, rightDepth.footDepth);
-                if (sendPackets && publishLegacyTrackers)
-                    SendOscVec("/tracking/trackers/3/rotation", e.x, e.y, e.z);
-                legacyPoseMask |= (1u << 2) | (1u << 10);
-            }
-            if (kp[KpLKnee, 2] >= minLegConf
-                && !_bodyLegClassification.Left.AnatomicalFlipRejected)
-            {
-                SendLeg("/tracking/trackers/4/position", 0,
-                    kp[KpLKnee, 0], kp[KpLKnee, 1], leftDepth.kneeDepth);
-                legacyPoseMask |= 1u << 3;
-            }
-            if (kp[KpRKnee, 2] >= minLegConf
-                && !_bodyLegClassification.Right.AnatomicalFlipRejected)
-            {
-                SendLeg("/tracking/trackers/5/position", 1,
-                    kp[KpRKnee, 0], kp[KpRKnee, 1], rightDepth.kneeDepth);
-                legacyPoseMask |= 1u << 4;
-            }
-            if (kp[KpLElb, 2] > minConf)
-            {
-                Send("/tracking/trackers/6/position", kp[KpLElb, 0], kp[KpLElb, 1]);
-                legacyPoseMask |= 1u << 5;
-            }
-            if (kp[KpRElb, 2] > minConf)
-            {
-                Send("/tracking/trackers/7/position", kp[KpRElb, 0], kp[KpRElb, 1]);
-                legacyPoseMask |= 1u << 6;
-            }
-            if (kp[KpLSho, 2] > minConf && kp[KpRSho, 2] > minConf)
-            {
-                Send("/tracking/trackers/8/position",
-                    (kp[KpLSho, 0] + kp[KpRSho, 0]) / 2f, (kp[KpLSho, 1] + kp[KpRSho, 1]) / 2f); // chest
-                legacyPoseMask |= 1u << 7;
-            }
-
-            // Packets above are staged by the DLL once it has seen this
-            // protocol. Commit them last so a render frame can never observe
-            // a waist from one inference and a foot from the next.
-            if (sendPackets && publishLegacyTrackers)
-                SendOscVec("/tracking/trackers/frame",
-                    sourceEpoch, legacyPoseMask, legacyFrameFlags);
-        }
-
-        private static BodyTrackerFrame CreateLegacyMuxMarker(
-            long sequence,
-            long timestampMs,
-            uint sourceEpoch)
-        {
-            var valid = new BodyTrackerPose(
-                Vector3.Zero,
-                Quaternion.Identity,
-                confidence: 1f,
-                positionValid: true,
-                rotationValid: true);
-            var trackers = new BodyTrackerPose[BodyTrackerFrame.TrackerSlotCount];
-            trackers[0] = valid;
-            trackers[1] = valid;
-            trackers[2] = valid;
-            return new BodyTrackerFrame(
-                sequence,
-                timestampMs,
-                sourceEpoch,
-                BodyTrackerSource.Legacy2D,
-                BodyPoseSourceFlags.Legacy2DReconstruction,
-                valid,
-                trackers);
         }
 
         private static bool TryBuildContinuousGaitArms(
@@ -4334,11 +2390,32 @@ namespace OpenCompositeConfigurator
     // matching keypoint tracks. KAT treadmill = puck under the feet.
     internal class BodySilhouettePanel : Panel
     {
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool ReferenceOnly { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool RuntimeMonitor { get; set; }
+        private uint _runtimeValid, _runtimeTracked;
         private float[,] _kp = new float[133, 3];
         private bool _valid;
         private bool _kat;
 
         public BodySilhouettePanel() { DoubleBuffered = true; }
+
+        internal void SetRuntimeTrackerState(uint valid, uint tracked)
+        {
+            if (_runtimeValid == valid && _runtimeTracked == tracked) return;
+            _runtimeValid = valid;
+            _runtimeTracked = tracked & valid;
+            Invalidate();
+        }
+
+        internal void SetTreadmillConnected(bool connected)
+        {
+            if (_kat == connected) return;
+            _kat = connected;
+            AccessibleDescription = connected ? "Treadmill connected with fresh reader data" : "No live treadmill connection data";
+            Invalidate();
+        }
 
         public void UpdateState(float[,] kp, bool valid, bool kat)
         {
@@ -4357,11 +2434,11 @@ namespace OpenCompositeConfigurator
             float w = ClientSize.Width, h = ClientSize.Height;
             float cx = w / 2f;
             // Body proportions inside the panel
-            float top = h * 0.06f, bottom = h * 0.86f;
+            float top = h * (ReferenceOnly ? 0.12f : 0.06f), bottom = h * 0.86f;
             float bodyH = bottom - top;
             float headR = bodyH * 0.07f;
 
-            using var outlinePen = new Pen(Color.FromArgb(90, 90, 100), 2.5f);
+            using var outlinePen = new Pen(ModernUiTheme.TextMuted, 2.5f);
 
             float headCy = top + headR;
             float neckY = headCy + headR;
@@ -4390,13 +2467,14 @@ namespace OpenCompositeConfigurator
             g.DrawLine(outlinePen, cx + hipHalf, kneeY, cx + hipHalf, ankY);
 
             // KAT treadmill puck under the feet
-            if (_kat)
+            if (_kat || ReferenceOnly)
             {
-                using var puckBrush = new SolidBrush(Color.FromArgb(200, 180, 140, 40));
-                using var puckPen = new Pen(Color.FromArgb(240, 210, 160, 60), 2f);
+                using var puckBrush = new SolidBrush(_kat ? ModernUiTheme.AccentSoft : ModernUiTheme.Surface);
+                using var puckPen = new Pen(_kat ? ModernUiTheme.KeyGlow : ModernUiTheme.TextMuted, 2f);
                 g.FillEllipse(puckBrush, cx - w * 0.30f, ankY + 4, w * 0.60f, h * 0.055f);
                 g.DrawEllipse(puckPen, cx - w * 0.30f, ankY + 4, w * 0.60f, h * 0.055f);
-                DrawCenteredText(g, "KAT treadmill", cx, ankY + h * 0.055f + 8, Color.FromArgb(210, 170, 70));
+                DrawCenteredText(g, _kat ? "KAT connected" : "KAT — no live data", cx, ankY + h * 0.055f + 8,
+                    _kat ? ModernUiTheme.AccentText : ModernUiTheme.TextMuted);
             }
             else
             {
@@ -4405,10 +2483,19 @@ namespace OpenCompositeConfigurator
 
             // Tracker dots: (label position, keypoint index or -1 for derived)
             const float minConf = 0.3f;
-            bool KpOk(int i) => _valid && _kp[i, 2] > minConf;
-            void Dot(float x, float y, bool on)
+            bool KpOk(int i) => !ReferenceOnly && _valid && _kp[i, 2] > minConf;
+            void Dot(float x, float y, bool on, int role = -1, int alternativeRole = -1)
             {
-                using var b = new SolidBrush(on ? Color.FromArgb(90, 230, 90) : Color.FromArgb(70, 70, 78));
+                uint mask = role >= 0 ? 1u << role : 0;
+                if (alternativeRole >= 0) mask |= 1u << alternativeRole;
+                bool inferred = false;
+                if (RuntimeMonitor)
+                {
+                    on = (_runtimeTracked & mask) != 0;
+                    inferred = !on && (_runtimeValid & mask) != 0;
+                }
+                using var b = new SolidBrush(on ? ModernUiTheme.KeyGlowBright
+                    : inferred ? Color.FromArgb(230, 178, 70) : ModernUiTheme.TextMuted);
                 g.FillEllipse(b, x - 5, y - 5, 10, 10);
                 if (on)
                 {
@@ -4418,20 +2505,21 @@ namespace OpenCompositeConfigurator
             }
 
             Dot(cx, headCy, KpOk(0));                                          // head
-            Dot(cx, (shoY + hipY) / 2f, KpOk(5) && KpOk(6));                   // chest
-            Dot(cx, hipY, KpOk(11) && KpOk(12));                               // waist
-            Dot(cx - armX, elbY, KpOk(7));                                     // elbows
-            Dot(cx + armX, elbY, KpOk(8));
-            Dot(cx - armX, wriY, KpOk(9));                                     // wrists
-            Dot(cx + armX, wriY, KpOk(10));
-            Dot(cx - hipHalf, kneeY, KpOk(13));                                // knees
-            Dot(cx + hipHalf, kneeY, KpOk(14));
+            Dot(cx, (shoY + hipY) / 2f, KpOk(5) && KpOk(6), 3);                // chest
+            Dot(cx, hipY, KpOk(11) && KpOk(12), 0);                            // waist
+            Dot(cx - armX, elbY, KpOk(7), 6);                                 // elbows
+            Dot(cx + armX, elbY, KpOk(8), 7);
+            Dot(cx - armX, wriY, KpOk(9), 10);                                // wrists
+            Dot(cx + armX, wriY, KpOk(10), 11);
+            Dot(cx - hipHalf, kneeY, KpOk(13), 4);                            // knees
+            Dot(cx + hipHalf, kneeY, KpOk(14), 5);
             bool leftFoot = KpOk(15) && (KpOk(19) || KpOk(17) || KpOk(18));
             bool rightFoot = KpOk(16) && (KpOk(22) || KpOk(20) || KpOk(21));
-            Dot(cx - hipHalf, ankY, leftFoot);                                 // feet
-            Dot(cx + hipHalf, ankY, rightFoot);
+            Dot(cx - hipHalf, ankY, leftFoot, 1, 12);                         // feet / ankles
+            Dot(cx + hipHalf, ankY, rightFoot, 2, 13);
 
-            DrawCenteredText(g, _valid ? "TRACKING" : "no pose", cx, top - 2, _valid ? Color.FromArgb(90, 230, 90) : Color.FromArgb(110, 110, 120));
+            DrawCenteredText(g, RuntimeMonitor ? "BODY POSES" : ReferenceOnly ? "BODY LAYOUT" : (_valid ? "TRACKING" : "no pose"),
+                cx, ReferenceOnly ? 12 : top - 2, !ReferenceOnly && _valid ? ModernUiTheme.KeyGlowBright : ModernUiTheme.TextMuted);
         }
 
         private static void DrawCenteredText(Graphics g, string text, float cx, float y, Color color)

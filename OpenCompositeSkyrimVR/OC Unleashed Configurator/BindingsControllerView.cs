@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -27,6 +27,7 @@ namespace OpenCompositeConfigurator
     public partial class MainForm
     {
         private Image? _knucklesImage;
+        private Image? _psvr2Image;
         private ComboBox _cmbControllerModel = null!;
         private CheckBox _chkMoveDots = null!;
         private string _controllerModelKey = "touch";
@@ -42,7 +43,7 @@ namespace OpenCompositeConfigurator
         private Dictionary<string, (string display, PointF pos, bool isStickDir)> _activeControllerButtons = new();
 
         // Index knuckles defaults, baked from the hand-calibrated layout
-        // (ControllerDotLayouts.json, 2026-07-04). The JSON override still
+        // (ControllerDotLayouts.json, 2026-09-11). The JSON override still
         // wins if the user recalibrates with Move Dots.
         private static readonly Dictionary<string, (string display, PointF pos, bool isStickDir)> ControllerButtonsKnuckles = new()
         {
@@ -60,9 +61,11 @@ namespace OpenCompositeConfigurator
             { "r_grip",      ("R Grip Squeeze", new PointF(0.671f, 0.469f), false) },
             // Index trackpad: the touch oval under the stick, Touch has no
             // equivalent. Click acts as A (lower half) / B-Menu (upper half),
-            // or as the VRIK gesture input when VRIK Knuckles support is on.
-            { "l_trackpad",  ("L Trackpad",    new PointF(0.297f, 0.133f), false) },
-            { "r_trackpad",  ("R Trackpad",    new PointF(0.697f, 0.151f), false) },
+            // or as the VRIK gesture input when VRIK Knuckles trackpad mode is on.
+            { "l_trackpad_upper", ("L Trackpad Upper", new PointF(0.3082449f, 0.09549072f), false) },
+            { "l_trackpad_lower", ("L Trackpad Lower", new PointF(0.27628574f, 0.17771883f), false) },
+            { "r_trackpad_upper", ("R Trackpad Upper", new PointF(0.68056935f, 0.1193634f), false) },
+            { "r_trackpad_lower", ("R Trackpad Lower", new PointF(0.70773464f, 0.17771883f), false) },
             // Left stick directions
             { "left_stick_up",    ("L Stick Up",    new PointF(0.238f, 0.056f), true) },
             { "left_stick_down",  ("L Stick Down",  new PointF(0.235f, 0.146f), true) },
@@ -73,6 +76,37 @@ namespace OpenCompositeConfigurator
             { "right_stick_down",  ("R Stick Down",  new PointF(0.752f, 0.156f), true) },
             { "right_stick_left",  ("R Stick Left",  new PointF(0.719f, 0.109f), true) },
             { "right_stick_right", ("R Stick Right", new PointF(0.781f, 0.111f), true) },
+        };
+
+        // PlayStation VR2 Sense defaults for the front-facing controller
+        // artwork, calibrated by the user on 2026-09-11.
+        // The logical ids intentionally remain Oculus-compatible:
+        // Square/Triangle are left primary/secondary and Cross/Circle are
+        // right primary/secondary. XR_KHR_generic_controller translates the
+        // physical PSVR2 inputs to those same ids at runtime.
+        private static readonly Dictionary<string, (string display, PointF pos, bool isStickDir)> ControllerButtonsPsvr2 = new()
+        {
+            // Left Sense controller
+            { "left_stick",  ("L Stick Click",  new PointF(0.30901858f, 0.060190395f), false) },
+            { "x_button",    ("Square Button",   new PointF(0.363f, 0.186f), false) },
+            { "y_button",    ("Triangle Button", new PointF(0.379f, 0.099f), false) },
+            { "l_trigger",   ("L2 Trigger",      new PointF(0.405f, 0.245f), false) },
+            { "l_grip",      ("L1 Grip",         new PointF(0.322f, 0.618f), false) },
+            // Right Sense controller
+            { "right_stick", ("R Stick Click", new PointF(0.6896552f, 0.06288036f), false) },
+            { "a_button",    ("Cross Button",  new PointF(0.6366048f, 0.1893088f), false) },
+            { "b_button",    ("Circle Button", new PointF(0.621f, 0.101f), false) },
+            { "r_trigger",   ("R2 Trigger",    new PointF(0.595f, 0.245f), false) },
+            { "r_grip",      ("R1 Grip",       new PointF(0.678f, 0.618f), false) },
+            // Stick directions are deliberately compact around the visible caps.
+            { "left_stick_up",    ("L Stick Up",    new PointF(0.30901858f, 0.006391052f), true) },
+            { "left_stick_down",  ("L Stick Down",  new PointF(0.30901858f, 0.1166797f), true) },
+            { "left_stick_left",  ("L Stick Left",  new PointF(0.28249338f, 0.065570325f), true) },
+            { "left_stick_right", ("L Stick Right", new PointF(0.33421752f, 0.06288036f), true) },
+            { "right_stick_up",    ("R Stick Up",    new PointF(0.69098145f, 0.009081019f), true) },
+            { "right_stick_down",  ("R Stick Down",  new PointF(0.69098145f, 0.11129977f), true) },
+            { "right_stick_left",  ("R Stick Left",  new PointF(0.66445625f, 0.065570325f), true) },
+            { "right_stick_right", ("R Stick Right", new PointF(0.7161804f, 0.065570325f), true) },
         };
 
         private static string DotLayoutPath => Path.Combine(AppContext.BaseDirectory, "ControllerDotLayouts.json");
@@ -86,8 +120,10 @@ namespace OpenCompositeConfigurator
             {
                 if (!File.Exists(UiStatePath)) return "touch";
                 var state = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(UiStatePath));
-                return state != null && state.TryGetValue("controllerModel", out var m) && m == "knuckles"
-                    ? "knuckles" : "touch";
+                if (state != null && state.TryGetValue("controllerModel", out var model) &&
+                    model is "knuckles" or "psvr2" or "frame")
+                    return model;
+                return "touch";
             }
             catch { return "touch"; }
         }
@@ -112,23 +148,55 @@ namespace OpenCompositeConfigurator
                 _knucklesImage = Image.FromStream(stream);
         }
 
-        private Image? ActiveControllerImage =>
-            _controllerModelKey == "knuckles" && _knucklesImage != null ? _knucklesImage : _controllerImage;
+        private void LoadPsvr2Image()
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            using var stream = assembly.GetManifestResourceStream("OpenCompositeConfigurator.Resources.psvr2_sense.png");
+            if (stream != null)
+                _psvr2Image = Image.FromStream(stream);
+        }
 
-        internal static bool IsTrackpadButton(string? id) => id == "l_trackpad" || id == "r_trackpad";
+        private Image? ActiveControllerImage => _controllerModelKey switch
+        {
+            "frame" when _frameImage != null => _frameImage,
+            "knuckles" when _knucklesImage != null => _knucklesImage,
+            "psvr2" when _psvr2Image != null => _psvr2Image,
+            _ => _controllerImage,
+        };
+
+        internal static bool IsTrackpadButton(string? id) => TrackpadRegion(id) >= 0;
 
         // Grips and triggers are big physical targets, they keep the full
         // Oculus circle size even on knuckles.
         private static bool IsFullSizeDot(string key) => key.Contains("grip") || key.Contains("trigger");
+        private static bool IsStickClickDot(string key) => key is "left_stick" or "right_stick";
 
-        // Knuckles face dots are half size: more inputs in a tighter cluster.
-        // The Touch layout is locked in so only knuckles needed the change.
-        private float DotRadiusFor(string key) =>
-            _controllerModelKey == "knuckles" && !IsFullSizeDot(key) ? 7f : 14f;
-        private float HitRadiusFor(string key, bool isStickDir) =>
-            _controllerModelKey == "knuckles" && !IsFullSizeDot(key)
-                ? (isStickDir ? 0.018f : 0.026f)
-                : (isStickDir ? 0.025f : 0.04f);
+        // Knuckles and PSVR2 face dots are smaller because their inputs are
+        // packed more tightly in the source artwork.
+        private bool UsesCompactDots => _controllerModelKey is "knuckles" or "psvr2";
+        private float DotRadiusFor(string key)
+        {
+            if (IsFullSizeDot(key)) return 14f;
+            return _controllerModelKey switch
+            {
+                "psvr2" when IsStickClickDot(key) => 11f,
+                "psvr2" => 9f,
+                "knuckles" => 7f,
+                _ => 14f,
+            };
+        }
+        private float HitRadiusFor(string key, bool isStickDir)
+        {
+            if (IsTrackpadButton(key)) return 0.018f;
+            if (IsFullSizeDot(key)) return isStickDir ? 0.025f : 0.04f;
+            return _controllerModelKey switch
+            {
+                "psvr2" when IsStickClickDot(key) => 0.036f,
+                "psvr2" => isStickDir ? 0.022f : 0.032f,
+                "knuckles" => isStickDir ? 0.018f : 0.026f,
+                _ => isStickDir ? 0.025f : 0.04f,
+            };
+        }
 
         // Row under the controller photo: model dropdown + dot calibration toggle
         private void BuildControllerSwitcherRow(Control container, int x, int y, int width)
@@ -146,7 +214,7 @@ namespace OpenCompositeConfigurator
             _cmbControllerModel = new ComboBox
             {
                 Location = new Point(x + 66, y),
-                Width = 150,
+                Width = 180,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = Color.FromArgb(50, 50, 55),
                 ForeColor = Color.White,
@@ -155,6 +223,8 @@ namespace OpenCompositeConfigurator
             };
             _cmbControllerModel.Items.Add("Oculus / Quest Touch");
             _cmbControllerModel.Items.Add("Valve Index Knuckles");
+            _cmbControllerModel.Items.Add("PlayStation VR2 Sense");
+            _cmbControllerModel.Items.Add("Steam Frame");
             _cmbControllerModel.SelectedIndex = 0; // default Meta / Quest Touch
 
             // Explicit Save button so the choice only sticks when the user commits it.
@@ -163,7 +233,7 @@ namespace OpenCompositeConfigurator
             var btnSaveController = new ModernPillButton
             {
                 Text = "Save",
-                Location = new Point(x + 222, y),
+                Location = new Point(x + 252, y),
                 Size = new Size(66, 24),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(40, 120, 40),
@@ -175,7 +245,17 @@ namespace OpenCompositeConfigurator
             _cmbControllerModel.SelectedIndexChanged += (s, e) =>
             {
                 // Live-update the picture on change, but do NOT persist until Save is clicked.
-                ApplyControllerModel(_cmbControllerModel.SelectedIndex == 1 ? "knuckles" : "touch");
+                string model = _cmbControllerModel.SelectedIndex switch
+                {
+                    1 => "knuckles",
+                    2 => "psvr2",
+                    3 => "frame",
+                    _ => "touch",
+                };
+                bool frameChanged = (_controllerModelKey == "frame") != (model == "frame");
+                ApplyControllerModel(model);
+                if (frameChanged && _lblKbStatus != null && !HasPendingControllerEdits)
+                    PreviewSelectedBindingPreset();
                 btnSaveController.Text = "Save";
             };
             container.Controls.Add(_cmbControllerModel);
@@ -196,15 +276,20 @@ namespace OpenCompositeConfigurator
             };
             container.Controls.Add(btnSaveController);
 
-            // Restore the persisted choice (fires the change handler when knuckles).
+            // Restore the persisted choice (fires the change handler when non-Touch).
             // No saved file => stays on the Meta/Touch default above.
-            if (LoadUiModelChoice() == "knuckles")
-                _cmbControllerModel.SelectedIndex = 1;
+            _cmbControllerModel.SelectedIndex = LoadUiModelChoice() switch
+            {
+                "knuckles" => 1,
+                "psvr2" => 2,
+                "frame" => 3,
+                _ => 0,
+            };
 
             _chkMoveDots = new ModernCheckBox
             {
                 Text = "Move dots (drag to calibrate, saves on release)",
-                Location = new Point(x + 296, y + 2),
+                Location = new Point(x + 326, y + 2),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.5f),
                 ForeColor = Color.FromArgb(190, 192, 200),
@@ -215,7 +300,14 @@ namespace OpenCompositeConfigurator
         private void ApplyControllerModel(string key)
         {
             _controllerModelKey = key;
-            var defaults = key == "knuckles" ? ControllerButtonsKnuckles : ControllerButtons;
+            if (_indexGrip != null) _indexGrip.SetIndexSelected(key == "knuckles");
+            var defaults = key switch
+            {
+                "knuckles" => ControllerButtonsKnuckles,
+                "psvr2" => ControllerButtonsPsvr2,
+                "frame" => ControllerButtonsFrame,
+                _ => ControllerButtons,
+            };
             _activeControllerButtons = defaults.ToDictionary(kv => kv.Key, kv => kv.Value);
             ApplyDotOverrides(key);
 
@@ -243,6 +335,11 @@ namespace OpenCompositeConfigurator
             if (_cmbTrackpadSwipe != null) _cmbTrackpadSwipe.Visible = knuckles;
             if (_lblTrackpadSwipeHint != null) _lblTrackpadSwipeHint.Visible = knuckles;
 
+            if (_chkLeftX != null) _chkLeftX.Text = key == "frame" ? "D-pad Down" : "X Button";
+            if (_chkLeftY != null) _chkLeftY.Text = key == "frame" ? "D-pad Up" : "Y Button";
+            if (key == "frame" && _lblKbStatus != null)
+                _lblKbStatus.Text = "Frame buttons require the matching OCU runtime and native Frame support in the OpenXR runtime.";
+
             // Gestures tab: hold-button options follow the controller model
             RefreshGestureHoldOptions();
             RefreshWalkActivationOptions();
@@ -253,7 +350,7 @@ namespace OpenCompositeConfigurator
         // layout the Bindings tab uses.
         private Dictionary<string, PointF[]> ShortcutButtonPositions()
         {
-            if (_controllerModelKey != "knuckles")
+            if (_controllerModelKey == "touch")
                 return ButtonPositions;
 
             var map = new Dictionary<string, PointF[]>();
@@ -271,15 +368,19 @@ namespace OpenCompositeConfigurator
             return map;
         }
 
-        private float ShortcutDotRadius => _controllerModelKey == "knuckles" ? 7f : 10f;
-        private float ShortcutHitRadius => _controllerModelKey == "knuckles" ? 0.03f : 0.06f;
+        private float ShortcutDotRadius => UsesCompactDots ? 7f : 10f;
+        private float ShortcutHitRadius => UsesCompactDots ? 0.03f : 0.06f;
 
         // Push the current model (photo + calibrated positions) into the combo
         // editor popup so the VR keyboard shortcut picker mirrors this tab.
         private void SyncComboEditorModel()
         {
             ComboEditForm.ControllerModelKey = _controllerModelKey;
-            if (_controllerModelKey != "knuckles")
+            ComboEditForm.ModelExtraButtons = _controllerModelKey == "frame"
+                ? _activeControllerButtons.Where(kv => kv.Key.StartsWith("frame_", StringComparison.Ordinal))
+                    .ToDictionary(kv => kv.Key, kv => kv.Value)
+                : null;
+            if (_controllerModelKey == "touch")
             {
                 ComboEditForm.ModelPositionOverrides = null;
                 return;
@@ -318,6 +419,17 @@ namespace OpenCompositeConfigurator
                 foreach (var kv in layout)
                 {
                     if (kv.Value.Length < 2) continue;
+                    // Preserve calibrated old trackpad centers when splitting them.
+                    if (kv.Key is "l_trackpad" or "r_trackpad")
+                    {
+                        foreach (string half in new[] { "upper", "lower" })
+                        {
+                            string splitKey = kv.Key + "_" + half;
+                            if (!layout.ContainsKey(splitKey) && _activeControllerButtons.TryGetValue(splitKey, out var split))
+                                _activeControllerButtons[splitKey] = (split.display,
+                                    new PointF(kv.Value[0], kv.Value[1] + (half == "upper" ? -0.020f : 0.020f)), false);
+                        }
+                    }
                     if (_activeControllerButtons.TryGetValue(kv.Key, out var entry))
                         _activeControllerButtons[kv.Key] = (entry.display, new PointF(kv.Value[0], kv.Value[1]), entry.isStickDir);
                 }

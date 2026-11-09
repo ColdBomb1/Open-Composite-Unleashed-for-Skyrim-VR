@@ -59,11 +59,9 @@ static bool parse_bool(string orig, string name, int line)
 	string val = str_tolower(orig);
 
 	if (val == "true" || val == "on" || val == "enabled") {
-		OOVR_LOGF("Setting config param %s to true", name.c_str());
 		return true;
 	}
 	if (val == "false" || val == "off" || val == "disabled") {
-		OOVR_LOGF("Setting config param %s to false", name.c_str());
 		return false;
 	}
 
@@ -93,7 +91,6 @@ static HmdColor_t parse_HmdColor_t(string orig, string name, int line)
 	c.g = ((hexval(val[3]) << 4) + hexval(val[4])) / 255.0f;
 	c.b = ((hexval(val[5]) << 4) + hexval(val[6])) / 255.0f;
 
-	OOVR_LOGF("Setting config param %s to %f %f %f", name.c_str(), c.r, c.g, c.b);
 	return c;
 
 invalid:
@@ -119,7 +116,6 @@ static float parse_float(string orig, string name, int line)
 		return 0.0f;
 	}
 
-	OOVR_LOGF("Setting config param %s to %f", name.c_str(), result);
 	return result;
 }
 
@@ -135,7 +131,6 @@ static int parse_int(string orig, string name, int line)
 		ABORT(err);
 	}
 
-	OOVR_LOGF("Setting config param %s to %d", name.c_str(), result);
 	return static_cast<int>(result);
 }
 
@@ -146,7 +141,6 @@ static string parse_string(string orig, string name, int line)
 		result = str_tolower(orig);
 	}
 
-	OOVR_LOGF("Setting config param %s to %s", name.c_str(), result.c_str());
 	return result;
 }
 
@@ -218,6 +212,12 @@ int Config::ini_handler(void* user, const char* pSection,
 	    || section == "mip_bias"
 	    || section == "vrs"
 	    || section == "debug") {
+		if (name == "vrsInnerRadius" || name == "vrsMidRadius" ||
+		    name == "vrsEyeInnerRadius" || name == "vrsEyeMidRadius" ||
+		    name == "vrsCompatibilityMode" || name == "vrsEyeCompatibilityMode" ||
+		    name == "vrsFavorHorizontal" || name == "vrsEyeInnerRate" ||
+		    name == "vrsEyeMidRate" || name == "vrsEyeOuterRate" || name == "vrsEyeCustomRates")
+			cfg->vrsEyeLegacyProfile = true;
 		CFGOPT(bool, renderCustomHands);
 		CFGOPT(bool, useLegacyGreyHands);
 		CFGOPT(HmdColor_t, handColour);
@@ -231,6 +231,7 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(string, logLevel);
 		CFGOPT(bool, enableLayers);
 		CFGOPT(bool, dx10Mode);
+		CFGOPT(bool, preserveControllerProfileOnSleep);
 		CFGOPT(bool, enableAppRequestedCubemap);
 		CFGOPT(bool, enableHiddenMeshFix);
 		CFGOPT(bool, invertUsingShaders);
@@ -296,8 +297,12 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(float, triggerMax);
 		CFGOPT(float, hapticStrength);
 		CFGOPT(bool, disableTrackPad);
+		CFGOPT(int, indexTrackpadCustomRegions);
 		CFGOPT(bool, enableControllerSmoothing);
 		CFGOPT(bool, enableVRIKKnucklesTrackPadSupport);
+        CFGOPT(bool, indexGripCustom);
+        CFGOPT(float, indexGripGrabThreshold);
+        CFGOPT(float, indexGripReleaseThreshold);
 		CFGOPT(bool, swapThumbsticks);
 		CFGOPT(string, keyboardText);
 		CFGOPT(string, controllerModel);
@@ -305,7 +310,6 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(float, rotSmoothMinCutoff);
 		CFGOPT(float, posSmoothBeta);
 		CFGOPT(float, rotSmoothBeta);
-		CFGOPT(bool, enableGpuTiming);
 		CFGOPT(bool, dlaaEnabled);
 		CFGOPT(float, dlaaLambda);
 		CFGOPT(float, dlaaEpsilon);
@@ -343,6 +347,10 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(string, bodyTrackerRoles);
 		CFGOPT(bool, networkTrackersEnabled);
 		CFGOPT(int, networkTrackerPort);
+		CFGOPT(bool, treadmillEnabled);
+		CFGOPT(bool, treadmillControllerCalibration);
+		CFGOPT(int, treadmillPort);
+		CFGOPT(float, treadmillFullSpeed);
 		CFGOPT(bool, cameraLegCalibrationEnabled);
 		CFGOPT(bool, menuLaserEnabled);
 		CFGOPT(bool, enableLaserSmoothing);
@@ -360,18 +368,19 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(int, combatHapticStrength);
 		CFGOPT(float, motionVectorScale);
 		CFGOPT(bool, actorMV);
-		CFGOPT(bool, aswEnabled);
+		CFGOPT(bool, enableGpuTiming);
 		CFGOPT(bool, aswForceCustom);
+		CFGOPT(float, aswFPControllerScale);
+		CFGOPT(float, aswMVConfidence);
+		CFGOPT(float, aswMVPixelScale);
+		CFGOPT(bool, aswEnabled);
 		CFGOPT(float, aswWarpStrength);
 		CFGOPT(float, aswRotationScale);
 		CFGOPT(float, aswTranslationScale);
 		CFGOPT(float, aswLocoScale);
-		CFGOPT(float, aswFPControllerScale);
 		CFGOPT(float, aswDepthScale);
 		CFGOPT(float, aswEdgeFadeWidth);
 		CFGOPT(float, aswNearFadeDepth);
-		CFGOPT(float, aswMVConfidence);
-		CFGOPT(float, aswMVPixelScale);
 		CFGOPT(float, aswEndSpikeMs);
 		CFGOPT(bool, aswAutoNative);
 		CFGOPT(float, aswAutoEngageFps);
@@ -408,8 +417,42 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(bool, fsr3MipBiasViaShaders);
 		CFGOPT(bool, vrsEnabled);
 		CFGOPT(bool, vrsEyeTracked);
+		CFGOPT(bool, foveationDebugRings);
+		CFGOPT(string, foveatedBackend);
 		CFGOPT(float, vrsInnerRadius);
 		CFGOPT(float, vrsMidRadius);
+		CFGOPT(float, vrsFixedInnerRadius);
+		CFGOPT(float, vrsFixedMidRadius);
+		CFGOPT(float, vrsEyeInnerRadius);
+		CFGOPT(float, vrsEyeHorizontalScale);
+		CFGOPT(float, vrsEyeHorizontalOffset);
+		CFGOPT(float, vrsEyeVerticalOffset);
+		CFGOPT(bool, vrsEyePeripheralMask);
+		CFGOPT(bool, vrsEyeMiddleBlackout);
+		CFGOPT(bool, vrsEyeOuterBlackout);
+		CFGOPT(bool, vrsEyeBlackoutCull);
+		CFGOPT(float, vrsEyePeripheralMaskRadius);
+		CFGOPT(float, vrsEyeMidRadius);
+		if (name == "vrsEyeCustomRates") {
+			cfg->vrsEyeCustomRates = parse_bool(value, name, lineno);
+			cfg->vrsEyeCustomRatesExplicit = true;
+			return true;
+		}
+		CFGOPT(string, vrsEyeInnerRate);
+		CFGOPT(string, vrsEyeMidRate);
+		CFGOPT(string, vrsEyeOuterRate);
+		if (name == "vrsCompatibilityMode") {
+			cfg->vrsCompatibilityMode = parse_bool(value, name, lineno);
+			cfg->vrsCompatibilityExplicit = true;
+			return true;
+		}
+		if (name == "vrsEyeCompatibilityMode") {
+			cfg->vrsEyeCompatibilityMode = parse_bool(value, name, lineno);
+			cfg->vrsEyeCompatibilityExplicit = true;
+			return true;
+		}
+		// Legacy no-op accepted so older INIs do not emit an unknown-key warning.
+		// The configurator removes it the next time settings are saved.
 		CFGOPT(float, vrsOuterRadius);
 		CFGOPT(bool, vrsFavorHorizontal);
 		CFGOPT(bool, dlssEnabled);
@@ -443,6 +486,16 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(bool, dlssLegacyRemoveMotionJitter);
 	}
 
+	if (section == "cabletracking") {
+		if (name == "enabled") { cfg->cableTracking.enabled = parse_bool(value, name, lineno); return true; }
+		if (name == "showKey") { cfg->cableTracking.showKey = parse_int(value, name, lineno); return true; }
+		if (name == "showModifiers") { cfg->cableTracking.showModifiers = parse_int(value, name, lineno); return true; }
+		if (name == "resetKey") { cfg->cableTracking.resetKey = parse_int(value, name, lineno); return true; }
+		if (name == "resetModifiers") { cfg->cableTracking.resetModifiers = parse_int(value, name, lineno); return true; }
+		if (name == "displaySeconds") { cfg->cableTracking.displaySeconds = parse_int(value, name, lineno); return true; }
+		if (name == "warningTurns") { cfg->cableTracking.warningTurns = parse_float(value, name, lineno); return true; }
+	}
+
 	// Combos are parsed separately by BaseOverlay; just skip them here
 	if (section == "combos") {
 		return true;
@@ -470,6 +523,8 @@ int Config::ini_handler(void* user, const char* pSection,
 		if (name == "pressVolume") { cfg->kbPressVolume = parse_int(value, name, lineno); return true; }
 		if (name == "hapticStrength") { cfg->kbHapticStrength = parse_int(value, name, lineno); return true; }
 		if (name == "theme") { cfg->kbTheme = parse_string(value, name, lineno); return true; }
+		if (name == "font") { cfg->kbFont = parse_string(value, name, lineno); return true; }
+		if (name == "layout") { cfg->kbLayout = parse_string(value, name, lineno); return true; }
 	}
 
 	if (section == "configurator") {

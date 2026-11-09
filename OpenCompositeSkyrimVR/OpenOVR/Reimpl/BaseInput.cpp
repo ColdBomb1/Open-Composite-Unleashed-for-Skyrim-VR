@@ -1,6 +1,8 @@
 #include "generated/interfaces/vrtypes.h"
 #include "Misc/BodyTrackerRoles.h"
 #include "Misc/WalkInPlace.h"
+#include "Misc/Input/OscLocomotion.h"
+#include "Misc/Input/LocomotionHeading.h"
 #include "logging.h"
 #include "openxr/openxr.h"
 #include "stdafx.h"
@@ -29,6 +31,7 @@
 #include <utility>
 
 #include "Misc/Config.h"
+#include "Misc/EyeGaze.h"
 #include "Misc/Keyboard/LaserRaySmoothing.h"
 #include "Misc/smooth_input.h"
 #include "Misc/xrmoreutils.h"
@@ -39,6 +42,10 @@
 using namespace vr;
 
 #include "../DrvOpenXR/XrBackend.h"
+#include "../../DrvOpenXR/pub/DrvOpenXR.h"
+#include "../InputTrace.h"
+#include "../Misc/Input/IndexTrackpadRouting.h"
+#include "../DrvOpenXR/DapaCaptureTelemetry.h"
 
 // On Android, the application must supply a function to load the contents of a file
 #include "Misc/android_api.h"
@@ -55,6 +62,32 @@ void BaseInput::RememberPhysicalMove(float y)
 {
 	physicalMoveY.store(y);
 	physicalMoveSampleMs.store(InputNowMs());
+}
+
+BaseInput::ExternalMovement BaseInput::ReadExternalMovement(float physicalX, float physicalY) const
+{
+	ExternalMovement value{};
+	if (!oovr_global_configuration.TreadmillEnabled()) return value;
+	bool paused = true;
+#if defined(_WIN32) && defined(SUPPORT_DX11)
+	extern int OCBridge_LocomotionState();
+	extern std::atomic<bool> g_ocuKeyboardActive;
+	paused = OCBridge_LocomotionState() != 0 || g_ocuKeyboardActive.load(std::memory_order_acquire) ||
+	    CameraLegCalibration::CapturesInput();
+#endif
+	// SetupSession may still be constructing/replacing the backend here. Only
+	// consume an observed head-space sample; input never performs a pose query.
+	const auto heading = OcuLocomotionHeading::Instance().Read(InputNowMs(), paused);
+	const bool focused = heading.focused;
+	const auto yaw = heading.yaw;
+	const auto output = OscLocomotion::Instance().Read({physicalX, physicalY}, yaw, focused, paused,
+	    heading.referenceEpoch, heading.token, heading.calibrationAllowed);
+	value.x = static_cast<float>(output.stick.x);
+	value.y = static_cast<float>(output.stick.y);
+	value.ownsAxis = output.source != locomotion::Source::None;
+	value.treadmillSelected = output.source == locomotion::Source::Locomotion;
+	value.allowSynthetic = focused && !paused && yaw.has_value();
+	return value;
 }
 
 bool BaseInput::HasWalkInPlaceActivationButton() const
@@ -794,6 +827,55 @@ EVRInputError BaseInput::SetActionManifestPath(const char* pchActionManifestPath
 	return vr::VRInputError_None;
 }
 
+XrResult BaseInput::SuggestBindingsWithIndexGrip(const std::string& profile, const XrInteractionProfileSuggestedBinding& suggestion)
+{
+    if (profile != "/interaction_profiles/valve/index_controller")
+        return xrSuggestInteractionProfileBindings(xr_instance, &suggestion);
+    indexGripRuntimeThresholds = false;
+    for (auto& hold : indexGripHolds) hold.Reset();
+    const auto thresholds = oovr_global_configuration.IndexGripThresholds();
+    if (oovr_global_configuration.IndexGripCustom() && xr_valveAnalogThresholds) {
+        XrInteractionProfileAnalogThresholdVALVE values[2]{};
+        const XrBindingModificationBaseHeaderKHR* pointers[2]{};
+        uint32_t count = 0;
+        for (const auto& controller : legacyControllers) {
+            XrPath path = XR_NULL_PATH;
+            const auto result = xrStringToPath(xr_instance, (controller.handPath + "/input/squeeze/value").c_str(), &path);
+            if (XR_FAILED(result)) return result;
+            for (uint32_t i = 0; i < suggestion.countSuggestedBindings; ++i) {
+                const auto& binding = suggestion.suggestedBindings[i];
+                if (binding.action != controller.gripTouch || binding.binding != path) continue;
+                auto& value = values[count];
+                value.type = XR_TYPE_INTERACTION_PROFILE_ANALOG_THRESHOLD_VALVE;
+                value.action = binding.action;
+                value.binding = binding.binding;
+                value.onThreshold = thresholds.grab;
+                value.offThreshold = thresholds.release;
+                pointers[count] = reinterpret_cast<const XrBindingModificationBaseHeaderKHR*>(&value);
+                ++count;
+                break;
+            }
+        }
+        if (count == 2) {
+            XrBindingModificationsKHR modifications{ XR_TYPE_BINDING_MODIFICATIONS_KHR };
+            modifications.next = suggestion.next;
+            modifications.bindingModificationCount = count;
+            modifications.bindingModifications = pointers;
+            auto custom = suggestion;
+            custom.next = &modifications;
+            const auto result = xrSuggestInteractionProfileBindings(xr_instance, &custom);
+            if (XR_SUCCEEDED(result)) indexGripRuntimeThresholds = true;
+            else OOVR_LOGF("Index grip: runtime threshold suggestion rejected (%d); retrying with OCU analog thresholds", (int)result);
+            if (indexGripRuntimeThresholds) {
+                OOVR_LOGF("Index grip: custom grab=%.2f release=%.2f, Valve binding thresholds accepted; OCU hold continuity (both hands)", thresholds.grab, thresholds.release);
+                return result;
+            }
+        }
+    }
+    OOVR_LOGF("Index grip: %s grab=%.2f release=%.2f", oovr_global_configuration.IndexGripCustom() ? "OCU analog thresholds" : "runtime default (custom thresholds inactive)", thresholds.grab, thresholds.release);
+    return xrSuggestInteractionProfileBindings(xr_instance, &suggestion);
+}
+
 void BaseInput::LoadEmptyManifestIfRequired(bool allowSessionRestart)
 {
 	if (hasLoadedActions)
@@ -826,7 +908,7 @@ void BaseInput::LoadEmptyManifestIfRequired(bool allowSessionRestart)
 		suggestedBindings.interactionProfile = interactionProfilePath;
 		suggestedBindings.suggestedBindings = bindings.data();
 		suggestedBindings.countSuggestedBindings = bindings.size();
-		OOVR_FAILED_XR_ABORT(xrSuggestInteractionProfileBindings(xr_instance, &suggestedBindings));
+		OOVR_FAILED_XR_ABORT(SuggestBindingsWithIndexGrip(profile->GetPath(), suggestedBindings));
 	}
 
 	// Attach everything to the current session
@@ -859,6 +941,7 @@ void BaseInput::ResetBodyTrackerActionHandles()
 {
 	std::fill(std::begin(bodyTrackerActions), std::end(bodyTrackerActions), XR_NULL_HANDLE);
 	std::fill(std::begin(bodyTrackerHaptics), std::end(bodyTrackerHaptics), XR_NULL_HANDLE);
+	bodyTrackerBindings.Reset();
 }
 
 void BaseInput::DestroyEyeGazeSpace()
@@ -866,6 +949,10 @@ void BaseInput::DestroyEyeGazeSpace()
 	if (eyeGazeSpace != XR_NULL_HANDLE)
 		OOVR_FAILED_XR_SOFT_ABORT(xrDestroySpace(eyeGazeSpace));
 	eyeGazeSpace = XR_NULL_HANDLE;
+	eyeGazeViewPoses[0] = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
+	eyeGazeViewPoses[1] = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
+	eyeGazeViewPosesValid = false;
+	eyeGazeLiveReported = false;
 }
 
 void BaseInput::ResetEyeGazeActionHandle()
@@ -875,6 +962,10 @@ void BaseInput::ResetEyeGazeActionHandle()
 
 void BaseInput::PrepareForSessionShutdown()
 {
+	OOVR_DEBUG_LOGF("[INPUT-TRACE] Detach session=%p: clearing controller action spaces", (void*)attachedSession);
+	attachedSession = XR_NULL_HANDLE;
+	runtimeSyncFocus.Reset();
+    for (auto& hold : indexGripHolds) hold.Reset();
 	// XrAction and XrActionSet belong to the instance and remain valid across
 	// xrDestroySession. XrSpace belongs to the session, so destroy it while the
 	// old session is still alive and force BindInputsForSession to recreate it.
@@ -933,6 +1024,9 @@ void BaseInput::BindInputsForSession()
 		return;
 	}
 	OOVR_FAILED_XR_ABORT(attachRes);
+	attachedSession = xr_session.get();
+	OOVR_DEBUG_LOGF("[INPUT-TRACE] Attach session=%p sets=%u legacy=%d result=%d",
+	    (void*)attachedSession, attachInfo.countActionSets, usingLegacyInput, (int)attachRes);
 
 	// OpenXR permits action-space creation before action-set attachment, but
 	// Pico's Steam path rejects the otherwise-valid pose action as an invalid
@@ -1156,7 +1250,7 @@ void BaseInput::LoadBindingsSet(const struct InteractionProfile& profile, const 
 	suggestedBindings.interactionProfile = interactionProfilePath;
 	suggestedBindings.suggestedBindings = bindings.data();
 	suggestedBindings.countSuggestedBindings = bindings.size();
-	OOVR_FAILED_XR_ABORT(xrSuggestInteractionProfileBindings(xr_instance, &suggestedBindings));
+	OOVR_FAILED_XR_ABORT(SuggestBindingsWithIndexGrip(profile.GetPath(), suggestedBindings));
 }
 
 void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings)
@@ -1307,10 +1401,17 @@ void BaseInput::CreateLegacyActions()
 		// return 0.0 or 1.0 depending on the button status. OpenXR 1.0 § 11.4.
 		create(&ctrl.grip, "grip", "Grip", XR_ACTION_TYPE_FLOAT_INPUT);
 		create(&ctrl.gripClick, "grip-click", "Grip (Digital)", XR_ACTION_TYPE_BOOLEAN_INPUT);
+		create(&ctrl.gripTouch, "grip-touch", "Grip (Touch)", XR_ACTION_TYPE_BOOLEAN_INPUT);
 		create(&ctrl.trigger, "trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT);
 		create(&ctrl.triggerTouch, "trigger-touch", "Trigger (Touch)", XR_ACTION_TYPE_BOOLEAN_INPUT);
 		create(&ctrl.triggerClick, "trigger-click", "Trigger (Digital)", XR_ACTION_TYPE_BOOLEAN_INPUT);
 
+		if (xr_valveFrameController) {
+			for (size_t j = 0; j < ctrl.frameExtra.size(); ++j) {
+				create(&ctrl.frameExtra[j], "frame-extra-" + std::to_string(j), "Frame extra " + std::to_string(j), XR_ACTION_TYPE_BOOLEAN_INPUT);
+				create(&ctrl.frameExtraTouch[j], "frame-extra-touch-" + std::to_string(j), "Frame extra touch " + std::to_string(j), XR_ACTION_TYPE_BOOLEAN_INPUT);
+			}
+		}
 		create(&ctrl.thumbrestTouch, "thumbrest-touch", "Thumbrest (Touch)", XR_ACTION_TYPE_BOOLEAN_INPUT);
 
 		create(&ctrl.haptic, "haptic", "Vibration Haptics", XR_ACTION_TYPE_VIBRATION_OUTPUT);
@@ -1352,7 +1453,7 @@ void BaseInput::CreateEyeGazeAction()
 	strcpy_arr(actionInfo.localizedActionName, "OpenComposite Eye Gaze");
 	XrResult result = xrCreateAction(legacyInputsSet, &actionInfo, &eyeGazeAction);
 	if (XR_FAILED(result)) {
-		OOVR_LOGF("Eye gaze: xrCreateAction failed (%d); fixed VRS fallback remains active", (int)result);
+		OOVR_LOGF("Eye gaze: xrCreateAction failed (%d); eye-tracked VRS is unavailable", (int)result);
 		eyeGazeAction = XR_NULL_HANDLE;
 		return;
 	}
@@ -1371,7 +1472,7 @@ void BaseInput::CreateEyeGazeAction()
 		result = xrSuggestInteractionProfileBindings(xr_instance, &suggestion);
 	}
 	if (XR_FAILED(result)) {
-		OOVR_LOGF("Eye gaze: binding suggestion failed (%d); fixed VRS fallback remains active", (int)result);
+		OOVR_LOGF("Eye gaze: binding suggestion failed (%d); eye-tracked VRS is unavailable", (int)result);
 		xrDestroyAction(eyeGazeAction);
 		eyeGazeAction = XR_NULL_HANDLE;
 		return;
@@ -1392,54 +1493,179 @@ void BaseInput::CreateEyeGazeSpace()
 	info.poseInActionSpace.orientation.w = 1.0f;
 	XrResult result = xrCreateActionSpace(xr_session.get(), &info, &eyeGazeSpace);
 	if (XR_FAILED(result)) {
-		OOVR_LOGF("Eye gaze: xrCreateActionSpace failed (%d); fixed VRS fallback remains active", (int)result);
+		OOVR_LOGF("Eye gaze: xrCreateActionSpace failed (%d); eye-tracked VRS is unavailable", (int)result);
 		eyeGazeSpace = XR_NULL_HANDLE;
 		return;
 	}
 	OOVR_LOG("Eye gaze: action space created after action-set attach");
 }
 
-bool BaseInput::SampleEyeGazeDirection(XrTime displayTime, XrVector3f& direction, XrTime& sampleTime)
+bool BaseInput::SampleEyeGazeDirection(XrTime displayTime, XrVector3f& gazeDirection,
+    XrPosef eyeViewPoses[2], XrTime& sampleTime)
 {
-	direction = { 0.0f, 0.0f, -1.0f };
+	auto logState = [](int state, const char* description, XrResult result = XR_SUCCESS) {
+		if (!oovr_debug_logging_enabled()) {
+			if (state == 8 || state == 9) return; // Routine valid gaze samples.
+			if (state == 2 || state == 4 || state == 7) {
+				OOVR_LOG_LIMITEDF(5000, "Eye gaze failure: %s; result=%d", description, (int)result);
+			} else {
+				// Keep each unavailable-state warning once; blinks/focus loss
+				// must not produce repeated tracking chatter in normal mode.
+				static std::atomic<unsigned> reported{0};
+				const unsigned bit = 1u << state;
+				if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit))
+					OOVR_LOGF("Eye gaze state: %s (repeated transitions require logging)", description);
+			}
+			return;
+		}
+		// State changes caused by blinks/tracking loss can otherwise flood the log.
+		// If a new state remains stable, report it after a one-second quiet period.
+		static int lastLoggedState = -1;
+		static auto lastLog = std::chrono::steady_clock::time_point{};
+		const auto now = std::chrono::steady_clock::now();
+		if (state != lastLoggedState &&
+		    (lastLoggedState < 0 || now - lastLog >= std::chrono::seconds(1))) {
+			OOVR_LOGF("Eye gaze sample state: %s; result=%d", description, (int)result);
+			lastLoggedState = state;
+			lastLog = now;
+		}
+	};
+
+	gazeDirection = { 0.0f, 0.0f, -1.0f };
+	eyeViewPoses[0] = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
+	eyeViewPoses[1] = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
 	sampleTime = 0;
 	if (eyeGazeAction == XR_NULL_HANDLE || eyeGazeSpace == XR_NULL_HANDLE ||
-	    !xr_gbl || xr_gbl->viewSpace == XR_NULL_HANDLE || displayTime <= 0)
+	    !xr_gbl || xr_gbl->viewSpace == XR_NULL_HANDLE || displayTime <= 0) {
+		logState(0, "unavailable (action, action space, view space, or display time missing)");
 		return false;
+	}
 	auto sessionLock = xr_session.lock_shared();
 	XrSession session = sessionLock;
-	if (session == XR_NULL_HANDLE)
+	if (session == XR_NULL_HANDLE) {
+		logState(1, "unavailable (OpenXR session missing)");
 		return false;
+	}
 
 	XrActionStateGetInfo stateInfo{ XR_TYPE_ACTION_STATE_GET_INFO };
 	stateInfo.action = eyeGazeAction;
 	XrActionStatePose state{ XR_TYPE_ACTION_STATE_POSE };
 	XrResult result = xrGetActionStatePose(session, &stateInfo, &state);
-	if (XR_FAILED(result) || !state.isActive)
+	if (XR_FAILED(result)) {
+		logState(2, "unavailable (xrGetActionStatePose failed)", result);
 		return false;
+	}
+	if (!state.isActive) {
+		logState(3, "inactive (runtime/headset supplied no active gaze binding)");
+		return false;
+	}
 
 	XrEyeGazeSampleTimeEXT gazeTime{ XR_TYPE_EYE_GAZE_SAMPLE_TIME_EXT };
 	XrSpaceLocation location{ XR_TYPE_SPACE_LOCATION };
 	location.next = &gazeTime;
 	result = xrLocateSpace(eyeGazeSpace, xr_gbl->viewSpace, displayTime, &location);
-	if (XR_FAILED(result) ||
-	    !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) ||
-	    gazeTime.time <= 0)
+	if (XR_FAILED(result)) {
+		logState(4, "unavailable (xrLocateSpace failed)", result);
 		return false;
-	const XrDuration sampleAge = displayTime - gazeTime.time;
-	if (sampleAge > 150000000 || sampleAge < -50000000)
+	}
+	// Foveation consumes a ray direction. Do not reject a standards-compliant
+	// orientation merely because a runtime does not expose a useful gaze origin.
+	if ((location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) == 0) {
+		logState(5, "invalid (runtime supplied no valid gaze orientation)");
 		return false;
+	}
+
+	// The extension permits a clamped, predicted, interpolated, or unavailable
+	// sample time. Pose validity flags—not an arbitrary age window—decide whether
+	// this sample can drive foveation across different runtimes.
+	if (!ocu_eye_gaze::IsSampleTimeUsable(displayTime, gazeTime.time)) {
+		logState(6, "invalid (requested display time is not usable)");
+		return false;
+	}
 
 	const XrVector3f forward{ 0.0f, 0.0f, -1.0f };
-	rotate_vector_by_quaternion(forward, location.pose.orientation, direction);
-	const float lengthSq = direction.x * direction.x + direction.y * direction.y + direction.z * direction.z;
-	if (!std::isfinite(lengthSq) || lengthSq < 0.5f || direction.z >= -0.01f)
+	rotate_vector_by_quaternion(forward, location.pose.orientation, gazeDirection);
+	const float lengthSq = gazeDirection.x * gazeDirection.x +
+	    gazeDirection.y * gazeDirection.y + gazeDirection.z * gazeDirection.z;
+	if (!std::isfinite(lengthSq) || lengthSq < 0.5f || gazeDirection.z >= -0.01f) {
+		logState(7, "invalid (non-finite, degenerate, or backward gaze direction)");
 		return false;
+	}
 	const float invLength = 1.0f / std::sqrt(lengthSq);
-	direction.x *= invLength;
-	direction.y *= invLength;
-	direction.z *= invLength;
+	gazeDirection.x *= invLength;
+	gazeDirection.y *= invLength;
+	gazeDirection.z *= invLength;
+
+	// The gaze action is a combined-eye ray in VIEW space. It must be rotated
+	// into each XrView's local orientation before applying that eye's FOV. On a
+	// parallel headset these orientations are identity; on Pimax and other
+	// canted displays they intentionally differ.
+	bool currentViewPosesValid = false;
+	if (xr_gbl->viewSpaceViewsLatched &&
+	    (xr_gbl->latchedViewSpaceFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0) {
+		eyeGazeViewPoses[0] = xr_gbl->latchedViewSpaceViews[0].pose;
+		eyeGazeViewPoses[1] = xr_gbl->latchedViewSpaceViews[1].pose;
+		eyeGazeViewPosesValid = true;
+		currentViewPosesValid = true;
+	}
+
+	// Get the calibration once per session if the game has not already caused
+	// GetEyeToHeadTransform to lazy-latch it this frame. Reuse it afterward so
+	// eye tracking adds no recurring xrLocateViews call or CPU/frame-pacing cost.
+	if (!eyeGazeViewPosesValid) {
+		XrViewLocateInfo locateInfo{ XR_TYPE_VIEW_LOCATE_INFO };
+		locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+		locateInfo.displayTime = displayTime;
+		locateInfo.space = xr_gbl->viewSpace;
+		XrViewState viewState{ XR_TYPE_VIEW_STATE };
+		uint32_t viewCount = 0;
+		XrView views[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } };
+		{
+			std::lock_guard<std::mutex> xrCallGuard(xr_session_call_mutex);
+			result = xrLocateViews(session, &locateInfo, &viewState, 2, &viewCount, views);
+		}
+		if (XR_SUCCEEDED(result) && viewCount == 2 &&
+		    (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0) {
+			eyeGazeViewPoses[0] = views[0].pose;
+			eyeGazeViewPoses[1] = views[1].pose;
+			eyeGazeViewPosesValid = true;
+			currentViewPosesValid = true;
+		}
+	}
+	if (!eyeGazeViewPosesValid) {
+		logState(10, "unavailable (per-eye VIEW-space poses missing)");
+		return false;
+	}
+
+	eyeViewPoses[0] = eyeGazeViewPoses[0];
+	eyeViewPoses[1] = eyeGazeViewPoses[1];
+	if (currentViewPosesValid) {
+		static bool loggedEyePoses = false;
+		if (!loggedEyePoses && oovr_debug_logging_enabled()) {
+			loggedEyePoses = true;
+			OOVR_LOGF(
+			    "Eye gaze per-eye VIEW poses: Lpos=(%.5f,%.5f,%.5f) Lq=(%.5f,%.5f,%.5f,%.5f), Rpos=(%.5f,%.5f,%.5f) Rq=(%.5f,%.5f,%.5f,%.5f)",
+			    eyeViewPoses[0].position.x, eyeViewPoses[0].position.y, eyeViewPoses[0].position.z,
+			    eyeViewPoses[0].orientation.x, eyeViewPoses[0].orientation.y,
+			    eyeViewPoses[0].orientation.z, eyeViewPoses[0].orientation.w,
+			    eyeViewPoses[1].position.x, eyeViewPoses[1].position.y, eyeViewPoses[1].position.z,
+			    eyeViewPoses[1].orientation.x, eyeViewPoses[1].orientation.y,
+			    eyeViewPoses[1].orientation.z, eyeViewPoses[1].orientation.w);
+		}
+	}
 	sampleTime = gazeTime.time;
+	// A normal-level log must prove that gaze reached OCU, not just that an
+	// optional extension was enabled. Log once per session, never every frame.
+	if (!eyeGazeLiveReported) {
+		eyeGazeLiveReported = true;
+		OOVR_LOGF("Eye gaze LIVE: active pose and valid orientation received; system='%s' sampleTime=%s. Rendering activation is reported separately by Foveation mode/backend.",
+		    xr_gbl->systemProperties.systemName,
+		    gazeTime.time == 0 ? "unavailable (accepted)" : "runtime-provided (accepted)");
+	}
+	logState(gazeTime.time == 0 ? 8 : 9,
+	    gazeTime.time == 0 ?
+	        "LIVE (valid orientation; runtime does not expose precise sample time)" :
+	        "LIVE (valid orientation and runtime sample time)");
 	return true;
 }
 
@@ -1541,7 +1767,12 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
 	XrActionsSyncInfo syncInfo = { XR_TYPE_ACTIONS_SYNC_INFO };
 	syncInfo.activeActionSets = aas;
 	syncInfo.countActiveActionSets = unSetCount + 1;
-	OOVR_FAILED_XR_ABORT(xrSyncActions(xr_session.get(), &syncInfo));
+	const XrSession syncedSession = xr_session.get();
+	const XrResult syncResult = xrSyncActions(syncedSession, &syncInfo);
+	TraceActionSync(syncedSession, syncResult, false);
+	OOVR_FAILED_XR_ABORT(syncResult);
+	UpdateDapaCaptureGesture(syncResult == XR_SUCCESS);
+	UpdateTreadmillCalibrationGesture(syncResult == XR_SUCCESS);
 	syncSerial++;
 
 	return VRInputError_None;
@@ -1557,8 +1788,148 @@ void BaseInput::InternalUpdate()
 	XrActionsSyncInfo syncInfo = { XR_TYPE_ACTIONS_SYNC_INFO };
 	syncInfo.activeActionSets = &aas;
 	syncInfo.countActiveActionSets = 1;
-	OOVR_FAILED_XR_SOFT_ABORT(xrSyncActions(xr_session.get(), &syncInfo));
+	const XrSession syncedSession = xr_session.get();
+	const XrResult syncResult = xrSyncActions(syncedSession, &syncInfo);
+	TraceActionSync(syncedSession, syncResult, true);
+	OOVR_FAILED_XR_SOFT_ABORT(syncResult);
+	UpdateDapaCaptureGesture(syncResult == XR_SUCCESS);
+	UpdateTreadmillCalibrationGesture(syncResult == XR_SUCCESS);
 	syncSerial++;
+}
+
+void BaseInput::TraceActionSync(XrSession syncedSession, XrResult result, bool legacy)
+{
+	// Keep the actual API session/result paired even if a session changes between
+	// the call and this observation. Track it regardless of the diagnostic checkbox.
+	runtimeSyncFocus.Observe(syncedSession == xr_session.get() && AreActionsAttachedToSession(syncedSession)
+	        ? syncedSession : XR_NULL_HANDLE,
+	    result, InputNowMs());
+    if (result != XR_SUCCESS || syncedSession != xr_session.get())
+        for (auto& hold : indexGripHolds) hold.Reset();
+	const bool debug = oovr_debug_logging_enabled();
+	// Failure reporting is never gated by the checkbox. Existing abort/soft-abort
+	// handling remains in the caller; this adds the session and input-path context.
+	if (!debug && !XR_FAILED(result)) return;
+	const auto now = OcuLogging::NowMs();
+	const auto session = xr_session.get();
+	thread_local OcuInputTrace::ChangeGate syncTrace[2];
+	if (syncTrace[legacy].Allow(true, { OcuInputTrace::Handle(session), OcuInputTrace::Code(result),
+	        OcuInputTrace::Handle(attachedSession), 0, 0 }, now)) {
+		OOVR_LOGF("[INPUT-TRACE] Sync session=%p path=%s attached=%d result=%s(%d)",
+		    (void*)session, legacy ? "legacy" : "actions", AreActionsAttachedToSession(session),
+		    OcuInputTrace::Result(result), (int)result);
+	}
+	if (!debug || !AreActionsAttachedToSession(session)) return;
+	// Query action activity at most once per second, only with logging enabled.
+	// These are read-only snapshots of the last sync, not additional sync calls.
+	thread_local uint64_t nextSampleMs = 0;
+	if (now < nextSampleMs) return;
+	nextSampleMs = now + 1000;
+	thread_local OcuInputTrace::ChangeGate handTrace[2];
+	for (int hand = 0; hand < 2; ++hand) {
+		const auto& ctrl = legacyControllers[hand];
+		XrActionStateGetInfo get{ XR_TYPE_ACTION_STATE_GET_INFO };
+		XrActionStatePose grip{ XR_TYPE_ACTION_STATE_POSE }, aim{ XR_TYPE_ACTION_STATE_POSE };
+		get.action = ctrl.gripPoseAction;
+		const XrResult gripResult = get.action ? xrGetActionStatePose(session, &get, &grip) : XR_ERROR_HANDLE_INVALID;
+		get.action = ctrl.aimPoseAction;
+		const XrResult aimResult = get.action ? xrGetActionStatePose(session, &get, &aim) : XR_ERROR_HANDLE_INVALID;
+		const uint64_t bits = (grip.isActive ? 1u : 0u) | (aim.isActive ? 2u : 0u)
+		    | (ctrl.gripPoseSpace ? 4u : 0u) | (ctrl.aimPoseSpace ? 8u : 0u);
+		if (handTrace[hand].Allow(true, { OcuInputTrace::Handle(session), OcuInputTrace::Code(gripResult),
+		        OcuInputTrace::Code(aimResult), bits, 0 }, now)) {
+			OOVR_LOGF("[INPUT-TRACE] Actions session=%p hand=%s gripActive=%d aimActive=%d gripSpace=%p aimSpace=%p gripResult=%d aimResult=%d",
+			    (void*)session, hand == 0 ? "left" : "right", grip.isActive, aim.isActive,
+			    (void*)ctrl.gripPoseSpace, (void*)ctrl.aimPoseSpace, (int)gripResult, (int)aimResult);
+		}
+	}
+}
+
+void BaseInput::UpdateTreadmillCalibrationGesture(bool focused)
+{
+	const auto now = InputNowMs();
+	const auto session = xr_session.get();
+	bool available = oovr_global_configuration.TreadmillEnabled() &&
+	    oovr_global_configuration.TreadmillControllerCalibration() && focused && HasFocusedActionSync(session);
+	if (available) {
+		const auto movement = ReadExternalMovement(0, 0);
+		available = movement.allowSynthetic && OscLocomotion::Instance().ControllerCalibrationReady();
+	}
+	bool held[2]{};
+	bool centered = true;
+	if (available) for (int hand = 0; hand < 2; ++hand) {
+		const auto& ctrl = legacyControllers[hand];
+		XrActionStateGetInfo get{ XR_TYPE_ACTION_STATE_GET_INFO };
+		get.action = ctrl.stickBtn;
+		XrActionStateBoolean click{ XR_TYPE_ACTION_STATE_BOOLEAN };
+		if (!get.action || XR_FAILED(xrGetActionStateBoolean(session, &get, &click)) || !click.isActive) {
+			available = false; break;
+		}
+		held[hand] = click.currentState != XR_FALSE;
+		double axes[2]{};
+		for (int axis = 0; axis < 2; ++axis) {
+			get.action = axis == 0 ? ctrl.stickX : ctrl.stickY;
+			XrActionStateFloat value{ XR_TYPE_ACTION_STATE_FLOAT };
+			if (!get.action || XR_FAILED(xrGetActionStateFloat(session, &get, &value)) ||
+			    !value.isActive || !std::isfinite(value.currentState)) { available = false; break; }
+			axes[axis] = value.currentState;
+		}
+		centered = centered && std::hypot(axes[0], axes[1]) <= .15;
+	}
+	if (!treadmillCalibrationGesture.Update(now, available, held[0], held[1], centered)) return;
+	if (!OscLocomotion::Instance().CalibrateFromControllers()) {
+		OOVR_LOGF("Locomotion: controller calibration canceled; fresh headset and sensor data required");
+		return;
+	}
+	OOVR_LOGF("Locomotion: controller heading calibration accepted");
+	// Existing action-session haptic route; no input remapping or extra poses.
+	if (!oovr_global_configuration.Haptics()) return;
+	for (const auto& ctrl : legacyControllers) {
+		if (!ctrl.haptic) continue;
+		XrHapticActionInfo info{ XR_TYPE_HAPTIC_ACTION_INFO }; info.action = ctrl.haptic;
+		XrHapticVibration pulse{ XR_TYPE_HAPTIC_VIBRATION };
+		pulse.frequency = XR_FREQUENCY_UNSPECIFIED; pulse.duration = 80000000;
+		pulse.amplitude = std::clamp(oovr_global_configuration.HapticStrength() * .5f, 0.0f, 1.0f);
+		if (pulse.amplitude > 0) xrApplyHapticFeedback(session, &info, reinterpret_cast<const XrHapticBaseHeader*>(&pulse));
+	}
+}
+
+void BaseInput::UpdateDapaCaptureGesture(bool focused)
+{
+	if constexpr (!DapaCaptureControl::Enabled) return;
+	if(DapaCaptureControl::telemetryWanted.load()) {
+		DapaCaptureTelemetry::Input sample;sample.timeNs=DapaCaptureTelemetry::NowNs();
+		for(int hand=0;hand<2;++hand)for(int axis=0;axis<2;++axis) {
+			XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+			info.action=axis==0?legacyControllers[hand].stickX:legacyControllers[hand].stickY;
+			XrActionStateFloat value{XR_TYPE_ACTION_STATE_FLOAT};const int i=hand*2+axis;
+			if(focused && info.action && XR_SUCCEEDED(xrGetActionStateFloat(xr_session.get(),&info,&value)) && value.isActive && std::isfinite(value.currentState)) {
+				sample.axes[i]=value.currentState;sample.active[i]=true;
+			}
+		}
+		DapaCaptureTelemetry::Publish(sample);
+	}
+	bool active=focused, held[2]{};
+	for(int eye=0;eye<2;++eye) {
+		XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+		info.action=legacyControllers[eye].gripClick;
+		XrActionStateBoolean value{XR_TYPE_ACTION_STATE_BOOLEAN};
+		if(!info.action || XR_FAILED(xrGetActionStateBoolean(xr_session.get(),&info,&value)) || !value.isActive)
+			active=false;
+		else held[eye]=value.currentState;
+	}
+	if(dapaCaptureGrip.Update(active,held[0],held[1],InputNowMs()))
+		DapaCaptureControl::toggleRequested.store(true);
+	const int feedback=DapaCaptureControl::feedback.exchange(0);
+	if(dapaCaptureFeedback.Update(active,feedback,InputNowMs()))for(auto& ctrl:legacyControllers) {
+		if(!ctrl.haptic)continue;
+		XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};info.action=ctrl.haptic;
+		XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+		vibration.frequency=XR_FREQUENCY_UNSPECIFIED;
+		vibration.duration=100000000; // 100 ms pulse, 150 ms silence between pulses
+		vibration.amplitude=std::clamp(oovr_global_configuration.HapticStrength()*0.5f,0.0f,1.0f);
+		if(vibration.amplitude>0)xrApplyHapticFeedback(xr_session.get(),&info,(XrHapticBaseHeader*)&vibration);
+	}
 }
 
 XrResult BaseInput::getBooleanOrDpadData(Action& action, const XrActionStateGetInfo* getInfo, XrActionStateBoolean* state)
@@ -1720,11 +2091,49 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 
 	// Skyrim consumes the action API, not only GetControllerState. Keep the
 	// movement/turn stick touch action asserted while synthetic gait locomotion is live.
-	if (oovr_global_configuration.WalkInPlaceEnabled() &&
+	if (!oovr_global_configuration.TreadmillEnabled() && oovr_global_configuration.WalkInPlaceEnabled() &&
 	    ((isSkyrimLeftStickTouch && std::abs(GetWalkInPlaceStickY()) > 0.0f) ||
 	        (isSkyrimRightStickTouch && std::abs(GetWalkInPlaceTurnX()) > 0.0f))) {
 		pActionData->bState = true;
 		pActionData->bActive = true;
+	}
+	if (oovr_global_configuration.TreadmillEnabled() && isSkyrimLeftStickTouch &&
+	    checkRestrictToDevice(ulRestrictToDevice, allSubactionPaths[0])) {
+		const int physicalHand = oovr_global_configuration.SwapThumbsticks() ? 1 : 0;
+		Action* moveAction = actions.LookupItem(physicalHand ?
+		    "/actions/legacy/in/right_axis0_value" : "/actions/legacy/in/left_axis0_value");
+		XrActionStateVector2f move{XR_TYPE_ACTION_STATE_VECTOR2F};
+		if (moveAction && moveAction->xr != XR_NULL_HANDLE) {
+			XrActionStateGetInfo moveInfo{XR_TYPE_ACTION_STATE_GET_INFO};
+			moveInfo.action = moveAction->xr;
+			moveInfo.subactionPath = allSubactionPaths[physicalHand];
+			if (xrGetActionStateVector2f(xr_session.get(), &moveInfo, &move) != XR_SUCCESS || !move.isActive)
+				move.currentState = {};
+		}
+		const auto& cfg = oovr_global_configuration;
+		const float dead = std::abs(physicalHand ? cfg.RightDeadZoneSize() : cfg.LeftDeadZoneSize());
+		const float deadX = std::abs(physicalHand ? cfg.RightDeadZoneXSize() : cfg.LeftDeadZoneXSize());
+		const float deadY = std::abs(physicalHand ? cfg.RightDeadZoneYSize() : cfg.LeftDeadZoneYSize());
+		if (std::abs(move.currentState.x) <= std::max(dead, deadX)) move.currentState.x = 0;
+		if (std::abs(move.currentState.y) <= std::max(dead, deadY)) move.currentState.y = 0;
+		const auto external = ReadExternalMovement(move.currentState.x, move.currentState.y);
+		const bool syntheticTouch = external.allowSynthetic &&
+		    (external.ownsAxis ? std::hypot(external.x, external.y) > 0 :
+		        (cfg.WalkInPlaceEnabled() && std::abs(GetWalkInPlaceStickY()) > 0));
+		if (syntheticTouch) {
+			pActionData->bState = true;
+			pActionData->bActive = true;
+			pActionData->activeOrigin = activeOriginFromSubaction(digitalSourceAction, allSubactionPathNames[physicalHand].c_str());
+		}
+	}
+	if (oovr_global_configuration.TreadmillEnabled() && isSkyrimRightStickTouch &&
+	    checkRestrictToDevice(ulRestrictToDevice, allSubactionPaths[1])) {
+		const auto external = ReadExternalMovement(0, 0);
+		if (external.allowSynthetic && !external.ownsAxis &&
+		    oovr_global_configuration.WalkInPlaceEnabled() && std::abs(GetWalkInPlaceTurnX()) > 0) {
+			pActionData->bState = true;
+			pActionData->bActive = true;
+		}
 	}
 
 	// Note it's possible we didn't set any output if this action isn't bound to anything, just leave the
@@ -1734,6 +2143,16 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		pActionData->bChanged = false;
 		pActionData->bActive = false;
 		pActionData->activeOrigin = 0;
+	}
+	if (oovr_global_configuration.TreadmillEnabled() && isSkyrimLeftStickTouch &&
+	    checkRestrictToDevice(ulRestrictToDevice, allSubactionPaths[0])) {
+		if (treadmillTouchSync != syncSerial) {
+			treadmillTouchSync = syncSerial;
+			treadmillTouchChanged = false;
+		}
+		treadmillTouchChanged |= pActionData->bState != treadmillTouchPrevious;
+		treadmillTouchPrevious = pActionData->bState;
+		pActionData->bChanged |= treadmillTouchChanged;
 	}
 
 	return VRInputError_None;
@@ -1838,7 +2257,26 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 			bool turnInjected = false;
 			float wip = 0.0f;
 			float wipTurn = 0.0f;
-			if (i == physicalStickHand && isSkyrimLeftMoveAction && oovr_global_configuration.WalkInPlaceEnabled()) {
+			ExternalMovement external{};
+			bool useExternal = oovr_global_configuration.TreadmillEnabled() && i == physicalStickHand &&
+			    (isSkyrimLeftMoveAction || isSkyrimRightTurnAction);
+			if (useExternal) {
+				if (!state.isActive) state.currentState = {};
+				const auto& cfg = oovr_global_configuration;
+				const float dead = std::abs(i ? cfg.RightDeadZoneSize() : cfg.LeftDeadZoneSize());
+				const float deadX = std::abs(i ? cfg.RightDeadZoneXSize() : cfg.LeftDeadZoneXSize());
+				const float deadY = std::abs(i ? cfg.RightDeadZoneYSize() : cfg.LeftDeadZoneYSize());
+				if (std::abs(state.currentState.x) <= std::max(dead, deadX)) state.currentState.x = 0;
+				if (std::abs(state.currentState.y) <= std::max(dead, deadY)) state.currentState.y = 0;
+				external = isSkyrimLeftMoveAction ? ReadExternalMovement(state.currentState.x, state.currentState.y) :
+				    ReadExternalMovement(0, 0);
+				if (isSkyrimLeftMoveAction && external.ownsAxis) {
+					state.currentState = {external.x, external.y};
+					state.isActive = XR_TRUE;
+				}
+			}
+			const bool allowGait = !useExternal || (external.allowSynthetic && !external.ownsAxis);
+			if (allowGait && i == physicalStickHand && isSkyrimLeftMoveAction && oovr_global_configuration.WalkInPlaceEnabled()) {
 				wip = GetWalkInPlaceStickY();
 				if (std::abs(wip) > std::abs(state.currentState.y)) {
 					state.currentState.y = wip;
@@ -1846,7 +2284,7 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 					wipInjected = true;
 				}
 			}
-			if (i == physicalStickHand && isSkyrimRightTurnAction && oovr_global_configuration.WalkInPlaceEnabled()) {
+			if (allowGait && i == physicalStickHand && isSkyrimRightTurnAction && oovr_global_configuration.WalkInPlaceEnabled()) {
 				wipTurn = GetWalkInPlaceTurnX();
 				float sourceDeadzone = physicalStickHand == 0
 				    ? std::abs(oovr_global_configuration.LeftDeadZoneSize())
@@ -1870,10 +2308,10 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 				deadZoneSize = std::abs(oovr_global_configuration.RightDeadZoneSize());
 			}
 
-			if (std::abs(state.currentState.x) <= deadZoneSize) {
+			if (!external.treadmillSelected && std::abs(state.currentState.x) <= deadZoneSize) {
 				state.currentState.x = 0.0f;
 			}
-			if (std::abs(state.currentState.y) <= deadZoneSize) {
+			if (!external.treadmillSelected && std::abs(state.currentState.y) <= deadZoneSize) {
 				state.currentState.y = 0.0f;
 			}
 
@@ -1889,7 +2327,7 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 
 			act->previousState.x = state.currentState.x;
 			act->previousState.y = state.currentState.y;
-			if (wipInjected) {
+			if (wipInjected && oovr_debug_logging_enabled()) {
 				static uint64_t s_lastWipActionLog = 0;
 				uint64_t now = GetTickCount64();
 				if (now - s_lastWipActionLog > 1000) {
@@ -1897,7 +2335,7 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 					OOVR_LOGF("WIP ACTION: %s injected left move y=%.3f", act->fullName.c_str(), wip);
 				}
 			}
-			if (turnInjected) {
+			if (turnInjected && oovr_debug_logging_enabled()) {
 				static uint64_t s_lastWipTurnLog = 0;
 				uint64_t now = GetTickCount64();
 				if (now - s_lastWipTurnLog > 1000) {
@@ -2819,6 +3257,34 @@ VRInputValueHandle_t BaseInput::activeOriginFromSubaction(Action* action, const 
 	return handle;
 }
 
+bool BaseInput::SamplePhysicalTrigger(vr::TrackedDeviceIndex_t device, bool& digital, float& analog)
+{
+	digital = false;
+	analog = 0.0f;
+	if (device < 1 || device > 2) return false;
+	auto lock = xr_session.lock_shared();
+	const auto session = xr_session.get();
+	if (!HasFocusedActionSync(session)) return false;
+	const auto& actions = legacyControllers[device - 1];
+	XrActionStateGetInfo info{ XR_TYPE_ACTION_STATE_GET_INFO };
+	XrActionStateBoolean button{ XR_TYPE_ACTION_STATE_BOOLEAN };
+	XrActionStateFloat axis{ XR_TYPE_ACTION_STATE_FLOAT };
+	if (actions.triggerClick) {
+		info.action = actions.triggerClick;
+		if (XR_FAILED(xrGetActionStateBoolean(session, &info, &button))) return false;
+	}
+	if (actions.trigger) {
+		info.action = actions.trigger;
+		if (XR_FAILED(xrGetActionStateFloat(session, &info, &axis))) return false;
+	}
+	if (!button.isActive && !axis.isActive) return false;
+	if (axis.isActive && (!std::isfinite(axis.currentState) || axis.currentState < 0.0f || axis.currentState > 1.0f))
+		return false;
+	digital = button.isActive && button.currentState;
+	analog = axis.isActive ? axis.currentState : 0.0f;
+	return true;
+}
+
 bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* state)
 {
 	*state = {};
@@ -2830,8 +3296,13 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 	// TODO for performance reasons, is it worth grabbing the results once and reusing them until xrSyncActions is called?
 
 	int hand = DeviceIndexToHandId(controllerDeviceIndex);
-	if (hand == -1)
+	if (hand == -1) {
+		// These are the backend's fixed physical controller slots. A confirmed
+		// missing device must not regain its old hold when it reconnects.
+		if (controllerDeviceIndex >= 1 && controllerDeviceIndex <= 2)
+			indexGripHolds[controllerDeviceIndex-1].Reset();
 		return false;
+	}
 	LegacyControllerActions& ctrl = legacyControllers[hand];
 
 	auto bindButton = [state](XrAction action, XrAction touch, int shift, int hand, bool inputSmoothingEnabled) {
@@ -2937,7 +3408,14 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 	// Thumbrest touch maps to DPad_Up so users can bind it when explicitly enabled.
 	bindButton(disableThumbrestTouch ? XR_NULL_HANDLE : ctrl.thumbrestTouch, XR_NULL_HANDLE, vr::k_EButton_DPad_Up, hand, inputSmoothingEnabled);
 
-	bool enableVRIKKnucklesTrackPadSupport = oovr_global_configuration.EnableVRIKKnucklesTrackPadSupport();
+	auto* physicalDevice = BackendManager::Instance().GetDevice(controllerDeviceIndex);
+	const auto* physicalProfile = physicalDevice ? physicalDevice->GetInteractionProfile() : nullptr;
+	if (physicalProfile && physicalProfile->GetPath() == "/interaction_profiles/valve/frame_controller_valve") {
+		for (size_t j = 0; j < ctrl.frameExtra.size(); ++j)
+			bindButton(ctrl.frameExtra[j], ctrl.frameExtraTouch[j], LegacyControllerActions::FrameButtonIds[j], hand, false);
+	}
+	const bool isIndexController = physicalProfile && physicalProfile->GetPath() == "/interaction_profiles/valve/index_controller";
+	bool enableVRIKKnucklesTrackPadSupport = isIndexController && oovr_global_configuration.EnableVRIKKnucklesTrackPadSupport();
 	if (enableVRIKKnucklesTrackPadSupport) {
 		// VRIK binds knuckles trackpad click to "A" button touch in SteamVR controllers settings, this code replicates that behavior
 		bindButton(ctrl.btnA, XR_NULL_HANDLE, vr::k_EButton_A, hand, inputSmoothingEnabled);
@@ -2976,6 +3454,46 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 		return as.isActive ? as.currentState : false;
 	};
 
+    // Only Index HIGGS touch gets bounded release confirmation. Squeeze presses,
+    // other controllers, pose tracking and frame-count smoothing are independent.
+    bool gripTouched = false;
+    if (isIndexController) {
+        const auto gripSession = xr_session.get();
+        const auto generation = indexGripHolds[hand].Generation();
+        const bool custom = oovr_global_configuration.IndexGripCustom();
+        XrActionStateGetInfo info{ XR_TYPE_ACTION_STATE_GET_INFO };
+        bool active = false, digital = false;
+        float value = 0;
+        if (custom) {
+            info.action = ctrl.grip;
+            XrActionStateFloat sample{ XR_TYPE_ACTION_STATE_FLOAT };
+            OOVR_FAILED_XR_ABORT(xrGetActionStateFloat(gripSession, &info, &sample));
+            active = sample.isActive == XR_TRUE;
+            value = sample.currentState;
+        } else {
+            info.action = ctrl.gripTouch;
+            XrActionStateBoolean sample{ XR_TYPE_ACTION_STATE_BOOLEAN };
+            OOVR_FAILED_XR_ABORT(xrGetActionStateBoolean(gripSession, &info, &sample));
+            active = sample.isActive == XR_TRUE;
+            digital = sample.currentState == XR_TRUE;
+        }
+        const auto decision = indexGripHolds[hand].Update(
+            gripSession == xr_session.get() && HasFocusedActionSync(gripSession),
+            active, value, digital, custom, oovr_global_configuration.IndexGripThresholds(),
+            InputNowMs(), generation);
+        gripTouched = decision.held;
+        if (decision.report && oovr_debug_logging_enabled())
+            OOVR_LOGF("[INDEX-GRIP] hand=%s mode=%s active=%d value=%.4f digital=%d held=%d reason=%s",
+                hand == 0 ? "left" : "right", custom ? "custom" : "runtime",
+                active, value, digital, gripTouched, decision.reason);
+    } else {
+        indexGripHolds[hand].Reset();
+        if (physicalProfile && physicalProfile->GetPath() == "/interaction_profiles/valve/frame_controller_valve")
+            gripTouched = readBool(ctrl.gripTouch);
+    }
+    if (gripTouched)
+		state->ulButtonTouched |= ButtonMaskFromId(k_EButton_Grip) | ButtonMaskFromId(k_EButton_Axis2);
+
 	// Trackpad state exported for the VR keyboard swipe shortcut and gesture
 	// recognizer (BaseOverlay). On controllers without a trackpad the actions
 	// are null and these stay 0.
@@ -2997,14 +3515,13 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 		getInfo.action = ctrl.trackPadClick;
 		OOVR_FAILED_XR_ABORT(xrGetActionStateBoolean(xr_session.get(), &getInfo, &xs));
 
-		float valueTrackPadY = readFloat(ctrl.trackPadY);
-		if (valueTrackPadY <= 0.0f) {
-			state->ulButtonPressed |= (uint64_t)(xs.currentState != 0) << vr::k_EButton_A;
-			state->ulButtonPressed |= (uint64_t)(false) << vr::k_EButton_ApplicationMenu;
-		} else {
-			state->ulButtonPressed |= (uint64_t)(xs.currentState != 0) << vr::k_EButton_ApplicationMenu;
-			state->ulButtonPressed |= (uint64_t)(false) << vr::k_EButton_A;
-		}
+		XrActionStateFloat yState{ XR_TYPE_ACTION_STATE_FLOAT };
+		getInfo.action = ctrl.trackPadY;
+		OOVR_FAILED_XR_ABORT(xrGetActionStateFloat(xr_session.get(), &getInfo, &yState));
+		static_assert(vr::k_EButton_DPad_Right == 5 && vr::k_EButton_DPad_Down == 6);
+		state->ulButtonPressed |= OcuIndexTrackpad::PressMask(hand, yState.currentState,
+		    xs.isActive && yState.isActive, xs.currentState != 0, false, false,
+		    isIndexController ? oovr_global_configuration.IndexTrackpadCustomRegions() : 0u);
 	}
 
 	VRControllerAxis_t& thumbstick = state->rAxis[0];
@@ -3043,12 +3560,23 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 	}
 	if (hand == 0)
 		RememberPhysicalMove(CameraLegCalibration::CapturesInput() ? 0.0f : thumbstick.y);
+	ExternalMovement external{};
+	const bool useExternal = oovr_global_configuration.TreadmillEnabled();
+	if (useExternal) {
+		external = hand == 0 ? ReadExternalMovement(thumbstick.x, thumbstick.y) : ReadExternalMovement(0, 0);
+		if (hand == 0 && external.ownsAxis) {
+			thumbstick = {external.x, external.y};
+			if (std::hypot(external.x, external.y) > 0)
+				state->ulButtonTouched |= ButtonMaskFromId(vr::k_EButton_SteamVR_Touchpad);
+		}
+	}
+	const bool allowGait = !useExternal || (external.allowSynthetic && !external.ownsAxis);
 
 	// Walk-in-place locomotion: stepping (body trackers) synthesizes forward/
 	// backward on the LEFT stick. A real stick push always overrides. The
 	// touch flag comes with it — input paths can ignore axis values that
 	// arrive without Axis0 registering as touched.
-	if (hand == 0 && oovr_global_configuration.WalkInPlaceEnabled()
+	if (allowGait && hand == 0 && oovr_global_configuration.WalkInPlaceEnabled()
 	    && !CameraLegCalibration::CapturesInput()) {
 		float wip = GetWalkInPlaceStickY();
 		if (std::abs(wip) > std::abs(thumbstick.y)) {
@@ -3056,7 +3584,7 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 			state->ulButtonTouched |= ButtonMaskFromId(vr::k_EButton_SteamVR_Touchpad);
 		}
 	}
-	if (hand == 1 && oovr_global_configuration.WalkInPlaceEnabled()
+	if (allowGait && hand == 1 && oovr_global_configuration.WalkInPlaceEnabled()
 	    && !CameraLegCalibration::CapturesInput()) {
 		float wipTurn = GetWalkInPlaceTurnX();
 		if (std::abs(thumbstick.x) < 0.05f && std::abs(wipTurn) > 0.0f) {
@@ -3164,7 +3692,7 @@ int BaseInput::DeviceIndexToHandId(vr::TrackedDeviceIndex_t idx)
 {
 	ITrackedDevice* dev = BackendManager::Instance().GetDevice(idx);
 	if (!dev)
-		return false;
+		return -1;
 
 	ITrackedDevice::HandType hand = dev->GetHand();
 
@@ -3185,30 +3713,33 @@ void BaseInput::CreateBodyTrackerActions()
 	// bind defensive instead of retaining a space from the wrong session.
 	DestroyBodyTrackerSpaces();
 
-	if (!xr_htcxViveTrackers || !oovr_global_configuration.BodyTrackersEnabled())
+	if (!xr_htcxViveTrackers || !oovr_global_configuration.BodyTrackersEnabled()) {
+		bodyTrackerBindings.Prepare(false, [](bool) { return XR_ERROR_PATH_UNSUPPORTED; });
+		return;
+	}
+
+	// The owning action set is immutable after its first attachment, even if
+	// its session is later destroyed. Retain success/failure until that set is
+	// rebuilt, instead of creating or re-suggesting actions on session restart.
+	if (!bodyTrackerBindings.NeedsSuggestion())
 		return;
 
-	// Parse the enabled role list: "waist,left_foot,right_foot" (default) or "all"
 	const std::string& roleList = oovr_global_configuration.BodyTrackerRoles();
-	const bool all = (roleList == "all");
-	auto roleEnabled = [&](int role) {
-		if (all)
-			return true;
-		const std::string needle = OCU_TRACKER_ROLES[role].iniName;
-		const std::string padded = "," + roleList + ",";
-		return padded.find("," + needle + ",") != std::string::npos;
-	};
+	const uint32_t extensionVersion = DrvOpenXR::GetViveTrackerInteractionVersion();
 
 	std::vector<XrActionSuggestedBinding> bindings;
 	std::vector<XrActionSuggestedBinding> hapticBindings;
-	bool needsBindingSuggestion = false;
 	for (int i = 0; i < OCU_TRACKER_ROLE_COUNT; i++) {
-		if (!roleEnabled(i))
+		if (!OcuTrackerRoleRequested(roleList, i))
 			continue;
+		if (!OcuTrackerRoleEnabled(roleList, i, extensionVersion)) {
+			OOVR_LOGF("Body trackers: skipping %s; requires HTCX revision %u, runtime advertises %u",
+			    OCU_TRACKER_ROLES[i].iniName, OCU_TRACKER_ROLES[i].minimumExtensionVersion, extensionVersion);
+			continue;
+		}
 
 		const bool createdPoseAction = bodyTrackerActions[i] == XR_NULL_HANDLE;
 		if (createdPoseAction) {
-			needsBindingSuggestion = true;
 			XrActionCreateInfo info = { XR_TYPE_ACTION_CREATE_INFO };
 			info.actionType = XR_ACTION_TYPE_POSE_INPUT;
 			strcpy_arr(info.actionName, OCU_TRACKER_ROLES[i].actionName);
@@ -3245,10 +3776,13 @@ void BaseInput::CreateBodyTrackerActions()
 		}
 	}
 
-	if (bindings.empty())
+	if (bindings.empty()) {
+		// Remember this immutable set has no prepared roles as well. A later
+		// session must not add actions to it after attachment.
+		bodyTrackerBindings.Prepare(false, [](bool) { return XR_ERROR_PATH_UNSUPPORTED; });
 		return;
+	}
 
-	if (needsBindingSuggestion) {
 	XrPath profilePath;
 	OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, "/interaction_profiles/htc/vive_tracker_htcx", &profilePath));
 
@@ -3259,30 +3793,31 @@ void BaseInput::CreateBodyTrackerActions()
 	std::vector<XrActionSuggestedBinding> combined = bindings;
 	combined.insert(combined.end(), hapticBindings.begin(), hapticBindings.end());
 
-	XrInteractionProfileSuggestedBinding suggested = { XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
-	suggested.interactionProfile = profilePath;
-	suggested.suggestedBindings = combined.data();
-	suggested.countSuggestedBindings = (uint32_t)combined.size();
-	XrResult res = xrSuggestInteractionProfileBindings(xr_instance, &suggested);
+	const XrResult res = bodyTrackerBindings.Prepare(!hapticBindings.empty(), [&](bool withHaptics) {
+		const auto& selected = withHaptics ? combined : bindings;
+		XrInteractionProfileSuggestedBinding suggested = { XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
+		suggested.interactionProfile = profilePath;
+		suggested.suggestedBindings = selected.data();
+		suggested.countSuggestedBindings = static_cast<uint32_t>(selected.size());
+		const XrResult result = xrSuggestInteractionProfileBindings(xr_instance, &suggested);
+		if (XR_FAILED(result))
+			OOVR_LOGF("Body trackers: %s binding suggestion failed (%d)",
+			    withHaptics ? "pose/haptic" : "pose-only", result);
+		return result;
+	});
 
-	if (XR_FAILED(res) && !hapticBindings.empty()) {
-		OOVR_LOGF("Body trackers: suggestion with haptics failed (%d), retrying pose-only", res);
+	if (!bodyTrackerBindings.HasHapticBindings()) {
 		for (int i = 0; i < OCU_TRACKER_ROLE_COUNT; i++) {
 			if (bodyTrackerHaptics[i] != XR_NULL_HANDLE) {
-				xrDestroyAction(bodyTrackerHaptics[i]);
+				OOVR_FAILED_XR_SOFT_ABORT(xrDestroyAction(bodyTrackerHaptics[i]));
 				bodyTrackerHaptics[i] = XR_NULL_HANDLE;
 			}
 		}
-		suggested.suggestedBindings = bindings.data();
-		suggested.countSuggestedBindings = (uint32_t)bindings.size();
-		res = xrSuggestInteractionProfileBindings(xr_instance, &suggested);
 	}
 
 	if (XR_FAILED(res)) {
-		// Non-fatal: runtime advertised HTCX but rejected the profile — trackers stay dead
-		OOVR_LOGF("Body trackers: xrSuggestInteractionProfileBindings failed (%d), trackers disabled", res);
+		OOVR_LOGF("Body trackers: bindings rejected (%d); no tracker spaces will be created for this action set", res);
 		return;
-	}
 	}
 
 	// XrActions are instance/action-set owned and may already exist from the
@@ -3293,23 +3828,18 @@ void BaseInput::CreateBodyTrackerActions()
 void BaseInput::CreateBodyTrackerSpaces()
 {
 	DestroyBodyTrackerSpaces();
-	if (!xr_htcxViveTrackers || !oovr_global_configuration.BodyTrackersEnabled())
+	++bodyTrackerSpaceGeneration;
+	if (!xr_htcxViveTrackers || !oovr_global_configuration.BodyTrackersEnabled()
+	    || !bodyTrackerBindings.HasPoseBindings())
 		return;
 
 	const std::string& roleList = oovr_global_configuration.BodyTrackerRoles();
-	const bool all = (roleList == "all");
-	auto roleEnabled = [&](int role) {
-		if (all)
-			return true;
-		const std::string needle = OCU_TRACKER_ROLES[role].iniName;
-		const std::string padded = "," + roleList + ",";
-		return padded.find("," + needle + ",") != std::string::npos;
-	};
+	const uint32_t extensionVersion = DrvOpenXR::GetViveTrackerInteractionVersion();
 
 	int createdSpaces = 0;
 	bool hapticsLive = false;
 	for (int i = 0; i < OCU_TRACKER_ROLE_COUNT; i++) {
-		if (!roleEnabled(i) || bodyTrackerActions[i] == XR_NULL_HANDLE)
+		if (!OcuTrackerRoleEnabled(roleList, i, extensionVersion) || bodyTrackerActions[i] == XR_NULL_HANDLE)
 			continue;
 		XrActionSpaceCreateInfo spaceInfo = { XR_TYPE_ACTION_SPACE_CREATE_INFO };
 		spaceInfo.action = bodyTrackerActions[i];
