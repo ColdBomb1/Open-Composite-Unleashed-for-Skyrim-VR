@@ -14,10 +14,11 @@
 #define OOVR_LOG(message) std::printf("%s\n", message)
 #define OOVR_LOGF(...) do { std::printf(__VA_ARGS__); std::printf("\n"); } while (0)
 struct DlssTestConfig {
-    float Fsr3ShadingChangeScale() const { return 1; }
+    float fsrShadingChangeScale=1, fsrAccumulation=.333f, fsrMinDisocclusion=-.333f;
+    float Fsr3ShadingChangeScale() const { return fsrShadingChangeScale; }
     float Fsr3ReactivenessScale() const { return 1; }
-    float Fsr3AccumulationPerFrame() const { return .333f; }
-    float Fsr3MinDisocclusionAccumulation() const { return -.333f; }
+    float Fsr3AccumulationPerFrame() const { return fsrAccumulation; }
+    float Fsr3MinDisocclusionAccumulation() const { return fsrMinDisocclusion; }
     float fsrVelocityFactor=1;
     float Fsr3VelocityFactor() const { return fsrVelocityFactor; }
     int quality = 1, model = 11, mode = 3;

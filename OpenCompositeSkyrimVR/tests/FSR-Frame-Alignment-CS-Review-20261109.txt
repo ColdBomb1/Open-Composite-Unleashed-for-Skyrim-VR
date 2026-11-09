@@ -1,5 +1,88 @@
 FSR live frame association and Community Shaders comparison - 2026-11-09
 
+LATEST: completed alignment run 13:40-13:41 and offline rejection sweep
+--------------------------------------------------------------------
+Normal settings remain deployed; no new runtime or settings change this turn.
+Runtime SHA E57B2240D04AE2D3EE7D9F623F72C4AEC7D0412A7E79D361C7E07A9A9665C20C.
+Source runtime ecac734. Subsequent changes are tests/documentation only.
+
+Both eyes: five complete post-loading windows, 600 comparisons per window,
+3,000 consecutive comparisons per eye, zero previous-VP, previous-origin or
+projection-jitter mismatches. Maximum jitter residual below .00013 render px.
+Angular steps reached ~1.6 degrees/frame; engine and submitted XR angular-step
+maxima tracked closely. No sustained gameplay dispatch failures/resets added.
+An earlier commentary mistakenly said 3,600 comparisons; the correct steady
+count is 3,000 per eye (not counting the loading-overlap window).
+
+The loading-overlap window had 433/434 comparisons and two VP/origin mismatch
+events per eye. One left-eye origin error was finite but enormous (~2.45e15).
+These warrant separate loading/reset scrutiny, but do not explain the ongoing
+grain during thousands of subsequent clean comparisons. Do not automatically
+reset normal gameplay history or claim every loading sample is valid.
+
+The log is preserved at:
+C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-FSR-Alignment-20261109\alignment-run-1340.log
+
+The CPU checks narrow the investigation; they DO NOT certify that actual GPU
+color, depth and native motion pixels belong to those matrices. Nor do matching
+angular-step magnitudes prove all rotation axes/signs or presentation timing.
+Custom motion bypass, camera-only, and velocity-zero trials remain rejected.
+
+Offline rejection experiment
+----------------------------
+OCUTemporalGpuTest --fsr-camera-rejection-test
+Real deployed provider, production wrapper, analytic textured plane with exact
+depth/motion and asymmetric projection. 640x640 -> 1084x1084, 64 frames/case,
+16-frame warmup, 64 world-locked comparison points. Oscillatory yaw peaks near
+1.57 degrees/frame; translation matches yaw's central optical-flow speed at
+the plane depth. Also stationary and micro-rotation streams. Texture frequency
+scales with input resolution. Square aspect avoids the earlier fixture's unequal
+horizontal/vertical projection-vs-SDK aspect. This is not Skyrim foliage or a
+headset/presentation test; it has no disoccluding geometry or moving actors.
+
+                         Default MSE / temporal error    Velocity=0
+stationary               55.8743 / .0912579              same
+rotation                 45.5300 / 3.62603               286.596 / 1.79696
+matched translation      43.5008 / 3.32612               285.867 / 1.48716
+micro-rotation           42.6623 / 1.88313               225.359 / .954547
+
+Individual shadingChange=0, accumulationPerFrame=1, and minimumDisocclusion=0
+variants showed no useful moving-scene improvement. Shading=0 made only tiny
+differences (rotation MSE45.5315/temporal3.62545). Faster accumulation slightly
+worsened stationary MSE. Velocity=0 reduced temporal variation at a large detail
+cost, consistent with the rejected live softer-image report. Do not adopt these
+settings. No assertion that a single-plane test validates disocclusion behavior.
+
+20 streams / 1,280 actual FSR evaluations completed, no unexpected resets,
+zero D3D11 debug errors and no D3D12 debug errors. Full temporal GPU regression
+also passed. Test stub defaults preserved, per-experiment configuration restored.
+Logs: fsr-rejection-build.log, fsr-rejection-tests.log,
+fsr-rejection-regression.log in active worktree (copies in deployment kit).
+
+AMD's current published FSR3 shaders additionally scale luma-instability protection
+by 1-saturate(4KVelocity/20); history rectification has a separate motion response.
+These do not all use the configurable VelocityFactor. This is an algorithmic
+lead, not proof of the installed provider's exact internals or the live cause.
+Do not distort camera motion vectors to spoof these thresholds. Source read
+2026-11-09; main is mutable and not a binary provenance guarantee:
+https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/upscalers/fsr3/include/gpu/fsr3upscaler/ffx_fsr3upscaler_luma_instability.h
+https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/upscalers/fsr3/include/gpu/fsr3upscaler/ffx_fsr3upscaler_prepare_reactivity.h
+
+Next useful comparison: CS FSR at approximately Balanced/full eye in the same
+scene, our temporal upscaling disabled so the two never run together. Observe
+head-still strafing versus slow head turning. Keep FSR4 and foveation out of the
+comparison. No diagnostic capture/overlay needed. This turn has NOT switched
+settings or deployed third-party code. The installed CS logs v1-7-2-0; the reviewed
+main-VR source is separately pinned below and not asserted to match that binary.
+Current installed SettingsUser.json has CS upscaleMethod=0 (disabled), whereas
+its saved foveation and fsr4RuntimeEnable are true; account for those if switching.
+Read actual CommunityShaders/SettingsUser.json, not obsolete CommunityShadersUSER.json.
+
+All protected deployment hashes still match: game/Vortex runtime and settings,
+companion DLLs, Lighting.hlsl and vendor DLLs. Primary AFW worktree tracked clean.
+DLSS accepted checkpoint preserved. No further in-headset tuning candidate is
+justified by these tests; GPU input/frame validity remains a live open question.
+
 Current conclusion
 ------------------
 User reports no improvement with custom motion processing bypassed. The run

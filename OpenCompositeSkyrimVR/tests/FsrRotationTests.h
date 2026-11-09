@@ -32,8 +32,9 @@ static void FsrZeroMaskTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
 }
 // Real provider experiment. Analytic plane, exact camera motion, no game capture.
 // Compare identical input streams; do not confuse screen motion with flicker.
-static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdkJitter=false,bool legacyColor=false) {
-    constexpr unsigned w=320,h=180,ow=544,oh=306,frames=48;
+static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdkJitter=false,bool legacyColor=false,bool rejectionTest=false) {
+    const unsigned w=rejectionTest?640:320,h=rejectionTest?640:180;
+    const unsigned ow=rejectionTest?1084:544,oh=rejectionTest?1084:306,frames=rejectionTest?64:48;
     constexpr double focal=.87,plane=20,nearZ=.18564,farZ=5060;
     const double a=farZ/(farZ-nearZ),b=-nearZ*a;
     struct Point {double x,y,z;};
@@ -47,7 +48,9 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdk
         return Point{(focal*(cos(angle)*dx-sin(angle)*plane)/z+.15+1)*.5,
             (1-focal*y/z)*.5,z};
     };
-    auto signal=[](double x,double y){
+    auto signal=[&](double x,double y){
+        // Keep the render-pixel spatial frequencies comparable when increasing resolution.
+        if(rejectionTest){x*=2;y*=2;}
         return 127.5+44*sin(x*13.1+y*3.4)+32*sin(y*11.7-x*2.3)+24*sin(x*.9+y*.7);
     };
     std::vector<uint8_t> rgba(w*h*4);std::vector<float> z(w*h);std::vector<uint32_t> mv(w*h);
@@ -58,16 +61,30 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdk
     staging.MipLevels=staging.ArraySize=staging.SampleDesc.Count=1;
     staging.Format=DXGI_FORMAT_R8G8B8A8_UNORM;staging.Usage=D3D11_USAGE_STAGING;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> read;Check(dev->CreateTexture2D(&staging,nullptr,&read));
-    for(unsigned movement=0;movement<4;++movement)for(float factor:{1.f,.5f,.1f,.05f,.02f,0.f}) {
+    struct Case {const char* name;float velocity,shading,accumulation,minimum;};
+    std::vector<Case> cases;
+    if(rejectionTest)cases={{"default",1,1,.333f,-.333f},{"velocity0",0,1,.333f,-.333f},
+        {"shading0",1,0,.333f,-.333f},{"accumulation1",1,1,1,-.333f},
+        {"minimum0",1,1,.333f,0}};
+    else for(float factor:{1.f,.5f,.1f,.05f,.02f,0.f})cases.push_back({"velocity",factor,1,.333f,-.333f});
+    const auto savedConfig=oovr_global_configuration;
+    for(unsigned movement=0;movement<4;++movement)for(const auto& trial:cases) {
+        const float factor=trial.velocity;
         if((sdkJitter||legacyColor)&&factor!=1.f)continue;
         oovr_global_configuration.fsrVelocityFactor=factor;
+        oovr_global_configuration.fsrShadingChangeScale=trial.shading;
+        oovr_global_configuration.fsrAccumulation=trial.accumulation;
+        oovr_global_configuration.fsrMinDisocclusion=trial.minimum;
         Fsr3Upscaler up;Require(up.Initialize(dev),"rotation FSR init");
         double squaredError=0,temporalError=0,meanError=0;uint64_t samples=0;
         std::vector<double> previousError(64);double previousAngle=0,previousTranslation=0;
         float previousJitterX=0,previousJitterY=0;
         for(unsigned frame=0;frame<frames;++frame) {
-            const double angle=movement==1?frame*.004:movement==3?.003*sin(frame*.19):0;
-            const double translation=movement==2?frame*.10:0;
+            // Up to 1.57 degrees/frame, matching the completed headset run's range.
+            // Translation matches rotation's central optical flow at the plane depth.
+            const double sweep=rejectionTest?.11*sin(frame*.25):frame*.004;
+            const double angle=movement==1?sweep:movement==3?.003*sin(frame*.19):0;
+            const double translation=movement==2?(rejectionTest?plane*tan(sweep):frame*.10):0;
             float jx,jy;Fsr3Upscaler::GetJitterOffset(&jx,&jy,frame,Fsr3Upscaler::GetJitterPhaseCount(w,ow));
             for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
                 const size_t i=y*w+x;const double u=(x+.5-jx)/w,v=(y+.5-jy)/h;
@@ -114,7 +131,9 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdk
         }
         up.Shutdown();
         std::cout<<"FSR_CAMERA scene="<<(movement==0?"stationary":movement==1?"rotation":movement==2?"translation":"micro_rotation")
-            <<" velocityFactor="<<factor<<" sdkJitter="<<sdkJitter<<" legacyColor="<<legacyColor<<" MSE="<<squaredError/samples<<" frameDifferenceMSE="<<temporalError/samples<<" bias="<<meanError/samples<<'\n';
+            <<" velocityFactor="<<factor<<" sdkJitter="<<sdkJitter<<" legacyColor="<<legacyColor
+            <<" rejectionTest="<<rejectionTest<<" trial="<<trial.name
+            <<" MSE="<<squaredError/samples<<" frameDifferenceMSE="<<temporalError/samples<<" bias="<<meanError/samples<<'\n';
     }
-    oovr_global_configuration.fsrVelocityFactor=1;
+    oovr_global_configuration=savedConfig;
 }
