@@ -18,7 +18,8 @@ struct DlssTestConfig {
     float Fsr3ReactivenessScale() const { return 1; }
     float Fsr3AccumulationPerFrame() const { return .333f; }
     float Fsr3MinDisocclusionAccumulation() const { return -.333f; }
-    float Fsr3VelocityFactor() const { return 1; }
+    float fsrVelocityFactor=1;
+    float Fsr3VelocityFactor() const { return fsrVelocityFactor; }
     int quality = 1, model = 11, mode = 3;
     bool outputResolutionMotion = false; // Test-only SDK contract experiment.
     float legacySharpness = -1; // Test-only reproduction of the original out-of-range value.

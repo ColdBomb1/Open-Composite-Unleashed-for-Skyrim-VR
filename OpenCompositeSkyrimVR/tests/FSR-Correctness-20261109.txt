@@ -1,0 +1,145 @@
+FSR correctness review and first candidate - 2026-11-09
+
+Scope and status
+----------------
+User reports crisp locomotion with a stationary head, but grain/static on trees
+and ground during head movement. This pass fixes demonstrable integration issues
+and tests likely causes offline. It does NOT establish the cause of that symptom
+or claim it is fixed. A normal gameplay comparison is the next useful check.
+No in-headset capture, readback, trial marker, or diagnostic overlay is enabled.
+
+Worktree: .codex/worktrees/dlss-foveated/Open-Composite-Unleashed-for-Skyrim-VR
+Branch: codex/fsr-correctness, based on f6a2672.
+Accepted DLSS implementation: c3ab789, tag codex/dlss-complete-20261109.
+Accepted runtime SHA256:
+873258E03A93E51CE247DBCD382A95474F71C626E26F9EC41D6FD31DB946EDEC
+FSR candidate runtime SHA256:
+9FBE73492A7EE6DC93D50D9126E937A59E0C0D6919C23DCE58EB77F2280751FB
+AFW primary worktree remains separate and unmodified.
+
+Changes
+-------
+1. Native FSR measures one interval per stereo sequence, shared by both eyes.
+   The previous timer updated only on left-eye submission. Right-first ordering
+   could use the preceding frame's interval for right and the current interval
+   for left. FsrFrameContracts.h caches by bridge generation and control sequence,
+   handles either order, seeds new generations, and bounds pauses to 100 ms.
+   XrBackend advances control sequence each normal frame even with AFW disabled.
+   AFW/ASW's existing cadence path is deliberately retained.
+
+2. Native FSR no longer gates a successful right-eye dispatch on the last left
+   dispatch's readiness. With right-first ordering that was stale information.
+   Each successful output is current and GPU-fence ordered. This is not a promise
+   of atomic two-eye recovery if one eye independently fails; current submission
+   architecture cannot retract an already-submitted first eye. Failure still
+   invalidates that eye's history. The legacy AFW/ASW gate remains unchanged.
+
+3. If reactive base, depth-edge boost and color boost are all zero, skip the
+   reactive mask generation, its color-copy preparation, and the mask interop
+   copy. Also skip color preparation when only non-color contributions are used.
+   The old shader generated zero in this configuration; there is no implicit
+   player/hand term that this bypass removes. A real-provider test compares an
+   explicit zero mask to no mask: exact RGB equality over 24 stereo frames,
+   including alternating eye order and changing foreground/background inputs.
+   This removes work; no in-game millisecond saving is claimed yet.
+
+4. Bounded passive CPU status counters report native FSR failures, actual history
+   resets, invalid lens extraction, timing and corrected-motion/mask availability.
+   At most 20 active-state transitions per eye, then one line per 600 eye frames.
+   Existing one-time warmup logging could hide later fallback events. These
+   counters let a normal run distinguish fallback/reset instability from a
+   successful FSR reconstruction that still looks grainy.
+
+Audited existing contracts
+-------------------------
+Fsr3Upscaler already has separate native L/R and synthetic L/R contexts, finite
+input validation, per-attempt history invalidation, same-adapter interop, explicit
+DX11/DX12 fence ordering and current-output publication. Tests exercise eye
+isolation, failures/recovery, resize, typed depth crop, sRGB/float resources,
+context flags, and history accumulation. No new defect in those paths was
+demonstrated in this pass.
+
+Native corrected motion uses total engine motion, removes external projection
+jitter exactly once, and preserves small actor residuals. Nonfinite/missing
+motion has camera reconstruction fallback. Depth uses Skyrim's finite standard-Z
+projection, with near/far and focal-length-derived vertical FOV extracted from
+the engine matrices. Origin shifts and asymmetric frusta are accounted for.
+FSR receives render-resolution motion and a separate jitter offset.
+
+FSR already performs its own nearest-depth motion dilation. Copying DLSS's
+output-resolution motion/sky-extension policy without a separate contract test
+would not be justified. No DLSS motion dilation, foliage history override or
+NPC rejection experiment was added to FSR in this candidate.
+
+The existing negative mip bias is intentional: at .59 scale, log2(.59)-1 is
+approximately -1.761, matching the current run's published value. That is not
+evidence of accidental double bias. It can expose high-frequency detail, but
+changing it now would confound comparison with the implementation fixes.
+
+Evidence and limitations
+------------------------
+Release build: OCOVR + OCUTemporalGpuTest succeeded.
+fsr-candidate-tests.log: full temporal GPU suite passed, D3D11 debug errors zero;
+no D3D12 errors reported. Real provider: amd_fidelityfx_upscaler_dx12.dll,
+file version 4.1.0.0, requested API 4.0.3.
+
+FSR accumulation fixture MSE (smaller is better in this fixture):
+  correct                         553.644
+  reversed jitter                1743.5
+  reset every frame              1154.9
+  correctly flagged jittered MV   558.984
+The corresponding DLSS regression also passed. These are synthetic patterns,
+not a ranking of FSR vs DLSS quality in Skyrim.
+
+Added analytic camera experiment (--fsr-camera-test): 320x180 -> 544x306,
+48 frames, known textured plane, asymmetric projection, exact depth and motion.
+Measure error at tracked world points against the same bilinear reference
+footprint, avoiding counting actual screen motion as temporal flicker.
+                    velocity=1 MSE / temporal MSE   velocity=0 MSE / temporal MSE
+  stationary         140.768 / .129894               140.768 / .129894
+  rotation            41.680 / 2.6263                 202.827 / .479136
+  translation         66.844 / 3.79036                300.840 / .999155
+Velocity .5 matched 1 in this fixture. Zero reduced fluctuations but substantially
+worsened reconstruction error on moving detail; it is not a free stability fix.
+No unexpected history reset after initialization. Keep velocity factor 1.
+This experiment isolates the provider, not engine motion accuracy or headset
+presentation; its texture is not a substitute for alpha-tested moving foliage.
+
+64 eyes of historical DLSS capture metadata were also checked through the lens
+extraction math: zero rejected, largest forbidden projection residual 3.13e-8,
+near ~13, far ~353839-354080 game units. This weakens one numerical-failure
+hypothesis, but is NOT evidence from the current FSR/head-motion run.
+
+Latest pre-candidate normal run had two FSR contexts 2151x2151 -> 3645x3645,
+standard depth/sRGB flags 0x120 and no repeated creation/failure messages.
+One-time logging makes that insufficient to rule out intermittent fallback.
+
+Unresolved hypotheses: head-dependent native motion inaccuracies or sampling
+misalignment; FSR's internal history rejection on high-frequency detail; input
+texture/alpha/shadow aliasing; or presentation behavior after upscaling. The
+implementation fixes alone do not distinguish these. Head rotation vs leaning
+and new bounded status counters are useful next observations without a capture.
+
+Configuration and deployment policy
+-----------------------------------
+Keep the user's FSR .59 render scale, sharpness .20, velocity 1, accumulation
+.333, min disocclusion -.333, shading/reactiveness 1, jitter scale 1 and current
+mip settings. All reactive contributions currently zero. No config edits.
+Do not alter the completed DLSS settings, companion, shaders or vendor DLLs.
+Deploy only the runtime in game and Vortex, with per-target rollback backups,
+SHA256 verification, current INI snapshots, and protected-file verification.
+Deployment receipt is authoritative for actual deployment completion/commit.
+
+Normal test (no capture needed)
+------------------------------
+Use the same tree/ground view and current FSR settings. Compare: standing still,
+strafing with head steady, slowly turning head, and leaning without rotating.
+Observe grain, any one-eye instability, moving NPC trails and hands/UI. Report
+whether head-motion grain changes and whether turning differs from leaning.
+Do not change mip bias or sharpness for the first comparison.
+
+Reference
+---------
+AMD FSR upscaler manual (motion conventions, dilation, jitter and masks):
+https://gpuopen.com/manuals/fidelityfx_sdk/techniques/super-resolution-upscaler/
+Matched local parameter comments: libs/fidelityfx/upscalers/include/ffx_upscale.h.

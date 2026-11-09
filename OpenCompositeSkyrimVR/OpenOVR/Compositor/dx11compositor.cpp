@@ -13,6 +13,7 @@
 #include "AFWSubmittedColorProbe.h"
 #include "AFWSubmittedStageTrace.h"
 #include "AFWSourceInputsControl.h"
+#include "FsrFrameContracts.h"
 #include "AFWFinishedEyeLive.h"
 #include "AFWFinishedEyeTiming.h"
 #include "AFWFinishedEyeCompare.h"
@@ -7323,7 +7324,10 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 				// FSR3 to favor current-frame data at depth edges (tree branches against sky),
 				// reducing temporal ghosting on thin geometry.
 				ID3D11Texture2D* reactiveMaskTex = nullptr;
-				if (depthTex) {
+				if (depthTex && fsr_frame::HasReactiveContributions(
+                    oovr_global_configuration.Fsr3ReactiveBase(),
+                    oovr_global_configuration.Fsr3ReactiveEdgeBoost(),
+                    oovr_global_configuration.Fsr3ReactiveColorBoost())) {
 					D3D11_TEXTURE2D_DESC dDesc;
 					depthTex->GetDesc(&dDesc);
 					int reactiveDepthOffX = 0;
@@ -7333,7 +7337,8 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 						reactiveDepthOffX = (int)(dDesc.Width / 2);
 
 					ID3D11ShaderResourceView* rmColorSRV = nullptr;
-					if (EnsureReactiveMaskColorCopyResources(device, perEyeRenderW, perEyeRenderH, fsrSrcDesc.Format)) {
+					if (oovr_global_configuration.Fsr3ReactiveColorBoost()>0 &&
+                        EnsureReactiveMaskColorCopyResources(device, perEyeRenderW, perEyeRenderH, fsrSrcDesc.Format)) {
 						if (colorRegionPtr) {
 							context->CopySubresourceRegion(s_reactiveMaskColorTex, 0,
 							    0, 0, 0, fsrSrc, 0, colorRegionPtr);
@@ -7415,6 +7420,14 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 					s_fsr3LastFrameTime = now;
 				}
 				float deltaMs = s_fsr3StereoFrameDeltaMs;
+                // Preserve the AFW/ASW cadence path; ordinary stereo consumes
+                // one interval for both eyes even when right is submitted first.
+                const bool nativeFsr=!oovr_global_configuration.AFWEnabled()&&!oovr_global_configuration.ASWEnabled();
+                if(nativeFsr&&s_pBridge) {
+                    static fsr_frame::StereoClock clock;
+                    deltaMs=clock.Observe(bridgeResources.generation,s_pBridge->afwControlSequence,
+                        std::chrono::duration<double,std::milli>(now.time_since_epoch()).count());
+                }
 
 				// Build dispatch parameters
 				Fsr3Upscaler::DispatchParams fsr3Params = {};
@@ -7693,7 +7706,7 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 
 				// Sync both eyes: if left eye wasn't ready (warmup), force right eye to use
 				// fallback too, so both eyes transition to FSR3 output on the same stereo frame.
-				{
+				if(!nativeFsr) {
 					static bool s_fsr3LeftEyeReady = false;
 					if (s_currentEyeIdx == 0) {
 						s_fsr3LeftEyeReady = fsr3Ok;
@@ -7701,6 +7714,21 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 						fsr3Ok = false;
 					}
 				}
+                // Native outputs are independently ordered by the DX11/DX12
+                // fence. Last frame's left-eye success says nothing about this
+                // frame's right eye. The non-native legacy path above is kept.
+                if(nativeFsr) {
+                    struct Status {unsigned frames=0,failures=0,resets=0,badLens=0;int active=-1;unsigned transitions=0;};
+                    static Status status[2];auto& st=status[s_currentEyeIdx];
+                    ++st.frames;st.failures+=!fsr3Ok;st.resets+=fsr3Ok&&s_fsr3Upscaler->LastDispatchReset(s_currentEyeIdx);
+                    st.badLens+=!(lens.nearZ>0&&lens.farZ>lens.nearZ&&lens.fovY>0);
+                    if((st.active!=int(fsr3Ok)&&st.transitions++<20)||st.frames%600==0) {
+                        OOVR_LOGF("FSR3 native status: eye=%d active=%d frames=%u failures=%u resets=%u badLens=%u dt=%.3f near=%.6f far=%.3f fov=%.6f correctedMotion=%d reactive=%d",
+                            s_currentEyeIdx,int(fsr3Ok),st.frames,st.failures,st.resets,st.badLens,deltaMs,
+                            lens.nearZ,lens.farZ,lens.fovY,int(cameraMVTex!=nullptr),int(reactiveMaskTex!=nullptr));
+                    }
+                    st.active=int(fsr3Ok);
+                }
 
 				if (fsr3Ok) {
 					ID3D11Texture2D* fsr3Output = s_fsr3Upscaler->GetOutputDX11(s_currentEyeIdx);

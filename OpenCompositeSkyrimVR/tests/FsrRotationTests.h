@@ -1,0 +1,111 @@
+#pragma once
+static void FsrZeroMaskTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
+    constexpr unsigned w=128,h=80,ow=224,oh=144;
+    std::vector<uint8_t> rgba(w*h*4),mask(w*h);std::vector<uint32_t> mv(w*h);std::vector<float> z(w*h);
+    auto color=Texture(dev,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,0);
+    auto depth=Texture(dev,w,h,DXGI_FORMAT_R32_FLOAT,nullptr,0);
+    auto motion=Texture(dev,w,h,DXGI_FORMAT_R16G16_FLOAT,mv.data(),w*4);
+    auto zero=Texture(dev,w,h,DXGI_FORMAT_R8_UNORM,mask.data(),w);
+    auto staging=[&]{D3D11_TEXTURE2D_DESC d{};d.Width=ow;d.Height=oh;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> t;Check(dev->CreateTexture2D(&d,nullptr,&t));return t;};
+    auto left=staging(),right=staging();Fsr3Upscaler up;Require(up.Initialize(dev),"zero mask provider init");
+    for(unsigned frame=0;frame<24;++frame) {
+        float jx,jy;Fsr3Upscaler::GetJitterOffset(&jx,&jy,frame,Fsr3Upscaler::GetJitterPhaseCount(w,ow));
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){const auto i=y*w+x;
+            const bool foreground=x>frame+15&&x<frame+35;
+            rgba[i*4]=uint8_t(128+100*sin((x-jx)*.7+(y-jy)*.3+frame*.02));
+            rgba[i*4+1]=foreground?220:40;rgba[i*4+2]=foreground?20:150;rgba[i*4+3]=255;z[i]=foreground?.4f:.9f;}
+        ctx->UpdateSubresource(color.Get(),0,nullptr,rgba.data(),w*4,0);ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),w*4,0);
+        Fsr3Upscaler::DispatchParams p{};p.color=color.Get();p.depth=depth.Get();p.motionVectors=motion.Get();
+        p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.jitterX=jx;p.jitterY=jy;
+        p.cameraNear=1;p.cameraFar=100;p.cameraFovY=1.7f;p.viewToMeters=1;p.deltaTimeMs=1000.f/90;
+        for(unsigned first=0;first<2;++first){const unsigned eye=first^(frame&1);p.reactiveMask=eye?nullptr:zero.Get();
+            Require(up.Dispatch(eye,ctx,p),"zero/absent mask dispatch");Require(fsrTestRecorder.reset==(frame==0),"zero/absent mask reset history");}
+        ctx->CopyResource(left.Get(),up.GetOutputDX11(0));ctx->CopyResource(right.Get(),up.GetOutputDX11(1));
+        D3D11_MAPPED_SUBRESOURCE l{},r{};Check(ctx->Map(left.Get(),0,D3D11_MAP_READ,0,&l));Check(ctx->Map(right.Get(),0,D3D11_MAP_READ,0,&r));
+        bool equal=true;for(unsigned y=0;y<oh;++y)for(unsigned x=0;x<ow;++x)
+            equal&=memcmp(static_cast<const uint8_t*>(l.pData)+y*l.RowPitch+x*4,static_cast<const uint8_t*>(r.pData)+y*r.RowPitch+x*4,3)==0;
+        ctx->Unmap(left.Get(),0);ctx->Unmap(right.Get(),0);Require(equal,"absent reactive mask differs from zero mask");
+    }
+    up.Shutdown();std::cout<<"FSR zero/absent reactive mask: exact RGB equality over 24 stereo frames and both eye orders\n";
+}
+// Real provider experiment. Analytic plane, exact camera motion, no game capture.
+// Compare identical input streams; do not confuse screen motion with flicker.
+static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
+    constexpr unsigned w=320,h=180,ow=544,oh=306,frames=48;
+    constexpr double focal=.87,plane=20,nearZ=.18564,farZ=5060;
+    const double a=farZ/(farZ-nearZ),b=-nearZ*a;
+    struct Point {double x,y,z;};
+    auto world=[&](double u,double v,double angle,double translation){
+        const double x=(2*u-1-.15)/focal,y=(1-2*v)/focal;
+        const double dx=cos(angle)*x+sin(angle),dz=-sin(angle)*x+cos(angle);
+        return Point{translation+dx*plane/dz,y*plane/dz,plane/dz};
+    };
+    auto project=[&](double x,double y,double angle,double translation){
+        const double dx=x-translation,z=sin(angle)*dx+cos(angle)*plane;
+        return Point{(focal*(cos(angle)*dx-sin(angle)*plane)/z+.15+1)*.5,
+            (1-focal*y/z)*.5,z};
+    };
+    auto signal=[](double x,double y){
+        return 127.5+44*sin(x*13.1+y*3.4)+32*sin(y*11.7-x*2.3)+24*sin(x*.9+y*.7);
+    };
+    std::vector<uint8_t> rgba(w*h*4);std::vector<float> z(w*h);std::vector<uint32_t> mv(w*h);
+    auto color=Texture(dev,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,0);
+    auto depth=Texture(dev,w,h,DXGI_FORMAT_R32_FLOAT,nullptr,0);
+    auto motion=Texture(dev,w,h,DXGI_FORMAT_R16G16_FLOAT,nullptr,0);
+    D3D11_TEXTURE2D_DESC staging{};staging.Width=ow;staging.Height=oh;
+    staging.MipLevels=staging.ArraySize=staging.SampleDesc.Count=1;
+    staging.Format=DXGI_FORMAT_R8G8B8A8_UNORM;staging.Usage=D3D11_USAGE_STAGING;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> read;Check(dev->CreateTexture2D(&staging,nullptr,&read));
+    for(unsigned movement=0;movement<3;++movement)for(float factor:{1.f,.5f,0.f}) {
+        oovr_global_configuration.fsrVelocityFactor=factor;
+        Fsr3Upscaler up;Require(up.Initialize(dev),"rotation FSR init");
+        double squaredError=0,temporalError=0,meanError=0;uint64_t samples=0;
+        std::vector<double> previousError(64);double previousAngle=0,previousTranslation=0;
+        for(unsigned frame=0;frame<frames;++frame) {
+            const double angle=movement==1?frame*.004:0,translation=movement==2?frame*.10:0;
+            float jx,jy;Fsr3Upscaler::GetJitterOffset(&jx,&jy,frame,Fsr3Upscaler::GetJitterPhaseCount(w,ow));
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                const size_t i=y*w+x;const double u=(x+.5-jx)/w,v=(y+.5-jy)/h;
+                const auto point=world(u,v,angle,translation);
+                const auto old=project(point.x,point.y,previousAngle,previousTranslation);
+                const auto value=uint8_t(std::clamp(std::lround(signal(point.x,point.y)),0l,255l));
+                rgba[i*4]=rgba[i*4+1]=rgba[i*4+2]=value;rgba[i*4+3]=255;
+                z[i]=float(a+b/point.z);
+                mv[i]=uint32_t(MotionHalf(float(old.x-u)))|(uint32_t(MotionHalf(float(old.y-v)))<<16);
+            }
+            ctx->UpdateSubresource(color.Get(),0,nullptr,rgba.data(),w*4,0);
+            ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),w*4,0);
+            ctx->UpdateSubresource(motion.Get(),0,nullptr,mv.data(),w*4,0);
+            Fsr3Upscaler::DispatchParams p{};p.color=color.Get();p.depth=depth.Get();p.motionVectors=motion.Get();
+            p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.jitterX=jx;p.jitterY=jy;
+            p.deltaTimeMs=1000.f/90;p.cameraNear=nearZ;p.cameraFar=farZ;p.cameraFovY=2*atan(1/focal);p.viewToMeters=1;
+            Require(up.Dispatch(0,ctx,p),"rotation FSR dispatch");
+            Require(fsrTestRecorder.reset==(frame==0),"camera motion reset FSR history");
+            ctx->CopyResource(read.Get(),up.GetOutputDX11(0));D3D11_MAPPED_SUBRESOURCE map{};
+            Check(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
+            auto pixel=[&](int x,int y){return double(static_cast<const uint8_t*>(map.pData)[y*map.RowPitch+x*4]);};
+            for(unsigned i=0;i<64;++i) {
+                const double wx=-8.+(i%8)*2.,wy=-7.+(i/8)*2.;
+                const auto screen=project(wx,wy,angle,translation);
+                const double px=screen.x*ow-.5,py=screen.y*oh-.5;const int ix=int(floor(px)),iy=int(floor(py));
+                Require(ix>=1&&ix+1<int(ow)-1&&iy>=1&&iy+1<int(oh)-1,"rotation sample escaped screen");
+                const double fx=px-ix,fy=py-iy;
+                const double value=(pixel(ix,iy)*(1-fx)+pixel(ix+1,iy)*fx)*(1-fy)+(pixel(ix,iy+1)*(1-fx)+pixel(ix+1,iy+1)*fx)*fy;
+                // Use the same bilinear footprint on analytic output centers;
+                // otherwise moving between output pixels biases this metric.
+                auto expected=[&](int x,int y){auto q=world((x+.5)/ow,(y+.5)/oh,angle,translation);return signal(q.x,q.y);};
+                const double truth=(expected(ix,iy)*(1-fx)+expected(ix+1,iy)*fx)*(1-fy)+(expected(ix,iy+1)*(1-fx)+expected(ix+1,iy+1)*fx)*fy;
+                const double error=value-truth;
+                if(frame>=16){squaredError+=error*error;temporalError+=pow(error-previousError[i],2);meanError+=error;++samples;}
+                previousError[i]=error;
+            }
+            ctx->Unmap(read.Get(),0);previousAngle=angle;previousTranslation=translation;
+        }
+        up.Shutdown();
+        std::cout<<"FSR_CAMERA scene="<<(movement==0?"stationary":movement==1?"rotation":"translation")
+            <<" velocityFactor="<<factor<<" MSE="<<squaredError/samples<<" frameDifferenceMSE="<<temporalError/samples<<" bias="<<meanError/samples<<'\n';
+    }
+    oovr_global_configuration.fsrVelocityFactor=1;
+}

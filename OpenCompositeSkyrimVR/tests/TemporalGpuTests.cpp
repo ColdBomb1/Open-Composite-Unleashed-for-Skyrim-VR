@@ -83,6 +83,7 @@ static void CheckDepth(ID3D11Device* dev, ID3D11DeviceContext* ctx,
 #include "../OpenOVR/Compositor/Fsr3Upscaler.h"
 #include "../OpenOVR/Compositor/TemporalProjection.h"
 #include "../OpenOVR/Compositor/TemporalMotion.h"
+#include "../OpenOVR/Compositor/FsrFrameContracts.h"
 #include <d3dcompiler.h>
 #include <d3d11sdklayers.h>
 #include <fstream>
@@ -158,6 +159,23 @@ static void MotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx)
 #include "TemporalMVDilationTest.h"
 #include "TemporalOutputMotionTest.h"
 #include "LegacyMotionJitterTest.h"
+static void FsrFrameTests() {
+    fsr_frame::StereoClock leftFirst,rightFirst;
+    double time=100;
+    for(unsigned frame=0;frame<100;++frame) {
+        const double interval=frame%3==0?8.:frame%3==1?13.:22.;time+=interval;
+        const float l=leftFirst.Observe(1,frame,time),r=rightFirst.Observe(1,frame,time);
+        Require(l==r,"FSR clock depends on first eye");
+        Require(leftFirst.Observe(1,frame,time+3)==l&&rightFirst.Observe(1,frame,time+5)==r,"FSR eyes use different frame intervals");
+        if(frame)Require(std::abs(l-interval)<.001,"FSR clock reused prior frame interval");
+    }
+    Require(std::abs(leftFirst.Observe(2,0,time+5000)-1000.f/90)<.001,"FSR bridge generation inherited old timing");
+    Require(leftFirst.Observe(2,1,time+6000)==100,"FSR long pause not bounded");
+    Require(leftFirst.Observe(2,2,time+6000.1)==1,"FSR tiny interval not bounded");
+    Require(!fsr_frame::HasReactiveContributions(0,0,0)&&fsr_frame::HasReactiveContributions(.1f,0,0)&&
+        fsr_frame::HasReactiveContributions(0,.1f,0)&&fsr_frame::HasReactiveContributions(0,0,.1f),"FSR reactive contribution detection");
+    std::cout<<"FSR stereo timing: variable cadence, both eye orders, generation restart and interval bounds passed\n";
+}
 static void FsrTests(ID3D11Device* dev,ID3D11DeviceContext* ctx)
 {
     constexpr uint32_t w=640,h=360;
@@ -395,6 +413,7 @@ static void CheckDebugErrors(ID3D11Device* device) {
     Require(!fsrTestRecorder.debugErrors,"D3D12 debug errors");
 }
 
+#include "FsrRotationTests.h"
 int main(int argc,char** argv)
 try {
     ComPtr<ID3D12Debug> debug12;
@@ -403,6 +422,9 @@ try {
     HRESULT hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,
         nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx);
     if(FAILED(hr))Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&ctx));
+    if(argc==2 && std::string(argv[1])=="--fsr-camera-test") {
+        FsrRotationTests(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
+    }
     if(argc==2 && std::string(argv[1])=="--output-motion-cost") {
         OutputMotionCost(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
     }
@@ -441,7 +463,7 @@ try {
         Replay(device.Get(),ctx.Get(),argv[2],argv[3],std::string(argv[4])=="fsr");CheckDebugErrors(device.Get());return 0;
     }
     Require(argc==1,"Unknown test arguments or missing replay arguments");
-    MotionTests(device.Get(),ctx.Get());MotionDilationTests(device.Get(),ctx.Get());OutputMotionTests(device.Get(),ctx.Get());LegacyMotionJitterTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());
+    FsrFrameTests();MotionTests(device.Get(),ctx.Get());MotionDilationTests(device.Get(),ctx.Get());OutputMotionTests(device.Get(),ctx.Get());LegacyMotionJitterTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());FsrZeroMaskTests(device.Get(),ctx.Get());
     AccumulationTests(device.Get(),ctx.Get(),true);
     AccumulationTests(device.Get(),ctx.Get(),false);
     CheckDebugErrors(device.Get());
