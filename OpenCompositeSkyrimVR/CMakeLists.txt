@@ -688,6 +688,13 @@ if (WIN32)
 			"${CMAKE_CURRENT_SOURCE_DIR}/libs/dlss/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
 		set_target_properties(OCUDlssGpuTest PROPERTIES
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+		add_executable(OCUDlssFoveationTest EXCLUDE_FROM_ALL
+			tests/DlssFoveationTests.cpp OpenOVR/Compositor/DlssUpscaler.cpp)
+		target_compile_definitions(OCUDlssFoveationTest PRIVATE OCU_DLSS_SELF_TEST SUPPORT_DX SUPPORT_DX11 OC_HAS_DLSS)
+		target_include_directories(OCUDlssFoveationTest PRIVATE libs/dlss/include)
+		target_link_libraries(OCUDlssFoveationTest PRIVATE d3d11 dxgi d3dcompiler
+			"${CMAKE_CURRENT_SOURCE_DIR}/libs/dlss/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+		set_target_properties(OCUDlssFoveationTest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
 	endif()
 	# Production OSC frame/gait and WIP semantics, without UDP threads or sleeps.
 	add_executable(OCURuntimeSemanticsSelfTest EXCLUDE_FROM_ALL

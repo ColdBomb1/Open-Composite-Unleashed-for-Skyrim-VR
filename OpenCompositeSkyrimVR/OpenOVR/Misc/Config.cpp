@@ -429,6 +429,10 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(bool, dlssOutputResolutionMotion);
 		CFGOPT(bool, dlssOutputMotionSkyExtension);
 		CFGOPT(int, dlssOutputMotionSkyRadius);
+		CFGOPT(bool, dlssFoveated);
+		CFGOPT(float, dlssFoveatedCenterScale);
+		CFGOPT(float, dlssFoveatedFeather);
+		CFGOPT(float, dlssFoveatedHorizontalScale);
 		CFGOPT(bool, dlssLegacyInputDiagnostic);
 		CFGOPT(bool, dlssLegacySdkJitter);
 		CFGOPT(bool, dlssLegacyRemoveMotionJitter);

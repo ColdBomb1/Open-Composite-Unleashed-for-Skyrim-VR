@@ -6,6 +6,7 @@
 #include <cstdint>
 #include "DlssContracts.h"
 #include "TemporalOutputMotion.h"
+#include "DlssFoveation.h"
 
 // NVIDIA DLSS NGX SDK headers (present only when libs/dlss/ is installed)
 #include <nvsdk_ngx.h>
@@ -54,6 +55,7 @@ public:
 		bool resolveMotionAtOutputResolution = false; ///< Experimental ordinary DLSS: input remains undilated render-grid UV motion
 		bool outputMotionSkyExtension = false; ///< Optional sky coverage only when the tight kernel contains no foreground
 		uint32_t outputMotionSkyRadius = 4; ///< Output-pixel radius [4,12], used only when sky extension is enabled
+		dlss_foveation::Settings foveation{}; ///< Ordinary native DLSS only; full-eye preparation is preserved.
 	};
 
 	/// Override the DLSS quality preset for this upscaler instance.
@@ -78,6 +80,8 @@ public:
 	bool LastDispatchReset(int eye) const { return eye>=0 && eye<4 && m_lastReset[eye]; }
 	uint32_t LastFeatureFlags(int eye) const { return eye>=0 && eye<4 ? m_captureFeatureFlags[eye] : 0; }
 	int LastModel(int eye) const { return eye>=0 && eye<4 ? m_captureModel[eye] : 0; }
+	bool LastFoveationActive(int eye) const { return eye>=0 && eye<2 && m_foveatedActive[eye]; }
+	dlss_foveation::Plan LastFoveationPlan(int eye) const { return eye>=0 && eye<4 ? m_foveatedPlan[eye] : dlss_foveation::Plan{}; }
 	// Scratch from the most recent successful high-motion dispatch; snapshot
 	// immediately, before evaluating the other eye. Never an eye history texture.
 	ID3D11Texture2D* LastResolvedMotionDX11() const { return m_resolvedMotionValid ? m_outputMotion.Get() : nullptr; }
@@ -87,6 +91,10 @@ public:
 	static int  GetJitterPhaseCount(uint32_t renderWidth, uint32_t displayWidth);
 
 private:
+	bool DispatchImpl(int eyeIdx, ID3D11DeviceContext* ctx, const DispatchParams& params);
+	dlss_foveation::Resources m_foveation;
+	dlss_foveation::Plan m_foveatedPlan[4]{};
+	bool m_foveatedActive[4]{}, m_foveatedFailed[4]{};
 	bool EnsureFeature(int eyeIdx, ID3D11DeviceContext* ctx,
 	    const DispatchParams& params);
 	void DestroyFeature(int eyeIdx);

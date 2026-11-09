@@ -210,6 +210,9 @@ void DlssUpscaler::Shutdown()
 {
 	m_ready = false;
 	m_outputMotion.Reset();m_resolvedMotionValid=false;
+	m_foveation.Reset();
+	std::fill_n(m_foveatedActive,4,false);std::fill_n(m_foveatedFailed,4,false);
+	std::fill_n(m_foveatedPlan,4,dlss_foveation::Plan{});
 	for (int i = 0; i < kHandleCount; i++) {
 		DestroyFeature(i);
 		m_createFailed[i] = false;
@@ -472,8 +475,25 @@ void DlssUpscaler::InvalidateHistory(int eyeIdx)
 
 bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const DispatchParams& params)
 {
+	if(eyeIdx<0 || eyeIdx>=kHandleCount)return false;
+	auto selected=params;
+	if(eyeIdx>=2 || params.captureTemporalAFW)selected.foveation.enabled=false;
+	if(!selected.foveation.enabled)m_foveatedFailed[eyeIdx]=false;
+	if(m_foveatedFailed[eyeIdx])selected.foveation.enabled=false;
+	if(DispatchImpl(eyeIdx,ctx,selected))return true;
+	if(!selected.foveation.enabled)return false;
+	// Never present a stale center or retry an unsupported crop every frame.
+	m_foveatedFailed[eyeIdx]=true;
+	OOVR_LOGF("DLSS foveation: eye=%d falling back to full-eye DLSS until disabled/re-enabled",eyeIdx);
+	selected.foveation.enabled=false;selected.reset=true;
+	return DispatchImpl(eyeIdx,ctx,selected);
+}
+
+bool DlssUpscaler::DispatchImpl(int eyeIdx, ID3D11DeviceContext* ctx, const DispatchParams& params)
+{
 	m_resolvedMotionValid=false;
 	if (eyeIdx < 0 || eyeIdx >= kHandleCount) return false;
+	m_foveatedActive[eyeIdx]=false;
 	dlss_contract::EvaluationAttempt attempt { m_history[eyeIdx] };
 	if (!m_ready || !m_device || !ctx || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
 
@@ -505,7 +525,11 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 		return false;
 	}
 
-	if (!EnsureFeature(eyeIdx, ctx, params))
+	const auto plan=dlss_foveation::MakePlan(params.renderWidth,params.renderHeight,params.outputWidth,params.outputHeight,params.foveation);
+	auto featureParams=params;
+	featureParams.renderWidth=plan.rw;featureParams.renderHeight=plan.rh;
+	featureParams.outputWidth=plan.ow;featureParams.outputHeight=plan.oh;
+	if (!EnsureFeature(eyeIdx, ctx, featureParams))
 		return false;
 
 	// Resolve sub-regions: if inputs are stereo-combined, copy per-eye region to staging
@@ -603,6 +627,14 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	    sdkScaleX=(params.mvScaleX/params.renderWidth)*params.outputWidth;
 	    sdkScaleY=(params.mvScaleY/params.renderHeight)*params.outputHeight;
 	}
+	if(plan.active && params.resolveMotionAtOutputResolution) {
+	    if(!m_foveation.CropMotion(m_device,ctx,plan,mvIn))return false;
+	    mvIn=m_foveation.Motion();
+	    // Motion retains full-eye UV units, but this feature's output grid has
+	    // its own rounded scale. Multiplying by the cropped width alone is wrong.
+	    sdkScaleX=params.mvScaleX*float(plan.ow)/plan.rw;
+	    sdkScaleY=params.mvScaleY*float(plan.oh)/plan.rh;
+	}
 	// Build DLSS evaluate parameters and dispatch
 	NVSDK_NGX_D3D11_DLSS_Eval_Params evalParams = {};
 	evalParams.Feature.pInColor         = colorIn;
@@ -613,6 +645,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	evalParams.InJitterOffsetX          = params.jitterX;
 	evalParams.InJitterOffsetY          = params.jitterY;
 	evalParams.InReset                  = m_history[eyeIdx].NeedsReset(params.reset ||
+	    plan!=m_foveatedPlan[eyeIdx] ||
 	    params.outputMotionSkyExtension!=m_lastOutputSkyExtension[eyeIdx] ||
 	    (params.outputMotionSkyExtension && params.outputMotionSkyRadius!=m_lastOutputSkyRadius[eyeIdx])) ? 1 : 0;
 	evalParams.InFrameTimeDeltaInMsec   = std::max(1.0f, params.deltaTimeMs);
@@ -628,8 +661,14 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 
 	// CRITICAL: InRenderSubrectDimensions tells DLSS the actual render area within the
 	// input textures. Without this (0x0), DLSS sees an invalid empty region → 0xBAD00005.
-	evalParams.InRenderSubrectDimensions.Width  = params.renderWidth;
-	evalParams.InRenderSubrectDimensions.Height = params.renderHeight;
+	evalParams.InRenderSubrectDimensions.Width  = plan.rw;
+	evalParams.InRenderSubrectDimensions.Height = plan.rh;
+	if(plan.active) {
+	    evalParams.InColorSubrectBase={plan.x,plan.y};
+	    evalParams.InDepthSubrectBase={plan.x,plan.y};
+	    evalParams.InBiasCurrentColorSubrectBase={plan.x,plan.y};
+	    if(!params.resolveMotionAtOutputResolution)evalParams.InMVSubrectBase={plan.x,plan.y};
+	}
 
 	// DIAG: log the actual dispatch params once per ~30 stereo frames per eye
 	{
@@ -653,7 +692,7 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 	NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(ctx, m_handle[eyeIdx], m_featureParams[eyeIdx], &evalParams);
 	// Capture the resolved per-eye resources actually evaluated by NGX, not the
 	// caller's potentially stereo-packed inputs. The NGX history is NOT reset.
-	if (g_aswProvider && g_aswProvider->NativeCaptureArmed()) {
+	if (g_aswProvider && g_aswProvider->NativeCaptureArmed() && !plan.active) {
 		ASWProvider::CaptureUpscaleParams cp = {};
 		cp.kind = 1; cp.handleIndex = eyeIdx;
 		cp.featureFlags = m_captureFeatureFlags[eyeIdx];
@@ -681,6 +720,13 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 		return false;
 	}
 
+	if(plan.active && !m_foveation.Compose(m_device,ctx,eyeIdx,plan,params.foveation,params.jitterX,params.jitterY,colorIn,m_output[eyeIdx]))return false;
+	if(plan!=m_foveatedPlan[eyeIdx]) {
+	    OOVR_LOGF("DLSS foveation: eye=%d active=%d full=%ux%u->%ux%u cropOrigin=(%u,%u) crop=%ux%u->%ux%u center=%.3f feather=%.3f horizontal=%.3f",
+	        eyeIdx,int(plan.active),plan.fullRW,plan.fullRH,plan.fullOW,plan.fullOH,plan.x,plan.y,plan.rw,plan.rh,plan.ow,plan.oh,
+	        params.foveation.centerScale,params.foveation.feather,params.foveation.horizontalScale);
+	}
+	m_foveatedPlan[eyeIdx]=plan;m_foveatedActive[eyeIdx]=plan.active;
 	attempt.Accept();
 	m_lastOutputSkyExtension[eyeIdx]=params.outputMotionSkyExtension;
 	m_lastOutputSkyRadius[eyeIdx]=params.outputMotionSkyRadius;
@@ -696,7 +742,8 @@ bool DlssUpscaler::Dispatch(int eyeIdx, ID3D11DeviceContext* ctx, const Dispatch
 
 ID3D11Texture2D* DlssUpscaler::GetOutputDX11(int eyeIdx) const
 {
-	return eyeIdx >= 0 && eyeIdx < kHandleCount && m_history[eyeIdx].valid ? m_output[eyeIdx] : nullptr;
+	if(eyeIdx<0 || eyeIdx>=kHandleCount || !m_history[eyeIdx].valid)return nullptr;
+	return m_foveatedActive[eyeIdx]?m_foveation.Output(eyeIdx):m_output[eyeIdx];
 }
 
 bool DlssUpscaler::DispatchWarp(int eyeIdx, ID3D11DeviceContext* ctx, const DispatchParams& params)

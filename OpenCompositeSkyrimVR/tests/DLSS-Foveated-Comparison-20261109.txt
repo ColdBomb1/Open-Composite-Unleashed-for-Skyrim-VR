@@ -1,0 +1,87 @@
+Optional fixed-foveated DLSS comparison -- 2026-11-09
+
+Built from ed843f8151572b31e7595908f695c85dce7ba599, the source corresponding
+to the user's restored AB31F683 runtime. Isolated branch/worktree:
+codex/dlss-foveated-comparison under .codex/worktrees/dlss-foveated.
+No later NPC replay/wake-repair or companion experiments are included.
+
+Settings
+  dlssFoveated=true (default in source is false)
+  dlssFoveatedCenterScale=0.60
+  dlssFoveatedFeather=0.05
+  dlssFoveatedHorizontalScale=1.00
+These match the saved CS center size/width, zero eye offsets, and current CS
+default outer feather as closely as practical. Fixed center, not gaze tracked.
+Shape is a fourth-power superellipse; outer region is spatially upscaled.
+No peripheral TAA. Center scale is a dimension, not a pixel-area percentage.
+
+Retained
+Full-eye depth extraction, native motion and jitter correction, output-resolution
+motion filtering, and radius-12 sky coverage. Current Lighting.hlsl, Model K,
+Balanced, mip bias, companion, NVIDIA/AMD libraries, and AFW baseline remain.
+This first trial saves SDK work; it deliberately does not combine a new foliage
+policy with foveation. FSR and AFW/ASW dispatch paths are unchanged.
+
+Implementation
+An integer input crop includes the core, feather, and eight extra input pixels
+of reconstruction support. Output dimensions preserve the original scale up to
+integer rounding. NGX color/depth/bias use input subrect offsets. Full-eye
+resolved motion is remapped onto the crop output lattice, keeping full-eye UV
+units and scaling by fullRenderSize * cropOutputSize / cropRenderSize. Raw
+render-resolution motion uses unchanged full-eye UV-to-input-pixel scales.
+The full-eye image is composed with the exact input-crop affine transform;
+independently rounded input/output origins are never assumed equivalent.
+Periphery samples undo raster jitter. Center uses the existing DLSS result.
+
+Histories stay eye-private. Crop/full-grid changes reset the relevant eye;
+steady crops retain accumulation. Public output remains full-size. Failed crop
+evaluation/composition invalidates stale output and retries full-eye DLSS; the
+failed foveated path is suppressed until disabled/re-enabled or restart.
+Invalid geometry and full-coverage settings use the full-eye path directly.
+
+AFW and ASW exclude foveation. Existing temporal capture requests temporarily
+use the original full-eye contract rather than mislabel cropped SDK resources.
+Do not arm those capture helpers for this comparison: their mode change would
+invalidate the intended timing comparison. Normal OpenXR screenshots are fine.
+
+Validation
+Release DLSS contract tests: passed.
+Existing production-wrapper real NGX GPU regression: passed, 29 evaluations.
+New hardware GPU tests: passed, zero D3D11 debug errors.
+  Odd-resolution crop bounds and complete feather support.
+  Independent affine color-ramp reference across the entire output.
+  Subpixel periphery jitter sign/phase checks.
+  Crop output-motion sample selection and unchanged UV units.
+  Stereo output lifetime and touched compute bindings.
+  Actual K/Balanced NGX crop evaluation, full-size output, independent eye color.
+  Stable history, crop resize/full-eye transitions, AFW/ASW exclusions.
+  Failed frames cannot expose an old composed image.
+  Moving jittered thin-line scene: center ramp mean absolute difference from
+  full-eye DLSS 0.206/255, max 10/255 over 5,728,320 channel samples. This tests
+  alignment/scale; it is not a substitute for foliage/NPC quality acceptance.
+
+Initial synthetic timing, 2114x2114 -> 3644x3644 per eye, K/Balanced:
+  full-eye stereo: 4.734 ms
+  foveated stereo: 3.498 ms
+  crop: 1496x1496 -> 2579x2579 (50.09% of full SDK output pixels)
+24 warm stereo pairs, GPU timestamps. Includes unchanged full foliage resolve,
+NGX evaluation, crop-MV remap, and composition. No claim of in-game frame time.
+The full application build was running on CPU during this initial timing run;
+use it as a preliminary comparison, not a precise performance guarantee.
+After the runtime build completed, the same benchmark measured 4.680 ms full
+versus 3.335 ms foveated (about 1.345 ms saved in this synthetic GPU workload).
+The Release OCOVR runtime build completed successfully. Candidate SHA256:
+69BE962A286F7788447A5BABD29EE53F497E4C1B767A8EB5AC76D92D35D3D618.
+
+User comparison
+Start with the deployed foveated profile. Use the same save, Model K/Balanced,
+output resolution, and scene as CS. Check render time while standing still and
+strafing, center foliage, distant moving NPCs, and the transition/periphery while
+turning the head. The peripheral image intentionally has less temporal detail.
+Exit the game and use Use-Full-Eye.cmd for the control, or Use-Foveated.cmd to
+return. Both use the same candidate DLL and differ only in dlssFoveated.
+No capture is armed. Backups and hashes are recorded in the deployment kit.
+
+Source inspiration (reviewed, not deployed wholesale):
+https://github.com/ParticleTroned/skyrim-community-shaders/tree/e9897918ee80986564386852333aa6722bd73816
+Especially Common/FoveatedMask.hlsli and Upscaling/FoveatedPeripheryCS.hlsl.

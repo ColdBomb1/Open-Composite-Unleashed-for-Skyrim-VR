@@ -193,6 +193,10 @@ public:
 	inline bool DlssSkyMotionExtension() const { return dlssSkyMotionExtension; }
 	inline bool DlssOutputResolutionMotion() const { return dlssOutputResolutionMotion; }
 	inline bool DlssOutputMotionSkyExtension() const { return dlssOutputMotionSkyExtension; }
+	inline bool DlssFoveated() const { return dlssFoveated; }
+	inline float DlssFoveatedCenterScale() const { return dlssFoveatedCenterScale; }
+	inline float DlssFoveatedFeather() const { return dlssFoveatedFeather; }
+	inline float DlssFoveatedHorizontalScale() const { return dlssFoveatedHorizontalScale; }
 	inline int DlssOutputMotionSkyRadius() const { return dlssOutputMotionSkyRadius < 4 ? 4 : (dlssOutputMotionSkyRadius > 12 ? 12 : dlssOutputMotionSkyRadius); }
 	inline bool DlssLegacyInputDiagnostic() const { return dlssLegacyInputDiagnostic; }
 	inline bool DlssLegacySdkJitter() const { return dlssLegacySdkJitter; }
@@ -519,6 +523,10 @@ private:
 	bool dlssOutputResolutionMotion = false; // Experimental ordinary DLSS only; tight output-pixel motion dilation
 	bool dlssOutputMotionSkyExtension = false; // Optional sky-only extension; requires output-resolution motion
 	int dlssOutputMotionSkyRadius = 4; // Output-pixel radius [4,12]; does not widen non-sky foreground motion
+	bool dlssFoveated = false; // Native stereo only, opt-in fixed center with spatial periphery
+	float dlssFoveatedCenterScale = 0.60f;
+	float dlssFoveatedFeather = 0.05f;
+	float dlssFoveatedHorizontalScale = 1.0f;
 	bool dlssLegacyInputDiagnostic = false; // Bisect former DLSS motion/jitter/menu-reset behavior; native stereo only
 	bool dlssLegacySdkJitter = true; // Only consulted by the legacy diagnostic; false isolates measured SDK jitter
 	bool dlssLegacyRemoveMotionJitter = false; // Only the legacy diagnostic: subtract raster jitter after motion selection

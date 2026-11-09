@@ -8002,6 +8002,13 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			dlssParams.resolveMotionAtOutputResolution = outputResolutionMotion;
 			dlssParams.outputMotionSkyExtension = outputResolutionMotion && oovr_global_configuration.DlssOutputMotionSkyExtension();
 			dlssParams.outputMotionSkyRadius = oovr_global_configuration.DlssOutputMotionSkyRadius();
+			// Keep AFW/ASW and existing full-eye capture contracts unchanged.
+			dlssParams.foveation.enabled = oovr_global_configuration.DlssFoveated()
+			    && !legacyDlssInputs && !oovr_global_configuration.AFWEnabled() && !oovr_global_configuration.ASWEnabled()
+			    && !NativeTemporalCaptureRequested(context) && !(g_aswProvider && g_aswProvider->NativeCaptureArmed());
+			dlssParams.foveation.centerScale = oovr_global_configuration.DlssFoveatedCenterScale();
+			dlssParams.foveation.feather = oovr_global_configuration.DlssFoveatedFeather();
+			dlssParams.foveation.horizontalScale = oovr_global_configuration.DlssFoveatedHorizontalScale();
 			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
 			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
 			dlssParams.renderWidth = dlssRenderW;
