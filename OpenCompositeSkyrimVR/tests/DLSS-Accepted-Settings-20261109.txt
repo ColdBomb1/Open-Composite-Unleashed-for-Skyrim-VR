@@ -1,0 +1,23 @@
+User-accepted DLSS state -- 2026-11-09
+
+User confirmed the peripheral hand/UI protection fixed the reported trails.
+Foliage and trees remain good with peripheral temporal AA. Some mild peripheral
+pixelation/shimmer remains, but is substantially better than the earlier state.
+Do not retune the accepted temporal weights or center filtering speculatively.
+
+User also set dlssMotionDilation=false and reported improved foliage/NPC trails;
+requested that false be the default. Config.h already defaults this option to
+false. The stale Vortex INI override was still true, while the game INI was false.
+Keep false in both deployments and document it in opencomposite.ini.example.
+Normal mode-selection scripts preserve this user setting. Historical diagnostic
+fixtures/backups are not default profiles and retain their original values.
+
+Causality caveat: the legacy 5x5 pass is guarded by !outputResolutionMotion.
+The current INI requests dlssOutputResolutionMotion=true. When that path is active,
+changing dlssMotionDilation cannot change its shader dispatch. Preserve the user's
+preferred setting, but do not claim this observation proves an effect of the
+legacy pass in the current output-resolution path. No additional capture needed.
+
+Runtime remains 408126D432A9CF41638A482F636BEA9741AD723F02B52750939824CC3B89AB9D,
+source 2fbb7ae873f2a7fbf03a476eb92337f030dde3b6. This update is configuration and
+documentation only; no runtime, companion, tree shader, or AFW baseline change.

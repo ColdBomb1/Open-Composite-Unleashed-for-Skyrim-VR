@@ -46,6 +46,11 @@
 ; Default: 0.0
 ;dlssMipBiasOffset=0.0
 
+; Legacy 5x5 render-resolution DLSS motion dilation. Leave disabled for normal use.
+; This diagnostic pass is bypassed when output-resolution motion is active.
+; Default: false
+;dlssMotionDilation=false
+
 ; Additional FSR3-only offset used only when mipBias=auto.
 ; Default: 1.0
 ;fsr3MipBiasOffset=1.0
