@@ -1,3 +1,10 @@
+CORRECTION AFTER 14:01 RUN: the first candidate's new INI key was mistakenly
+placed under [configurator] and ignored. User saw no improvement, but the intended
+change was NOT active. Do not count that run as a negative mip-ownership result.
+See FSR-Motion-Pixels-20261109.txt for corrected deployment and approved bounded
+GPU motion-pixel diagnostics. Runtime logs, not matching file hashes alone, must
+confirm semantic activation. Original report follows for provenance.
+
 FSR solid-surface static: mip ownership candidate, 2026-11-09
 ==========================================================
 User comparison: CS FSR Balanced/full eye has no head-turn static on rocks,
