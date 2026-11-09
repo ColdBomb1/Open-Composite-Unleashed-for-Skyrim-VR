@@ -154,6 +154,22 @@ public:
             submitted_!=(eye?1u:0u)){Reject("submit_identity_or_rect");return false;}
         submitted_|=1u<<eye;if(submitted_==3)++streak_;return true;
     }
+    // Ordinary stereo may submit right first. This is deliberately separate
+    // from AFW's ordered pair qualification and accepts only full stereo UI.
+    bool SubmitNative(ID3D11DeviceContext* c,uint32_t sequence,unsigned eye,uint64_t depthIdentity,
+        ID3D11Texture2D* submitted,const D3D11_BOX& rect,bool flip) {
+        if(!Current(sequence)) {
+            // Keep the producer's actual rejection instead of hiding it behind
+            // a generic submission error (including a never-started observer).
+            Reject(std::strcmp(failure_,"none")?failure_:"boundary_not_current");return false;
+        }
+        if(c!=context_||eye>1||sourceEye_!=2||submitted!=destination_.Get()||depthIdentity!=depth_||flip||
+            rect.left!=eye*(width_/2)||rect.right!=(eye+1)*(width_/2)||rect.top||rect.bottom!=height_||rect.front||rect.back!=1){
+            Reject("submit_identity_or_rect");return false;
+        }
+        if(submitted_&(1u<<eye)){Reject("duplicate_eye");return false;}
+        submitted_|=1u<<eye;return true;
+    }
 };
 
 // Compose directly into independently owned output when typed RGBA8 UAV loads

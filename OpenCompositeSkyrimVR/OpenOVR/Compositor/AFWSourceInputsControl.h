@@ -3,8 +3,9 @@
 #include <cstdint>
 
 namespace afw_source_inputs {
-// Diagnostic renderer witness only. No eye-suppression or material-retention
-// grant. Sent from original Submit using the producer's immediate context.
+// Passive renderer witness for source-input diagnostics or native peripheral
+// UI protection. No eye-suppression, material-retention, or capture grant.
+// Sent from original Submit using the producer's immediate context.
 inline constexpr char ExportName[]="OCUAFWSourceInputsSubmitV1";
 struct SubmitV1 {
     uint32_t byteSize=sizeof(SubmitV1),version=1,sequence=0,worldReady=0;

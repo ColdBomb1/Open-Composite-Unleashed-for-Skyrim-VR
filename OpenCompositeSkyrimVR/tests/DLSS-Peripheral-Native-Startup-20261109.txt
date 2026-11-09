@@ -1,0 +1,91 @@
+Protected peripheral temporal AA: native startup repair -- 2026-11-09
+
+Observed problem
+The Nov 9 08:20 gameplay log stayed in spatial-fallback for both eyes. The
+previous visual confirmation did not establish that protected temporal AA ran.
+The old submit_identity_or_rect message obscured the producer's actual state.
+
+Three integration issues
+1. Native game submission is right-eye-first. The reused AFW validator requires
+   left-eye-first, so even a valid captured UI boundary would be rejected.
+2. UI observer startup required AFW material readiness or an explicit passive
+   renderer witness. Native peripheral AA provided neither.
+3. Installed OpenCompositeInput.dll (5E6D42...) has the player-control exports
+   but predates OCUAFWSourceInputsSubmitV1. Checking only player exports missed
+   this dependency. Source availability is not deployed binary availability.
+
+Repair
+SubmitNative validates a full stereo boundary and accepts either eye order,
+while rejecting duplicates, stale frames, wrong contexts/resources/depth,
+wrong rectangles and flipped input. It does not advance AFW qualification.
+The existing Submit method and AFW's ordered qualification remain unchanged.
+Native peripheral protection owns a separate Layers instance.
+
+After native Submit, peripheral AA identifies the real context, thread, depth
+and sequence using the existing passive SourceInputs witness. The companion
+grants observation only on the same renderer in the next frame. Loading
+revokes readiness; workers cannot steal it. This does not activate native
+material retention, eye skipping, captures, or GPU readbacks. No request files
+are created. The witness export also checks for existing capture request files;
+deployment therefore verifies that none are pending.
+
+The companion is rebuilt in build-foveated-input from the checked-in AFW
+source inherited by this worktree (Main.cpp last changed in e34882b), rather
+than from the later temporal/NPC diagnostic worktree. Its source is unchanged.
+This is a newer companion source snapshot than the previously installed binary,
+not a byte-equivalent rebuild or a proven minimal backport to that binary.
+Both original DLLs and all INIs are backed up; the primary AFW worktree remains
+untouched. Companion lifecycle differences still require ordinary gameplay
+validation. No claim of in-game activation is made by offline tests.
+
+Boundary errors retain their cause. Passive logs report changing UI/player
+readiness, player failure flags and actual temporal dispatch activity, rather
+than inferring execution solely from the requested INI setting. These are
+ordinary state-change logs, with no headset overlay, capture or readback.
+
+Rendering tuning
+No change to foliage history weights/clipping, center resampling, foveation
+size, DLSS Model K, Balanced scale, motion support or mip bias. Motion dilation
+remains false. Protected temporal AA still requires BOTH current UI and player
+coverage; missing or partial coverage safely selects spatial periphery.
+
+Offline verification
+OCUDlssUILayerTest --hardware: 50,377 checks, zero D3D warnings/errors. New cases
+cover both eye orders, duplicate eyes, stale/invalid inputs, selected-eye capture
+rejection, preserved producer errors, and next-frame renderer witness ownership.
+Existing AFW right-first rejection and UI blend/state/stereo tests still pass.
+
+OCUDlssFoveationTest: hardware/real NGX K/Balanced passed with zero D3D errors.
+Stationary foliage variance ratio .0116495; moving foliage .0265717 against
+both sky and finite background. Synthetic wrong-motion hand/UI wake error
+58270 -> 0. These fixture results are unchanged from the earlier implementation;
+they establish shader behavior, not native game observer activation or FPS.
+
+OCUDlssGpuTest: 29 production wrapper evaluations passed.
+OCUDlssContractTest passed. Release runtime build passed.
+
+Rebuilt companion validation: MenuBoundaryTests passed 82,087 hardware checks.
+BodyProbeTests passed on hardware, including right-first dual-native resolution,
+current depth occlusion, valid-empty/stale/partial cases, exact silhouettes,
+no NPC ancestry leakage and coexistence with all six original draw entry points.
+FinalColorHooksTests passed all 22 Render/Dispatch lifecycle/forwarding cases.
+dumpbin /exports verified the passive witness and all three player-mask exports
+in the newly built binary. No Skyrim process or headset capture was used.
+
+Companion build dependencies: existing CommonLibSSE-NG under cs-pl-vr/extern,
+existing static-md vcpkg packages, and the two audited native blur fixtures from
+build-temporal-materials/native-blur-fixtures. These were copied only into the
+isolated worktree's untracked build inputs; no primary AFW files were modified.
+
+Ordinary gameplay follow-up
+No special sequence or capture is needed. Check peripheral foliage shimmer,
+hands/UI during player movement, and frame time. After a normal run, the log
+must show UI=1/player=1 and actual temporal active=1 for each eye before we
+attribute a visual result to this path. Any continuing fallback must be fixed
+from its recorded cause before tuning dilation or history strength further.
+
+Runtime SHA256
+3AE176FE28E4BBBF8261C7975E5AF43DE1B8EF711DEAFB20D5D6625BF8A4059D
+
+Companion SHA256
+86E83B5E7680EF38A990E64E93072A47CAE12C98238E467C7B9BF54110991D78

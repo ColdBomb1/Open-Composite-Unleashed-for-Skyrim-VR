@@ -4,7 +4,9 @@
 #include <iostream>
 #include <vector>
 #include <stdexcept>
+#include <thread>
 #include "../OpenOVR/Compositor/AFWUILayer.h"
+#include "../../OpenCompositeInput- Skyrim SKSE/OpenCompositeInput/src/AFWCaptureRendererWitness.h"
 #include "AFWJournalPixels.h"
 using afw_ui::Ptr;
 unsigned checks=0;
@@ -181,6 +183,56 @@ int main(int argc,char** argv) try {
     frame(23,false);submit(23);Check(!layers.WorldSnapshot()&&layers.World(),"copied route retained stale snapshot");
     const auto retainedLeft=Read(c.Get(),snapshot->Color(0));
     for(unsigned y=0;y<H;++y)Check(memcmp(retainedLeft.data()+y*W*2,background.data()+y*W*4,W*2)==0,"route switch corrupted history");
+    // Production native order is right then left, unlike AFW's ordered pair.
+    // Keep all resource/rectangle/current-frame validation and fail closed on
+    // duplicate eyes. Native use must never qualify AFW producer permission.
+    frame(100);
+    Check(layers.SubmitNative(c.Get(),100,1,123,output.Get(),right,false),"native right-first rejected");
+    Check(!layers.Submitted(100),"half pair marked submitted");
+    Check(layers.SubmitNative(c.Get(),100,0,123,output.Get(),left,false),"native second left rejected");
+    Check(layers.Submitted(100)&&!layers.Ready(100),"native pair granted AFW qualification");
+    frame(101);
+    Check(layers.SubmitNative(c.Get(),101,0,123,output.Get(),left,false),"native left-first rejected");
+    Check(layers.SubmitNative(c.Get(),101,1,123,output.Get(),right,false),"native second right rejected");
+    Check(!layers.Ready(101),"repeated native pair granted AFW qualification");
+    Check(!layers.SubmitNative(c.Get(),101,1,123,output.Get(),right,false)&&!layers.Current(101),"duplicate native eye accepted");
+    Check(std::string(layers.Failure())=="duplicate_eye","duplicate cause lost");
+    frame(102);Check(!layers.SubmitNative(c.Get(),103,1,123,output.Get(),right,false),"stale native boundary accepted");
+    frame(104);Check(!layers.SubmitNative(c.Get(),104,1,124,output.Get(),right,false),"native wrong depth accepted");
+    frame(105);Check(!layers.SubmitNative(c.Get(),105,1,123,source.Get(),right,false),"native wrong color accepted");
+    frame(106);Check(!layers.SubmitNative(c.Get(),106,1,123,output.Get(),left,false),"native wrong rectangle accepted");
+    frame(107);Check(!layers.SubmitNative(c.Get(),107,1,123,output.Get(),right,true),"native flipped input accepted");
+    frame(108);Check(!layers.SubmitNative(c.Get(),108,2,123,output.Get(),right,false),"native invalid eye accepted");
+    frame(109);Check(!layers.SubmitNative(nullptr,109,1,123,output.Get(),right,false),"native wrong context accepted");
+    afw_ui::Layers unobserved;
+    Check(!unobserved.SubmitNative(c.Get(),110,1,123,output.Get(),right,false)&&
+        std::string(unobserved.Failure())=="not_observed","observer startup cause lost");
+    c->OMSetBlendState(nullptr,nullptr,~0u);
+    Check(!layers.Before(c.Get(),110,123),"native bad blend accepted");
+    Check(!layers.SubmitNative(c.Get(),110,1,123,output.Get(),right,false)&&
+        std::string(layers.Failure())=="blend","boundary failure cause lost");
+    bind();
+    Check(layers.Before(c.Get(),111,123,false,false,0),"selected capture rejected");layers.After(c.Get(),111);
+    Check(!layers.SubmitNative(c.Get(),111,1,123,output.Get(),right,false),"partial UI capture accepted for native stereo");
+
+    // Exercise the exact companion witness used without AFW/capture startup.
+    afw_probe::CaptureRendererWitness witness;
+    afw_source_inputs::SubmitV1 observed;observed.sequence=200;observed.context=c.Get();observed.mainDepth=z.Get();observed.worldReady=1;
+    const auto depthId=reinterpret_cast<uint64_t>(z.Get());
+    Check(!witness.Matches(c.Get(),201,depthId),"unobserved renderer accepted");
+    Check(witness.Observe(observed)==S_OK&&witness.Matches(c.Get(),201,depthId),"native renderer failed to arm next frame");
+    Check(!witness.Matches(c.Get(),200,depthId)&&!witness.Matches(c.Get(),202,depthId),"witness escaped next-frame scope");
+    Check(!witness.Matches(nullptr,201,depthId)&&!witness.Matches(c.Get(),201,depthId+1),"foreign renderer accepted");
+    Check(witness.Observe(observed)==S_OK,"same-frame second eye rejected by witness");
+    HRESULT workerResult=S_OK;bool workerMatches=true;
+    std::thread worker([&]{workerMatches=witness.Matches(c.Get(),201,depthId);workerResult=witness.Observe(observed);});worker.join();
+    Check(!workerMatches&&workerResult==RPC_E_WRONG_THREAD,"worker stole renderer ownership");
+    observed.sequence=199;Check(witness.Observe(observed)==E_INVALIDARG,"old submit stole witness");
+    Check(witness.Matches(c.Get(),201,depthId),"invalid submit revoked current witness");
+    observed.sequence=201;observed.worldReady=0;
+    Check(witness.Observe(observed)==S_FALSE&&!witness.Matches(c.Get(),202,depthId),"loading failed to revoke witness");
+    observed.sequence=202;observed.worldReady=1;
+    Check(witness.Observe(observed)==S_OK&&witness.Matches(c.Get(),203,depthId),"renderer failed to resume");
     c->ClearState();c->Flush();
     for(UINT64 i=0;i<messages->GetNumStoredMessages();++i){SIZE_T bytes=0;messages->GetMessage(i,nullptr,&bytes);std::vector<char> storage(bytes);
         auto* message=reinterpret_cast<D3D11_MESSAGE*>(storage.data());HR(messages->GetMessage(i,message,&bytes));

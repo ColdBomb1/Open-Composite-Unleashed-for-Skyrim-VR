@@ -525,7 +525,9 @@ int main(int argc, char** argv) try {
     runtime.Begin(ctx.Get(),108,true,0,&first,&third);
     runtime.Geometry(&child); runtime.AfterSetup(ctx.Get(),identity);
     runtime.AfterDraw(ctx.Get(),identity,draw);
-    for(uint32_t eye : {0u,1u}) {
+    // Match ordinary Skyrim submission: right first, then left. Existing
+    // single-eye/runtime cases above retain coverage of left-first resolution.
+    for(uint32_t eye : {1u,0u}) {
         request.sequence=108; request.eye=eye; request.rect={eye*8,0,0,(eye+1)*8,16,1};
         Check(runtime.Resolve(ctx.Get(),request,result)==S_OK && afw_player::Usable(request,result),
             "dual-native resolve failed after first eye sealed the frame");
