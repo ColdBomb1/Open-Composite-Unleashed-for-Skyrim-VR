@@ -1,0 +1,89 @@
+FSR live motion-pixel audit - 2026-11-09
+======================================
+User reports no improvement, asks whether camera MVs actually reach FSR populated.
+Answer: previous CPU alignment and offline shader tests did not prove live GPU
+payload validity. correctedMotion=1 means a prepared resource was selected,
+not that its pixels are correct. Native total vectors, including finite zero,
+normally override reconstructed camera motion; reconstruction is a fallback.
+Do not confuse that path name with an unconditional camera-vector replacement.
+
+User explicitly approved a small background GPU-buffer check, with no overlay,
+full-frame capture or blocking readback. This supersedes the earlier prohibition
+only for this bounded diagnostic. No general capture/diagnostic authorization.
+
+Important correction: prior mip test did not activate
+----------------------------------------------------
+The deployment appended fsr3MipBiasViaShaders=true after [configurator]. Config's
+handler silently ignores that section. The 14:01 run has no setting parse or
+shader-owned log and does have MipBias enabled -1.761. Runtime and INI hashes
+matched the deployed files, but that did NOT establish semantic activation.
+This was our deployment error. User was informed. Their unchanged visual result
+cannot reject or validate the intended mip ownership change. Do not label it a
+failed active fix. Prior log archived in the mip kit as
+run-1401-setting-in-wrong-section.log. Correct placement is in the empty/global
+section, next to fsr3MipBiasOffset. Validate sections, not just matching key text.
+
+Probe design
+------------
+Opt-in fsr3MotionAudit=true (default false), native FSR only, no warp dispatches.
+Nine 8x8 patches at quarter/half/three-quarter image positions per sample.
+Four sources: raw engine MV, prepared MV, DX11 alias of the exact shared DX12
+motion resource handed to FSR, and the same SDK depth resource's DX11 alias.
+Copies are placed after production input copies and before the normal DX11
+signal/flush to DX12. No extra shader, synchronous GPU wait, flush or query.
+Six staging slots total (three/eye), 54 KiB of pixel payload; driver resource
+overhead is additional. Poll uses Map(DO_NOT_WAIT); busy buffers are skipped.
+Full ring skips new samples. Allocation/map failure disables the probe without
+blocking fallback. Normal SDK synchronization remains unchanged.
+
+After 120 uninterrupted history-bearing frames, sample every 30 submissions
+through frame2010, maximum64 samples/eye/session. Pending samples drain through
+later normal submissions. Loading/history resets restart the cadence, but the
+64 sample cap does not reset. Samples/logging are bounded; no performance-zero
+guarantee is claimed. Only summarized numeric results are logged, no images.
+
+FSR3 MV pixels lines record zero/nonfinite counts, pixel motion magnitudes and
+mean direction, prepared->SDK bit mismatches, raw->prepared normalization error,
+valid depth count, expected camera-motion magnitude and median/P90 residual,
+plus hashes to see whether payloads change across samples. Matrix predictions
+remove recorded raster jitter once. Raw SDK mode subtracts jitter for comparison
+without changing the actual vector. Sky/invalid depth omitted from camera stats.
+Actor motion/occlusion legitimately create camera residuals; they are not
+automatically classified as bad vectors. Nine small patches cannot certify the
+whole frame, material coverage, internal FSR rejection or final-color alignment.
+
+Offline validation
+------------------
+--fsr-motion-audit-test: eight actual GPU cases, both packed-stereo eye offsets:
+populated vectors, zero-native with jitter-only prepared motion, deliberately
+zeroed SDK motion, and NaN native with valid camera fallback. All passed.
+Detects incorrect copy, zeros, normalization, missing camera motion, and correct
+camera reconstruction. Test harness may flush/wait; production probe does not.
+--fsr-motion-audit-wrapper-test: 160 stereo frames through real production FSR
+wrapper/provider, alternating eye order. Four emitted samples (two/eye) all
+populated, changing frame hashes, exact raw/prepared/shared-SDK equality and no
+normalization error. Existing zero-vs-absent-reactive equality maintained.
+Full temporal GPU regression passed. Zero D3D11 errors, no D3D12 errors reported.
+Runtime Release build passed. No live MV result claimed before the next run.
+
+Next run
+--------
+Restart normally. Once the scene is visible, face textured rock/terrain: hold
+still ~3sec, slowly turn the head for ~15sec, then strafe with head steady for
+~5sec. Stay in game ~30sec after loading, then exit. No capture button or precise
+hitch timing. Corrected shader-owned mip setting is also active in this run;
+no motion/history/sharpening settings are changed by the probe.
+Log must show both global config options parsed true and shader-owned mip bias.
+
+Interpretation
+--------------
+Camera prediction nonzero + raw near-zero across solid samples: investigate
+missing native camera coverage; do not simply treat all zero vectors as invalid.
+Prepared reasonable + SDK differs: transport/region/resource problem.
+Raw/prepared/SDK populated but large camera disagreement: inspect eye/coordinate
+convention, matrix/image association and motion timing.
+All match: rules out missing sampled MVs, not wrong color/depth timing or SDK
+per-pixel rejection. Continue there rather than inventing a zero-vector fix.
+
+DLSS/DLAA and AFW baselines preserved. Companion, lighting shaders, vendor DLLs
+and CS configuration remain unchanged. Restore kit includes exact prior files.

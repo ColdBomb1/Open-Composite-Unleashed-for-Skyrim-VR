@@ -1,5 +1,5 @@
 #pragma once
-static void FsrZeroMaskTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
+static void FsrZeroMaskTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool audit=false) {
     constexpr unsigned w=128,h=80,ow=224,oh=144;
     std::vector<uint8_t> rgba(w*h*4),mask(w*h);std::vector<uint32_t> mv(w*h);std::vector<float> z(w*h);
     auto color=Texture(dev,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,0);
@@ -10,16 +10,23 @@ static void FsrZeroMaskTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
         d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> t;Check(dev->CreateTexture2D(&d,nullptr,&t));return t;};
     auto left=staging(),right=staging();Fsr3Upscaler up;Require(up.Initialize(dev),"zero mask provider init");
-    for(unsigned frame=0;frame<24;++frame) {
+    const unsigned frames=audit?160:24;
+    for(unsigned frame=0;frame<frames;++frame) {
         float jx,jy;Fsr3Upscaler::GetJitterOffset(&jx,&jy,frame,Fsr3Upscaler::GetJitterPhaseCount(w,ow));
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){const auto i=y*w+x;
             const bool foreground=x>frame+15&&x<frame+35;
             rgba[i*4]=uint8_t(128+100*sin((x-jx)*.7+(y-jy)*.3+frame*.02));
             rgba[i*4+1]=foreground?220:40;rgba[i*4+2]=foreground?20:150;rgba[i*4+3]=255;z[i]=foreground?.4f:.9f;}
         ctx->UpdateSubresource(color.Get(),0,nullptr,rgba.data(),w*4,0);ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),w*4,0);
+        if(audit){
+            mv.assign(w*h,uint32_t(MotionHalf(.001f*(frame+1)))|(uint32_t(MotionHalf(-.0005f*(frame+1)))<<16));
+            ctx->UpdateSubresource(motion.Get(),0,nullptr,mv.data(),w*4,0);
+        }
         Fsr3Upscaler::DispatchParams p{};p.color=color.Get();p.depth=depth.Get();p.motionVectors=motion.Get();
         p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.jitterX=jx;p.jitterY=jy;
         p.cameraNear=1;p.cameraFar=100;p.cameraFovY=1.7f;p.viewToMeters=1;p.deltaTimeMs=1000.f/90;
+        p.motionAudit=audit;p.auditRawMotion=motion.Get();p.auditRawRegion={0,0,0,w,h,1};
+        p.auditMetadata.normalized=true;
         for(unsigned first=0;first<2;++first){const unsigned eye=first^(frame&1);p.reactiveMask=eye?nullptr:zero.Get();
             Require(up.Dispatch(eye,ctx,p),"zero/absent mask dispatch");Require(fsrTestRecorder.reset==(frame==0),"zero/absent mask reset history");}
         ctx->CopyResource(left.Get(),up.GetOutputDX11(0));ctx->CopyResource(right.Get(),up.GetOutputDX11(1));
@@ -28,7 +35,7 @@ static void FsrZeroMaskTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
             equal&=memcmp(static_cast<const uint8_t*>(l.pData)+y*l.RowPitch+x*4,static_cast<const uint8_t*>(r.pData)+y*r.RowPitch+x*4,3)==0;
         ctx->Unmap(left.Get(),0);ctx->Unmap(right.Get(),0);Require(equal,"absent reactive mask differs from zero mask");
     }
-    up.Shutdown();std::cout<<"FSR zero/absent reactive mask: exact RGB equality over 24 stereo frames and both eye orders\n";
+    up.Shutdown();std::cout<<"FSR zero/absent reactive mask: exact RGB equality over "<<frames<<" stereo frames and both eye orders\n";
 }
 // Real provider experiment. Analytic plane, exact camera motion, no game capture.
 // Compare identical input streams; do not confuse screen motion with flicker.

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <array>
 #include "DlssContracts.h"
+#include "FsrMotionAudit.h"
 #pragma warning(push)
 #pragma warning(disable: 4005)
 #include <ffx_api.h>
@@ -38,6 +39,11 @@ public:
         // These are part of the context key, not inferred from the texture type.
         bool depthInverted = false, colorSRGB = true, highDynamicRange = false;
         float preExposure = 1;
+        // Opt-in bounded background probe; never changes inputs or history.
+        bool motionAudit=false;
+        ID3D11Texture2D* auditRawMotion=nullptr;
+        D3D11_BOX auditRawRegion{};
+        fsr_motion_audit::Metadata auditMetadata{};
     };
     // GPU ordered: current output is available to subsequent commands on this
     // immediate DX11 context. No previous-frame output or frame delay.
@@ -51,6 +57,10 @@ public:
     static void GetJitterOffset(float*, float*, int frameIndex, int phaseCount);
     static int GetJitterPhaseCount(uint32_t renderWidth, uint32_t displayWidth);
 private:
+    fsr_motion_audit::Probe m_motionAudit;
+    uint64_t m_auditFrames[2]{};
+    unsigned m_auditQueued[2]{};
+    bool m_auditFailureReported=false;
     bool LoadFfxDll();
     bool CreateDX12Device(IDXGIAdapter*);
     bool CreateSharedFence();

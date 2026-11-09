@@ -567,6 +567,34 @@ bool Fsr3Upscaler::DispatchInternal(int eyeIndex, ID3D11DeviceContext* ctx,
     copy(eye.depthDX11,depth,p.depthSourceRegion);
     if (p.reactiveMask) copy(eye.reactiveDX11,p.reactiveMask,p.reactiveSourceRegion);
 
+    if(p.motionAudit&&!warp) {
+        m_motionAudit.Poll(ctx,[](const fsr_motion_audit::Result& r){
+            OOVR_LOGF("FSR3 MV pixels: eye=%u frame=%llu n=%u normalized=%u native=%u zero(raw/prepared/sdk)=%u/%u/%u nonfinite=%u/%u/%u meanPx=%.4f/%.4f/%.4f sdkXY=(%.4f,%.4f) copyMismatch=%u normalizeMaxPx=%.5f depthN=%u cameraMeanPx=%.4f cameraErrorMedianPx=%.4f cameraErrorP90Px=%.4f hash=%llX/%llX/%llX",
+                r.meta.eye,(unsigned long long)r.meta.frame,r.pixels,unsigned(r.meta.normalized),unsigned(r.meta.nativeUsed),
+                r.zero[0],r.zero[1],r.zero[2],r.nonfinite[0],r.nonfinite[1],r.nonfinite[2],
+                r.meanLength[0],r.meanLength[1],r.meanLength[2],r.sdkMeanX,r.sdkMeanY,r.copyMismatch,
+                r.normalizationErrorMax,r.depthValid,r.cameraMeanLength,r.cameraErrorMedian,r.cameraErrorP90,
+                (unsigned long long)r.hash[0],(unsigned long long)r.hash[1],(unsigned long long)r.hash[2]);
+        });
+        if(m_history[index].NeedsReset(p.reset))m_auditFrames[eyeIndex]=0;
+        else ++m_auditFrames[eyeIndex];
+        // Start after 120 uninterrupted successful-history frames, then sample
+        // every 30 frames. At most 64 samples/eye; never wait when buffers are full.
+        if(m_auditFrames[eyeIndex]>=120&&m_auditFrames[eyeIndex]<=2010&&
+            m_auditFrames[eyeIndex]%30==0&&m_auditQueued[eyeIndex]<64) {
+            fsr_motion_audit::Inputs inputs{p.auditRawMotion,p.motionVectors,eye.mvDX11,eye.depthDX11,
+                p.auditRawRegion.left,p.auditRawRegion.top,
+                p.mvSourceRegion?p.mvSourceRegion->left:0,p.mvSourceRegion?p.mvSourceRegion->top:0};
+            auto meta=p.auditMetadata;meta.eye=eyeIndex;meta.width=p.renderWidth;meta.height=p.renderHeight;
+            meta.frame=m_auditFrames[eyeIndex];
+            if(m_motionAudit.Enqueue(ctx,inputs,meta))++m_auditQueued[eyeIndex];
+        }
+        if(m_motionAudit.Failed()&&!m_auditFailureReported){
+            OOVR_LOG("FSR3 MV pixel probe disabled after allocation/readback failure; no blocking fallback");
+            m_auditFailureReported=true;
+        }
+    }
+
     const uint64_t inputsReady=++m_fenceValue;
     if (FAILED(ctx4->Signal(m_d3d11Fence,inputsReady))) return false;
     ctx->Flush(); // submit the signal before any CPU wait on dependent DX12 work

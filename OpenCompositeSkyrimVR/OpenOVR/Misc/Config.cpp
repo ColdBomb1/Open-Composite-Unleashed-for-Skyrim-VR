@@ -331,6 +331,7 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(bool, fsr3LocoInjection);
 		CFGOPT(float, fsr3ViewToMeters);
 		CFGOPT(int, fsr3DebugMode);
+		CFGOPT(bool, fsr3MotionAudit);
 		CFGOPT(bool, fsr3PostAAEnabled);
 		CFGOPT(float, fsr3PostAALambda);
 		CFGOPT(float, fsr3PostAAEpsilon);

@@ -7529,6 +7529,18 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 				fsr3Params.jitterCancellation = cameraMVTex == nullptr;
 				fsr3Params.viewToMeters = oovr_global_configuration.Fsr3ViewToMeters();
 				fsr3Params.mvScale = oovr_global_configuration.MotionVectorScale();
+				fsr3Params.motionAudit=nativeFsr&&oovr_global_configuration.Fsr3MotionAudit();
+				if(fsr3Params.motionAudit) {
+					fsr3Params.auditRawMotion=mvTex;fsr3Params.auditRawRegion=mvRegion;
+					auto& audit=fsr3Params.auditMetadata;
+					audit.normalized=cameraMVTex!=nullptr;
+					audit.nativeUsed=!cameraMVTex||oovr_global_configuration.ActorMV();
+					audit.jitterDelta[0]=s_previousRasterJitter[s_currentEyeIdx].x-s_submittedRasterJitter[s_currentEyeIdx].x;
+					audit.jitterDelta[1]=s_previousRasterJitter[s_currentEyeIdx].y-s_submittedRasterJitter[s_currentEyeIdx].y;
+					audit.cameraValid=alignmentFrame.width&&temporal_projection::ClipToPrevious(
+						alignmentFrame.currentVP.data(),alignmentFrame.previousVP.data(),
+						alignmentFrame.origin.data(),alignmentFrame.previousOrigin.data(),audit.transform);
+				}
 				int fsr3DbgMode = oovr_global_configuration.Fsr3DebugMode();
 				fsr3Params.debugMode = fsr3DbgMode;
 

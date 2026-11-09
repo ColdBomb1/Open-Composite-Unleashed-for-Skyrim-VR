@@ -463,6 +463,7 @@ static void CheckDebugErrors(ID3D11Device* device) {
 
 #include "FsrRotationTests.h"
 #include "MipBiasGpuTests.h"
+#include "FsrMotionAuditTests.h"
 #include "TemporalFrameAlignmentTests.h"
 int main(int argc,char** argv)
 try {
@@ -477,6 +478,12 @@ try {
     }
     if(argc==2 && std::string(argv[1])=="--mip-bias-test") {
         MipBiasGpuTests(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--fsr-motion-audit-test") {
+        FsrMotionAuditTests(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--fsr-motion-audit-wrapper-test") {
+        FsrZeroMaskTests(device.Get(),ctx.Get(),true);CheckDebugErrors(device.Get());return 0;
     }
     if(argc==2 && std::string(argv[1])=="--fsr-camera-raw-test") {
         FsrRotationTests(device.Get(),ctx.Get(),true);CheckDebugErrors(device.Get());return 0;

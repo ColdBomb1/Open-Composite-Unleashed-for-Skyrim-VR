@@ -167,6 +167,7 @@ public:
 	inline bool Fsr3LocoInjection() const { return fsr3LocoInjection; }
 	inline float Fsr3ViewToMeters() const { return fsr3ViewToMeters; }
 	inline int Fsr3DebugMode() const { return fsr3DebugMode; }
+	inline bool Fsr3MotionAudit() const { return fsr3MotionAudit; }
 	inline bool Fsr3PostAAEnabled() const { return fsr3PostAAEnabled; }
 	inline float Fsr3PostAALambda() const { return fsr3PostAALambda; }
 	inline float Fsr3PostAAEpsilon() const { return fsr3PostAAEpsilon; }
@@ -441,6 +442,7 @@ private:
     bool fsr3LocoInjection = false;
 	float fsr3ViewToMeters = 0.01428f;  // Skyrim: ~70 units = 1 meter
 	int fsr3DebugMode = 0;             // 0=off, 1=FSR3 debug overlay, 2=bypass, 3=depth, 4=final MV, 5=residual MV, 6=raw bridge MV, 7=bridge fallback mask, 8=reactive mask
+	bool fsr3MotionAudit = false;      // Bounded nonblocking sparse GPU input samples; no overlay/full-frame capture.
 	bool fsr3PostAAEnabled = false;    // Optional post-FSR spatial AA pass for testing foliage shimmer
 	float fsr3PostAALambda = 3.0f;     // Edge sensitivity for FSR3 post-AA
 	float fsr3PostAAEpsilon = 0.10f;   // Luminance threshold for FSR3 post-AA
