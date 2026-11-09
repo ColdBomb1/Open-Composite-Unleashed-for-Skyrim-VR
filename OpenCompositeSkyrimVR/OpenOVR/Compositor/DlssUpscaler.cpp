@@ -527,7 +527,9 @@ bool DlssUpscaler::DispatchImpl(int eyeIdx, ID3D11DeviceContext* ctx, const Disp
 	}
 
 	const auto plan=dlss_foveation::MakePlan(params.renderWidth,params.renderHeight,params.outputWidth,params.outputHeight,params.foveation);
-    if(!plan.active || !params.foveation.peripheralTemporal || params.motionVectorsJittered)
+    const bool exclusionsReady=params.peripheralExclusions.player&&params.peripheralExclusions.ui;
+    const bool temporalAllowed=!params.peripheralExclusionsRequired||exclusionsReady;
+    if(!plan.active || !params.foveation.peripheralTemporal || params.motionVectorsJittered || !temporalAllowed)
         m_foveation.DisableTemporal(eyeIdx);
 	auto featureParams=params;
 	featureParams.renderWidth=plan.rw;featureParams.renderHeight=plan.rh;
@@ -726,9 +728,10 @@ bool DlssUpscaler::DispatchImpl(int eyeIdx, ID3D11DeviceContext* ctx, const Disp
 		return false;
 	}
 
-    if(plan.active && params.foveation.peripheralTemporal && !params.motionVectorsJittered) {
+    if(plan.active && params.foveation.peripheralTemporal && !params.motionVectorsJittered && temporalAllowed) {
         if(!m_foveation.ResolvePeriphery(m_device,ctx,eyeIdx,plan,params.foveation,params.jitterX,params.jitterY,
-            colorIn,temporalMotion,depthIn,params.mvScaleX,params.mvScaleY,params.deltaTimeMs,m_lastReset[eyeIdx],params.depthInverted,params.preExposure)) {
+            colorIn,temporalMotion,depthIn,params.mvScaleX,params.mvScaleY,params.deltaTimeMs,m_lastReset[eyeIdx],params.depthInverted,params.preExposure,
+            exclusionsReady?&params.peripheralExclusions:nullptr)) {
             static unsigned failures=0;
             if(failures++<4)OOVR_LOGF("DLSS foveation: peripheral temporal unavailable eye=%d; using spatial periphery",eyeIdx);
         }

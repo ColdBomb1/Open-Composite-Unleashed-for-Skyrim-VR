@@ -1,0 +1,79 @@
+Peripheral temporal hand/UI protection -- 2026-11-09
+
+Problem
+The stability-biased peripheral temporal pass accumulates final submitted color
+using world motion. Hands and UI in that color do not necessarily have matching
+world motion vectors. Slow history decay can therefore drag them across the
+periphery. Foliage stabilization should retain its existing tuning.
+
+Change
+Reuse the installed companion's explicit player-lighting coverage API and its
+validated final UI draw boundary. Native temporal foveation requests both-eye
+player coverage through the existing collection-only control. It never grants
+raster skipping or changes AFW ownership. A separate afw_ui::Layers instance
+retains current UI input; AFW's caches and baseline source remain unchanged.
+
+Consume player masks only with current sequence, eye, main-depth identity and
+exact render rectangle, and only Ready/ReadyEmpty status. Consume UI only after
+matching its observed destination texture to the actual submitted color, exact
+eye rectangle, depth identity and orientation. Partial/stale/unavailable coverage
+uses spatial foveation until valid coverage returns. Missing coverage cannot
+silently enable unprotected temporal history. Menus may take this fallback.
+
+UI coverage is derived from premultiplied UI RGB plus transmittance alpha. Empty
+UI has RGB=0 and alpha=1; alpha attenuation, opaque black UI and additive RGB
+are all protected. Player coverage comes from semantic renderer identity, not
+near-depth thresholds or screen rectangles. This API covers observed player
+lighting materials; unsupported draws fail readiness rather than being assumed
+absent. No new companion DLL is needed; all three required player exports were
+verified in the installed companion binary.
+
+The temporal pass uses current color for protected pixels and stores a negative
+depth marker in history, including the central support region. Future lookups
+reject history if ANY of the four bilinear taps has that marker. This prevents
+old hand/UI locations from being dragged behind the current position. A one
+render-pixel coverage margin includes interpolation support, with eye-local
+clamping before stereo offsets. Actual opacity remains current-frame alpha.
+Foliage clipping/weights/reprojection are unchanged outside protected coverage.
+
+Only native foveated temporal DLSS requests this extra collection. Full-eye,
+spatial foveation, FSR, AFW and ASW retain their prior behavior. No capture or
+in-headset diagnostic is armed. There are no new game-path GPU readbacks.
+
+Offline validation
+Release runtime built successfully. DLSS contract and 29-evaluation production
+wrapper regression passed. Hardware foveation tests passed with zero D3D errors.
+New cases test moving hands and UI with deliberately incorrect background motion,
+fractional history interpolation, disappeared geometry, stereo mask offsets and
+restoration of added CS binding slots. Synthetic summed wake error fell from
+58270 to zero in the measured old-location region. This is a fixture result,
+not a claim of observed in-game disappearance.
+
+Existing stationary/moving foliage tests now run with valid empty exclusion
+textures. Their variance and mean-coverage results are unchanged. Real NGX tests
+verify missing coverage retains spatial foveation, then fresh coverage restores
+temporal processing. All previous scene/resize/exposure/eye reset tests pass.
+The existing production UI-layer contract suite was built as OCUDlssUILayerTest
+and passed 50337 hardware-debug checks (blend equivalence, stereo, identity,
+state restoration, history and invalidation). The AFW implementation itself was
+not edited. Actual native game material coverage still needs normal gameplay
+observation; no dedicated headset diagnostic is requested.
+
+Synthetic GPU timing: 2114x2114 -> 3644x3644 per eye, K/Balanced, textured
+foliage/sky fixture, five rotated rounds, 24 warm stereo pairs per round:
+  Full-eye                     4.720 ms
+  Spatial foveation            3.368 ms
+  Previous temporal periphery  3.543 ms
+  Protected temporal           3.680 ms
+The protection measurement includes mask sampling and both full-stereo UI-boundary
+copies. It does NOT include game-side player coverage collection/raster work,
+whose cost depends on the scene and materials. Do not treat +0.137 ms as a
+complete in-game overhead estimate. World/foliage inputs and mask readiness are
+not validated by this synthetic timing alone.
+
+Runtime SHA256
+408126D432A9CF41638A482F636BEA9741AD723F02B52750939824CC3B89AB9D
+Deployment receipt records source, target/backup hashes and protected assets.
+Existing Model K/Balanced, center clarity, foliage processing and settings remain.
+Use-Spatial-Periphery.cmd provides the spatial-AA fallback with game closed.
+Use-Foveated.cmd restores the protected temporal mode with game closed.

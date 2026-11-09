@@ -423,6 +423,13 @@ static void UpdateAFWNativeRuntimeControl(bool safeToSkip, uint32_t sequence,
 static afw_ui::Layers s_uiLayers;
 // Native-reference capture has its own layer ownership and no skip permission.
 static afw_ui::Layers s_sourceInputLayers;
+// Independent observation cache: never changes AFW's ownership/history domain.
+static afw_ui::Layers s_peripheralInputLayers;
+static bool NativePeripheralTemporalRequested() {
+    return (oovr_global_configuration.DlssEnabled()||oovr_global_configuration.DlaaEnabled()) &&
+        oovr_global_configuration.DlssFoveated()&&oovr_global_configuration.DlssFoveatedPeripheralTemporal()&&
+        !oovr_global_configuration.AFWEnabled()&&!oovr_global_configuration.ASWEnabled();
+}
 static bool FinishedEyeLiveRequested() {
 	static const bool requested=[] {
 		wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);
@@ -609,6 +616,10 @@ extern "C" __declspec(dllexport) bool __cdecl OCUAFWUIStereoProducerV1(ID3D11Dev
 extern "C" __declspec(dllexport) void __cdecl OCUAFWUILayerBoundaryV1(
     ID3D11DeviceContext* context,uint32_t sequence,uint64_t depth,bool before)
 {
+    if(NativePeripheralTemporalRequested()&&s_pBridge&&sequence==s_pBridge->afwControlSequence) {
+        if(before)s_peripheralInputLayers.Before(context,sequence,depth,false,false);
+        else s_peripheralInputLayers.After(context,sequence);
+    }
 	if(oovr_global_configuration.AFWSourceInputsTest() && s_pBridge && sequence==s_pBridge->afwControlSequence &&
 	    ((FinishedEyeLiveActive()&&!s_pBridge->isMenuOpen) ||
 	    (s_sourceCanvasRecorder && s_sourceCanvasRecorder->NeedsBoundary(GetTickCount64()) &&
@@ -766,7 +777,7 @@ void OCBridge_SetAFWRenderControl(bool enabled, uint32_t renderEye, uint32_t men
 	    (FinishedEyeLiveRequested()?FinishedEyeLiveActive():
 	    (!s_sourceCanvasRecorder || (!s_sourceCanvasRecorder->Complete()&&!s_sourceCanvasRecorder->Stopped())));
 	const bool renderOnlyCollection=RenderOnlyRequested()&&!s_renderOnlyFailed&&!s_renderOnlySchedule.Complete()&&s_renderOnlySchedule.Current()!=afw_render_only::Mode::Native;
-	const bool collectPlayer = (oovr_global_configuration.AFWEnabled() || sourceInputCapture || renderOnlyCollection) && s_pBridge->status == 1
+	const bool collectPlayer = (oovr_global_configuration.AFWEnabled() || sourceInputCapture || renderOnlyCollection || NativePeripheralTemporalRequested()) && s_pBridge->status == 1
 	    && !s_pBridge->isMainMenu && !s_pBridge->isLoadingScreen && !menuBlocks;
 	if (!playerPolicy) if (auto module = GetModuleHandleW(L"OpenCompositeInput.dll"))
 		playerPolicy = reinterpret_cast<afw_player::PlayerMaskPolicyV1>(GetProcAddress(module, afw_player::MaskPolicyExportName));
@@ -8040,6 +8051,40 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			dlssParams.debugMode = 0;
 			s_fsr3FirstDispatch = false;
 
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> peripheralPlayer,peripheralUI;
+            if(dlssParams.foveation.enabled&&dlssParams.foveation.peripheralTemporal) {
+                // Missing/partial/current-frame-mismatched coverage uses spatial
+                // periphery; never keep collecting unprotected hand/UI history.
+                dlssParams.peripheralExclusionsRequired=true;
+                const bool uiReady=s_pBridge&&dlssColorRegionPtr&&dlssDepthRegionPtr&&
+                    s_peripheralInputLayers.Submit(context,s_pBridge->afwControlSequence,s_currentEyeIdx,
+                        reinterpret_cast<uint64_t>(bridgeResources.depthTexture),dlssSrc,dlssColorRegion,
+                        bounds&&bounds->vMin>bounds->vMax);
+                if(uiReady) {
+                    Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+                    s_peripheralInputLayers.UI()->GetResource(&resource);resource.As(&peripheralUI);
+                }
+                static afw_player::ResolvePlayerMaskV1 resolvePeripheralPlayer=nullptr;
+                if(!resolvePeripheralPlayer)if(auto module=GetModuleHandleW(L"OpenCompositeInput.dll"))
+                    resolvePeripheralPlayer=reinterpret_cast<afw_player::ResolvePlayerMaskV1>(GetProcAddress(module,afw_player::ExportName));
+                bool playerReady=false;
+                if(uiReady&&resolvePeripheralPlayer&&s_afwMaskControlSequence==s_pBridge->afwControlSequence&&
+                    (s_afwMaskNativeEyeBits&(1u<<s_currentEyeIdx))&&!s_afwPlayerScopeOnly) {
+                    afw_player::RequestV1 request;request.sequence=s_pBridge->afwControlSequence;request.eye=s_currentEyeIdx;
+                    request.mainDepthIdentity=reinterpret_cast<uint64_t>(bridgeResources.depthTexture);
+                    request.finalDepth=dlssDepthTex;request.rect=dlssDepthRegion;
+                    afw_player::ResultV1 result;const auto hr=resolvePeripheralPlayer(context,&request,&result);
+                    peripheralPlayer.Attach(result.mask);playerReady=hr==S_OK&&afw_player::Usable(request,result);
+                }
+                if(playerReady&&peripheralUI) {
+                    dlssParams.peripheralExclusions={peripheralPlayer.Get(),peripheralUI.Get(),
+                        dlssDepthRegion.left,dlssDepthRegion.top,dlssColorRegion.left,dlssColorRegion.top};
+                }
+                static int previousCoverage[2]{-1,-1};const int coverage=(uiReady?1:0)|(playerReady?2:0);
+                if(previousCoverage[s_currentEyeIdx]!=coverage){previousCoverage[s_currentEyeIdx]=coverage;
+                    OOVR_LOGF("DLSS peripheral coverage: eye=%u UI=%d player=%d mode=%s boundary=%s",
+                        s_currentEyeIdx,int(uiReady),int(playerReady),coverage==3?"protected-temporal":"spatial-fallback",s_peripheralInputLayers.Failure());}
+            }
 			bool dlssOk = s_dlssUpscaler->Dispatch(s_currentEyeIdx, context, dlssParams);
 			{
 				static int previousMotionMode[2]={-1,-1};

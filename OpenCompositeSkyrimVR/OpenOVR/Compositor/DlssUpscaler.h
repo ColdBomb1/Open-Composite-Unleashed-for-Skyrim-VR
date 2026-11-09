@@ -56,6 +56,8 @@ public:
 		bool outputMotionSkyExtension = false; ///< Optional sky coverage only when the tight kernel contains no foreground
 		uint32_t outputMotionSkyRadius = 4; ///< Output-pixel radius [4,12], used only when sky extension is enabled
 		dlss_foveation::Settings foveation{}; ///< Ordinary native DLSS only; full-eye preparation is preserved.
+        dlss_foveation::ExclusionInputs peripheralExclusions{};
+        bool peripheralExclusionsRequired=false;
 	};
 
 	/// Override the DLSS quality preset for this upscaler instance.

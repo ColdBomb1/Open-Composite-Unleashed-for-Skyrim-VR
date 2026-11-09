@@ -157,9 +157,14 @@ static void TemporalTests(ID3D11Device* d,ID3D11DeviceContext* c){
     auto motion=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R16G16_FLOAT,mv.data(),p.fullRW*4);
     auto zeroMotion=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R16G16_FLOAT,mv.data(),p.fullRW*4);
     auto depth=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R32_FLOAT,z.data(),p.fullRW*4);
+    std::vector<uint8_t> noPlayer(p.fullRW*p.fullRH,0),noUI(p.fullRW*p.fullRH*4,0);
+    for(size_t i=0;i<noPlayer.size();++i)noUI[i*4+3]=255;
+    auto player=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R8_UINT,noPlayer.data(),p.fullRW);
+    auto ui=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R8G8B8A8_UNORM,noUI.data(),p.fullRW*4);
+    ExclusionInputs clearExclusions{player.Get(),ui.Get()};
     auto upload=[&](){c->UpdateSubresource(color.Get(),0,nullptr,rgba.data(),p.fullRW*4,0);c->UpdateSubresource(depth.Get(),0,nullptr,z.data(),p.fullRW*4,0);};
     auto resolve=[&](Resources& r,int eye,float jx,float jy,bool reset,ID3D11Texture2D* vectors,bool inverted=false){
-        Require(r.ResolvePeriphery(d,c,eye,p,s,jx,jy,color.Get(),vectors,depth.Get(),float(p.fullRW),float(p.fullRH),1000.f/90,reset,inverted),"temporal resolve failed");
+        Require(r.ResolvePeriphery(d,c,eye,p,s,jx,jy,color.Get(),vectors,depth.Get(),float(p.fullRW),float(p.fullRH),1000.f/90,reset,inverted,1,&clearExclusions),"temporal resolve failed");
         Require(r.TemporalValid(eye),"missing peripheral history");
         Require(r.Compose(d,c,eye,p,s,jx,jy,color.Get(),center.Get()),"temporal compose failed");
         return Read(d,c,r.Output(eye));
@@ -297,6 +302,62 @@ static void TemporalTests(ID3D11Device* d,ID3D11DeviceContext* c){
     Require(resized[4*8]<22&&resized[4*8+1]>218,"resize reused old history");
     std::cout<<"PASS peripheral temporal coverage, MV sign/scale, jitter, center isolation, stereo, alpha, reset/disable/invalidation, offscreen/NaN MV, depth rejection, revealed-background convergence, frame-rate decay and exposure reset\n";
 }
+static void ExclusionTests(ID3D11Device* d,ID3D11DeviceContext* c){
+    Settings s;s.enabled=true;s.peripheralTemporal=true;auto p=MakePlan(192,112,332,194,s);
+    Resources guarded,unguarded;
+    std::vector<uint8_t> rgba(192*112*4,200),centerBytes(p.ow*p.oh*4,200),mask(384*112,0),overlay(384*112*4,0);
+    std::vector<uint16_t> mv(192*112*2,0);std::vector<float> z(192*112,.85f);
+    for(unsigned i=0;i<192*112;++i){mv[i*2]=DirectX::PackedVector::XMConvertFloatToHalf(-7.5f/192);rgba[i*4+3]=255;}
+    auto color=Texture(d,192,112,DXGI_FORMAT_R8G8B8A8_UNORM,rgba.data(),192*4);
+    auto center=Texture(d,p.ow,p.oh,DXGI_FORMAT_R8G8B8A8_UNORM,centerBytes.data(),p.ow*4);
+    auto motion=Texture(d,192,112,DXGI_FORMAT_R16G16_FLOAT,mv.data(),192*4);
+    auto depth=Texture(d,192,112,DXGI_FORMAT_R32_FLOAT,z.data(),192*4);
+    auto player=Texture(d,384,112,DXGI_FORMAT_R8_UINT,mask.data(),384);
+    auto ui=Texture(d,384,112,DXGI_FORMAT_R8G8B8A8_UNORM,overlay.data(),384*4);
+    ExclusionInputs exclusions{player.Get(),ui.Get()};
+    auto frame=[&](unsigned step){
+        std::fill(rgba.begin(),rgba.end(),200);std::fill(mask.begin(),mask.end(),0);std::fill(overlay.begin(),overlay.end(),0);
+        for(unsigned i=0;i<384*112;++i)overlay[i*4+3]=255;
+        for(unsigned i=0;i<192*112;++i)rgba[i*4+3]=255;
+        if(step<2)for(unsigned y=3;y<13;++y)for(unsigned x=0;x<192;++x){
+            bool hand=x>=16+step*28&&x<29+step*28;
+            bool hud=x>=92+step*27&&x<105+step*27;
+            if(hand||hud){auto i=y*192+x;rgba[i*4]=20;rgba[i*4+1]=hud?230:40;rgba[i*4+2]=hand?230:40;}
+            mask[y*384+x]=hand;
+            if(hud){auto i=(y*384+x)*4;overlay[i]=10;overlay[i+1]=130;overlay[i+2]=10;overlay[i+3]=100;}
+        }
+        c->UpdateSubresource(color.Get(),0,nullptr,rgba.data(),192*4,0);
+        c->UpdateSubresource(player.Get(),0,nullptr,mask.data(),384,0);
+        c->UpdateSubresource(ui.Get(),0,nullptr,overlay.data(),384*4,0);
+    };
+    auto dispatch=[&](Resources& r,bool guard,unsigned eye,bool reset){
+        Require(r.ResolvePeriphery(d,c,eye,p,s,0,0,color.Get(),motion.Get(),depth.Get(),192,112,11.1f,reset,false,1,guard?&exclusions:nullptr),"protected resolve");
+        Require(r.Compose(d,c,eye,p,s,0,0,color.Get(),center.Get()),"protected compose");return Read(d,c,r.Output(eye));
+    };
+    frame(0);dispatch(guarded,true,0,true);dispatch(unguarded,false,0,true);
+    frame(1);auto a=dispatch(guarded,true,0,false),b=dispatch(unguarded,false,0,false);
+    // Old positions shifted by deliberately WRONG background motion. All four
+    // history interpolation taps must be excluded, including mixed marker/depth.
+    double guardedWake=0,oldWake=0;
+    for(unsigned y=8;y<18;++y)for(unsigned x=0;x<p.fullOW;++x){double inputX=(x+.5)*192/p.fullOW;
+        if((inputX>24&&inputX<35)||(inputX>100&&inputX<111)){auto i=(y*p.fullOW+x)*4;guardedWake+=std::abs(200-int(a[i]));oldWake+=std::abs(200-int(b[i]));}
+    }
+    Require(guardedWake<=1 && oldWake>1000,"protected previous coverage did not eliminate hand/UI wake");
+    // Once both disappear, none of their old protected pixels may survive.
+    frame(2);auto cleared=dispatch(guarded,true,0,false);
+    for(unsigned y=6;y<23;++y)for(unsigned x=16;x<p.fullOW-16;++x){auto i=(y*p.fullOW+x)*4;Require(std::abs(200-int(cleared[i]))<=1,"departed hand/UI residue survived");}
+    // Left-eye coverage must not reject right-eye history. Change the right-eye
+    // scene color without reset: retained history proves that no mask leaked.
+    frame(0);exclusions.playerX=exclusions.uiX=192;dispatch(guarded,true,1,true);
+    frame(2);auto right=dispatch(guarded,true,1,false);
+    Require(right[(12*p.fullOW+45)*4]<190,"left-eye masks leaked into right eye");
+    // Poison newly touched t5/t6 and verify restoration.
+    ComPtr<ID3D11ShaderResourceView> playerView,uiView;Check(d->CreateShaderResourceView(player.Get(),nullptr,&playerView));Check(d->CreateShaderResourceView(ui.Get(),nullptr,&uiView));
+    ID3D11ShaderResourceView* bindings[]{playerView.Get(),uiView.Get()};c->CSSetShaderResources(5,2,bindings);
+    dispatch(guarded,true,1,false);ID3D11ShaderResourceView* restored[2]{};c->CSGetShaderResources(5,2,restored);
+    Require(restored[0]==bindings[0]&&restored[1]==bindings[1],"exclusion SRV bindings leaked");for(auto* v:restored)if(v)v->Release();ID3D11ShaderResourceView* empty[2]{};c->CSSetShaderResources(5,2,empty);
+    std::cout<<"PASS current and previous hand/UI exclusion, fractional wrong-motion wake rejection, disappearance, stereo mask offsets, CS bindings; wake error "<<oldWake<<" -> "<<guardedWake<<"\n";
+}
 static void MovingScene(ID3D11Device* d,ID3D11DeviceContext* c,bool moving){
     // Full-eye and cropped features see the same moving, jittered source. A
     // broad spatial ramp detects ignored subrect offsets/incorrect magnification;
@@ -350,12 +411,24 @@ static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark,bool 
     auto color=Texture(d,w*2,h,DXGI_FORMAT_R8G8B8A8_UNORM,rgba.data(),w*8);
     auto motion=Texture(d,w,h,DXGI_FORMAT_R16G16_FLOAT,mv.data(),w*4);
     auto depth=Texture(d,w,h,DXGI_FORMAT_R32_FLOAT,depths.data(),w*4);
+    std::vector<uint8_t> playerBytes(w*2*h,0),uiBytes(w*2*h*4,0);
+    for(size_t i=0;i<playerBytes.size();++i)uiBytes[i*4+3]=255;
+    auto player=Texture(d,w*2,h,DXGI_FORMAT_R8_UINT,playerBytes.data(),w*2);
+    auto ui=Texture(d,w*2,h,DXGI_FORMAT_R8G8B8A8_UNORM,uiBytes.data(),w*8);
+    auto worldSnapshot=Texture(d,w*2,h,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,0);
+    auto uiSnapshot=Texture(d,w*2,h,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,0);
     DlssUpscaler u;Require(u.Initialize(d),"NGX unavailable");D3D11_BOX box{0,0,0,w,h,1};
     DlssUpscaler::DispatchParams p{};p.color=color.Get();p.colorSourceRegion=&box;p.motionVectors=motion.Get();p.depth=depth.Get();
     p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.deltaTimeMs=11.1f;p.preExposure=1;p.mvScaleX=float(w);p.mvScaleY=float(h);
     p.resolveMotionAtOutputResolution=true;p.outputMotionSkyExtension=true;p.outputMotionSkyRadius=12;
     oovr_global_configuration.model=11;oovr_global_configuration.quality=1;oovr_global_configuration.mode=-1;
-    auto pair=[&](){for(int eye=0;eye<2;++eye){box.left=eye*w;box.right=(eye+1)*w;Require(u.Dispatch(eye,c,p),"SDK dispatch failed");Require(u.LastFoveationActive(eye)==p.foveation.enabled,"foveation unexpectedly fell back");Require(u.LastPeripheralTemporalActive(eye)==(p.foveation.enabled&&p.foveation.peripheralTemporal),"peripheral temporal unexpectedly fell back");}};
+    auto pair=[&](){
+        if(p.peripheralExclusions.player){c->CopyResource(worldSnapshot.Get(),color.Get());c->CopyResource(uiSnapshot.Get(),ui.Get());}
+        for(int eye=0;eye<2;++eye){box.left=eye*w;box.right=(eye+1)*w;p.peripheralExclusions.playerX=p.peripheralExclusions.uiX=eye*w;
+            Require(u.Dispatch(eye,c,p),"SDK dispatch failed");Require(u.LastFoveationActive(eye)==p.foveation.enabled,"foveation unexpectedly fell back");
+            bool protectedReady=!p.peripheralExclusionsRequired||(p.peripheralExclusions.player&&p.peripheralExclusions.ui);
+            Require(u.LastPeripheralTemporalActive(eye)==(p.foveation.enabled&&p.foveation.peripheralTemporal&&protectedReady),"peripheral temporal unexpectedly fell back");}};
+    p.peripheralExclusions={player.Get(),uiSnapshot.Get()};p.peripheralExclusionsRequired=true;
     p.foveation.enabled=true;p.foveation.peripheralTemporal=true;pair();Require(u.LastDispatchReset(0)&&u.LastDispatchReset(1),"first crop missing reset");
     pair();Require(!u.LastDispatchReset(0)&&!u.LastDispatchReset(1),"crop history reset every frame");
     for(int eye=0;eye<2;++eye){auto data=Read(d,c,u.GetOutputDX11(eye));
@@ -364,6 +437,8 @@ static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark,bool 
             auto* rgb=&data[pos*4];Require(eye==0?rgb[0]>150&&rgb[2]<65:rgb[2]>150&&rgb[0]<65,"stereo crop leaked color");}
     }
     if(!benchmark){
+        p.peripheralExclusions={};pair();Require(!u.LastPeripheralTemporalActive(0)&&u.LastFoveationActive(0),"missing coverage did not retain spatial foveation");
+        p.peripheralExclusions={player.Get(),uiSnapshot.Get()};pair();Require(u.LastPeripheralTemporalActive(0),"fresh coverage did not restore temporal periphery");
         p.foveation.peripheralTemporal=false;pair();Require(!u.LastPeripheralTemporalActive(0),"temporal disable failed");
         p.foveation.peripheralTemporal=true;pair();Require(u.LastPeripheralTemporalActive(0),"temporal re-enable failed");
         u.InvalidateHistory(0);Require(!u.LastPeripheralTemporalActive(0)&&u.LastPeripheralTemporalActive(1),"eye-specific invalidation failed");pair();Require(u.LastDispatchReset(0),"invalidated frame did not reset");
@@ -378,20 +453,21 @@ static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark,bool 
     }else{
         auto measure=[&](bool enabled){p.foveation.enabled=enabled;for(int i=0;i<8;++i)pair();return GpuTime(d,c,[&](){for(int i=0;i<24;++i)pair();})/24;};
         // Rotate order and take medians to reduce warmup/clock drift bias.
-        std::array<double,5> times[4];
-        for(int round=0;round<5;++round)for(int k=0;k<4;++k){int mode=(round+k)%4;
-            p.foveation.sharpCenter=mode>=2;p.foveation.peripheralAA=mode>=2?.75f:0;p.foveation.peripheralTemporal=mode==3;
+        std::array<double,5> times[5];
+        for(int round=0;round<5;++round)for(int k=0;k<5;++k){int mode=(round+k)%5;
+            p.foveation.sharpCenter=mode>=2;p.foveation.peripheralAA=mode>=2?.75f:0;p.foveation.peripheralTemporal=mode>=3;
+            p.peripheralExclusions=mode==4?ExclusionInputs{player.Get(),uiSnapshot.Get()}:ExclusionInputs{};p.peripheralExclusionsRequired=mode==4;
             times[mode][round]=measure(mode!=0);
         }
         for(auto& t:times)std::sort(t.begin(),t.end());
         double full=times[0][2],original=times[1][2],foveated=times[2][2];auto crop=MakePlan(w,h,ow,oh,Settings{true});
-        std::cout<<"TIMING K/Balanced full stereo="<<full<<" ms original foveated="<<original<<" ms quality foveated="<<foveated<<" ms peripheral temporal="<<times[3][2]<<" ms crop="<<crop.rw<<"x"<<crop.rh<<" -> "<<crop.ow<<"x"<<crop.oh<<" SDK pixel ratio="<<double(crop.ow)*crop.oh/(ow*oh)<<" (synthetic "<<(textured?"textured foliage/sky":"solid foreground")<<", includes full foliage prep, NGX, motion remap, compose)\n";
+        std::cout<<"TIMING K/Balanced full stereo="<<full<<" ms original foveated="<<original<<" ms quality foveated="<<foveated<<" ms peripheral temporal="<<times[3][2]<<" ms protected temporal="<<times[4][2]<<" ms crop="<<crop.rw<<"x"<<crop.rh<<" -> "<<crop.ow<<"x"<<crop.oh<<" SDK pixel ratio="<<double(crop.ow)*crop.oh/(ow*oh)<<" (synthetic "<<(textured?"textured foliage/sky":"solid foreground")<<", includes full foliage prep, NGX, motion remap, compose, protected UI boundary copies; excludes game player-mask collection)\n";
     }
 }
 int main(int argc,char** argv){try{
     Geometry();ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL fl;
     Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,nullptr,0,D3D11_SDK_VERSION,&d,&fl,&c));
-    ShaderTests(d.Get(),c.Get());QualityTests(d.Get(),c.Get());TemporalTests(d.Get(),c.Get());SdkTests(d.Get(),c.Get(),argc>1,argc>1&&std::strcmp(argv[1],"--benchmark-textured")==0);if(argc==1){MovingScene(d.Get(),c.Get(),true);MovingScene(d.Get(),c.Get(),false);}
+    ShaderTests(d.Get(),c.Get());QualityTests(d.Get(),c.Get());TemporalTests(d.Get(),c.Get());ExclusionTests(d.Get(),c.Get());SdkTests(d.Get(),c.Get(),argc>1,argc>1&&std::strcmp(argv[1],"--benchmark-textured")==0);if(argc==1){MovingScene(d.Get(),c.Get(),true);MovingScene(d.Get(),c.Get(),false);}
     ComPtr<ID3D11InfoQueue> queue;if(SUCCEEDED(d.As(&queue))){for(UINT64 i=0;i<queue->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T n=0;queue->GetMessage(i,nullptr,&n);std::vector<char> mem(n);auto* m=reinterpret_cast<D3D11_MESSAGE*>(mem.data());queue->GetMessage(i,m,&n);Require(m->Severity!=D3D11_MESSAGE_SEVERITY_ERROR&&m->Severity!=D3D11_MESSAGE_SEVERITY_CORRUPTION,m->pDescription);}}
     std::cout<<"PASS zero D3D11 debug errors\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

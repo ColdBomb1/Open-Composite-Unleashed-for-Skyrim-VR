@@ -20,6 +20,11 @@ struct Plan {
     bool active=false;
     bool operator==(const Plan&) const = default;
 };
+struct ExclusionInputs {
+    ID3D11Texture2D* player=nullptr; // R8_UINT, renderer-owned player coverage
+    ID3D11Texture2D* ui=nullptr; // RGBA8, premultiplied color + transmittance alpha
+    uint32_t playerX=0,playerY=0,uiX=0,uiY=0;
+};
 inline Plan MakePlan(uint32_t rw,uint32_t rh,uint32_t ow,uint32_t oh,const Settings& s) {
     Plan p{rw,rh,ow,oh,0,0,rw,rh,ow,oh,false};
     if(!s.enabled || !rw || !rh || !ow || !oh || ow<rw || oh<rh ||
@@ -48,6 +53,8 @@ Texture2D<float4> CenterColor : register(t1);
 Texture2D<float2> FullMotion : register(t2);
 Texture2D<float> FullDepth : register(t3);
 Texture2D<float4> History : register(t4);
+Texture2D<uint> PlayerCoverage : register(t5);
+Texture2D<float4> UILayer : register(t6);
 RWTexture2D<float4> Composite : register(u0);
 RWTexture2D<float2> CropMotion : register(u1);
 RWTexture2D<float4> NewHistory : register(u2);
@@ -59,7 +66,21 @@ cbuffer Params : register(b0) {
     float CenterScale; float Feather; float HorizontalScale; float PeripheralAA;
     uint SharpCenter; uint TemporalReady; uint ResetHistory; uint InvertedDepth;
     float2 MotionToUV; float HistoryWeight; float HistoryClip;
+    uint4 ExclusionOrigins;
+    uint ExclusionsReady; uint3 ExclusionPadding;
 };
+bool ProtectedPixel(int2 pos) {
+    if(!ExclusionsReady)return false;
+    // Include the current bilinear footprint and one render pixel of support.
+    // Clamp in eye-local coordinates before adding stereo texture offsets.
+    [unroll] for(int y=-1;y<=1;++y) [unroll] for(int x=-1;x<=1;++x) {
+        uint2 q=uint2(clamp(pos+int2(x,y),int2(0,0),int2(RenderSize)-1));
+        float4 ui=UILayer.Load(int3(q+ExclusionOrigins.zw,0));
+        if(PlayerCoverage.Load(int3(q+ExclusionOrigins.xy,0))!=0 ||
+            ui.a<.999 || any(abs(ui.rgb)>.001))return true;
+    }
+    return false;
+}
 float CenterDistance(float2 uv) {
     float2 n=abs((uv-.5)/(float2(CenterScale*HorizontalScale,CenterScale)*.5));
     float2 n2=n*n;
@@ -79,6 +100,12 @@ float DepthMetric(float z) {
     float4 current=FullColor.SampleLevel(LinearClamp,sampleUV,0);
     float z=FullDepth.Load(int3(pos,0));
     float metric=DepthMetric(z);
+    if(ProtectedPixel(pos)) {
+        // Negative depth marks color that must NEVER enter world history.
+        // This includes the otherwise unused core, since motion can reproject
+        // a newly peripheral pixel from a previous central hand/UI location.
+        NewHistory[id.xy]=float4(current.rgb,-1);return;
+    }
     // Store valid current data in the unused center as well, so histories
     // reprojecting across the boundary never read uninitialized/black pixels.
     // Leave a small support margin for bilinear sampling at the visible seam.
@@ -107,7 +134,9 @@ float DepthMetric(float z) {
     [branch] if(!ResetHistory && all(isfinite(mv)) &&
         all(previousUV>=.5/RenderSize) && all(previousUV<=1-.5/RenderSize)) {
         float4 history=History.SampleLevel(LinearClamp,previousUV,0);
-        if(all(isfinite(history))) {
+        // Test all four interpolation taps: averaging a negative marker with
+        // positive depth could otherwise conceal protected hand/UI history.
+        if(all(isfinite(history)) && all(History.GatherAlpha(LinearClamp,previousUV)>=0)) {
             // Favor coverage stability at foliage/background mixtures. Soft
             // clipping gently removes stale color instead of snapping history
             // to the current phase's aliased sample range every frame.
@@ -220,8 +249,11 @@ class Resources {
     Ptr<ID3D11Texture2D> history[2][2],historySource[2][2],depthSource,rawMotionSource;
     Ptr<ID3D11UnorderedAccessView> historyUav[2][2];
     Ptr<ID3D11ShaderResourceView> historyView[2][2],depthView,rawMotionView;
+    Ptr<ID3D11Texture2D> playerSource,uiSource;
+    Ptr<ID3D11ShaderResourceView> playerView,uiView;
     Plan historyPlan[2]{};
     bool historyValid[2]{},temporalFailed[2]{};
+    bool historyExclusions[2]{};
     unsigned historyIndex[2]{};
     float historyExposure[2]{1,1};
     struct TemporalBindings {
@@ -230,6 +262,9 @@ class Resources {
         ID3D11UnorderedAccessView* output=nullptr;
         float mvX=1,mvY=1,weight=.9f,clip=.05f;
         bool reset=true,inverted=false;
+        ID3D11ShaderResourceView* player=nullptr;
+        ID3D11ShaderResourceView* ui=nullptr;
+        uint32_t origins[4]{};
     };
     bool ShaderReady(ID3D11Device* d,Ptr<ID3D11ComputeShader>& shader,const char* entry) {
         if(shader)return true;
@@ -265,32 +300,34 @@ class Resources {
         ID3D11ShaderResourceView* center,ID3D11ShaderResourceView* motion,
         ID3D11UnorderedAccessView* composed,ID3D11UnorderedAccessView* cropped,uint32_t w,uint32_t h,
         const TemporalBindings* temporal=nullptr) {
-        if(!constants){D3D11_BUFFER_DESC b{};b.ByteWidth=96;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        if(!constants){D3D11_BUFFER_DESC b{};b.ByteWidth=128;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             if(FAILED(d->CreateBuffer(&b,nullptr,&constants)))return false;}
         if(!sampler){D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;
             if(FAILED(d->CreateSamplerState(&sd,&sampler)))return false;}
         ID3D11ComputeShader* oldShader=nullptr;ID3D11ClassInstance* instances[256]{};UINT count=256;
-        ID3D11ShaderResourceView* oldViews[5]{};ID3D11UnorderedAccessView* oldUavs[3]{};
+        ID3D11ShaderResourceView* oldViews[7]{};ID3D11UnorderedAccessView* oldUavs[3]{};
         ID3D11Buffer* oldConstants=nullptr;ID3D11SamplerState* oldSampler=nullptr;
-        ctx->CSGetShader(&oldShader,instances,&count);ctx->CSGetShaderResources(0,5,oldViews);
+        ctx->CSGetShader(&oldShader,instances,&count);ctx->CSGetShaderResources(0,7,oldViews);
         ctx->CSGetUnorderedAccessViews(0,3,oldUavs);ctx->CSGetConstantBuffers(0,1,&oldConstants);ctx->CSGetSamplers(0,1,&oldSampler);
-        struct Constants {float values[16];uint32_t sharpCenter,temporalReady,resetHistory,inverted;float motionWeight[4];};
-        static_assert(sizeof(Constants)==96);
-        const Constants data{{float(p.fullRW),float(p.fullRH),float(p.fullOW),float(p.fullOH),float(p.x),float(p.y),
+        struct Constants {float values[16];uint32_t sharpCenter,temporalReady,resetHistory,inverted;float motionWeight[4];uint32_t origins[4],exclusions,padding[3];};
+        static_assert(sizeof(Constants)==128);
+        Constants data{{float(p.fullRW),float(p.fullRH),float(p.fullOW),float(p.fullOH),float(p.x),float(p.y),
             float(p.rw),float(p.rh),float(p.ow),float(p.oh),jx,jy,s.centerScale,s.feather,s.horizontalScale,
             std::isfinite(s.peripheralAA)?std::clamp(s.peripheralAA,0.f,1.f):.75f},uint32_t(s.sharpCenter),
             uint32_t(temporal!=nullptr),uint32_t(!temporal||temporal->reset),uint32_t(temporal&&temporal->inverted),
             {temporal?temporal->mvX:1,temporal?temporal->mvY:1,temporal?temporal->weight:0,temporal?temporal->clip:0}};
+        if(temporal&&temporal->player&&temporal->ui){std::copy_n(temporal->origins,4,data.origins);data.exclusions=1;}
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
-        ID3D11ShaderResourceView* views[]{color,center,motion,temporal?temporal->depth:nullptr,temporal?temporal->history:nullptr};
+        ID3D11ShaderResourceView* views[]{color,center,motion,temporal?temporal->depth:nullptr,temporal?temporal->history:nullptr,
+            temporal?temporal->player:nullptr,temporal?temporal->ui:nullptr};
         ID3D11UnorderedAccessView* targets[]{composed,cropped,temporal?temporal->output:nullptr};
         auto* cb=constants.Get();auto* ss=sampler.Get();
-        ctx->CSSetShader(shader,nullptr,0);ctx->CSSetShaderResources(0,5,views);ctx->CSSetUnorderedAccessViews(0,3,targets,nullptr);
+        ctx->CSSetShader(shader,nullptr,0);ctx->CSSetShaderResources(0,7,views);ctx->CSSetUnorderedAccessViews(0,3,targets,nullptr);
         ctx->CSSetConstantBuffers(0,1,&cb);ctx->CSSetSamplers(0,1,&ss);ctx->Dispatch((w+7)/8,(h+7)/8,1);
-        ID3D11ShaderResourceView* none[5]{};ID3D11UnorderedAccessView* noUav[3]{};
-        ctx->CSSetShaderResources(0,5,none);ctx->CSSetUnorderedAccessViews(0,3,noUav,nullptr);
-        ctx->CSSetShader(oldShader,instances,count);ctx->CSSetShaderResources(0,5,oldViews);
+        ID3D11ShaderResourceView* none[7]{};ID3D11UnorderedAccessView* noUav[3]{};
+        ctx->CSSetShaderResources(0,7,none);ctx->CSSetUnorderedAccessViews(0,3,noUav,nullptr);
+        ctx->CSSetShader(oldShader,instances,count);ctx->CSSetShaderResources(0,7,oldViews);
         ctx->CSSetUnorderedAccessViews(0,3,oldUavs,nullptr);ctx->CSSetConstantBuffers(0,1,&oldConstants);ctx->CSSetSamplers(0,1,&oldSampler);
         if(oldShader)oldShader->Release();if(oldConstants)oldConstants->Release();if(oldSampler)oldSampler->Release();
         for(auto* v:oldViews)if(v)v->Release();for(auto* u:oldUavs)if(u)u->Release();for(UINT i=0;i<count;++i)if(instances[i])instances[i]->Release();
@@ -303,10 +340,10 @@ public:
     bool TemporalValid(int eye)const{return eye>=0&&eye<2&&historyValid[eye];}
     bool ResolvePeriphery(ID3D11Device* d,ID3D11DeviceContext* ctx,int eye,const Plan& p,const Settings& s,
         float jx,float jy,ID3D11Texture2D* color,ID3D11Texture2D* motion,ID3D11Texture2D* depth,
-        float scaleX,float scaleY,float deltaMs,bool reset,bool inverted,float exposure=1.f) {
+        float scaleX,float scaleY,float deltaMs,bool reset,bool inverted,float exposure=1.f,const ExclusionInputs* exclusions=nullptr) {
         if(eye<0||eye>=2)return false;
         if(temporalFailed[eye])return false;
-        const bool discard=reset||!historyValid[eye]||historyPlan[eye]!=p||historyExposure[eye]!=exposure;
+        const bool discard=reset||!historyValid[eye]||historyPlan[eye]!=p||historyExposure[eye]!=exposure||historyExclusions[eye]!=(exclusions!=nullptr);
         historyValid[eye]=false;temporalFailed[eye]=true;
         if(!ShaderReady(d,temporalShader,"Temporal")||!View(d,color,colorSource,colorView)||
             !View(d,motion,rawMotionSource,rawMotionView)||!View(d,depth,depthSource,depthView))return false;
@@ -316,9 +353,22 @@ public:
         const float frames=std::clamp(deltaMs,1.f,100.f)/(1000.f/90.f);
         TemporalBindings bindings{depthView.Get(),historyView[eye][previous].Get(),historyUav[eye][next].Get(),
             scaleX/p.fullRW,scaleY/p.fullRH,std::pow(.90f,frames),1-std::pow(.95f,frames),discard,inverted};
+        if(exclusions) {
+            const auto valid=[&](ID3D11Texture2D* t,DXGI_FORMAT format,uint32_t x,uint32_t y){
+                if(!t)return false;D3D11_TEXTURE2D_DESC desc{};t->GetDesc(&desc);
+                return desc.Format==format&&desc.SampleDesc.Count==1&&desc.ArraySize==1&&
+                    uint64_t(x)+p.fullRW<=desc.Width&&uint64_t(y)+p.fullRH<=desc.Height;
+            };
+            if(!valid(exclusions->player,DXGI_FORMAT_R8_UINT,exclusions->playerX,exclusions->playerY)||
+                !valid(exclusions->ui,DXGI_FORMAT_R8G8B8A8_UNORM,exclusions->uiX,exclusions->uiY)||
+                !View(d,exclusions->player,playerSource,playerView)||!View(d,exclusions->ui,uiSource,uiView))return false;
+            bindings.player=playerView.Get();bindings.ui=uiView.Get();
+            bindings.origins[0]=exclusions->playerX;bindings.origins[1]=exclusions->playerY;
+            bindings.origins[2]=exclusions->uiX;bindings.origins[3]=exclusions->uiY;
+        }
         if(!Dispatch(d,ctx,p,s,jx,jy,temporalShader.Get(),colorView.Get(),nullptr,rawMotionView.Get(),nullptr,nullptr,
             p.fullRW,p.fullRH,&bindings))return false;
-        historyIndex[eye]=next;historyPlan[eye]=p;historyExposure[eye]=exposure;historyValid[eye]=true;temporalFailed[eye]=false;
+        historyIndex[eye]=next;historyPlan[eye]=p;historyExposure[eye]=exposure;historyExclusions[eye]=exclusions!=nullptr;historyValid[eye]=true;temporalFailed[eye]=false;
         return true;
     }
     ID3D11Texture2D* Motion()const{return motionCrop.Get();}
