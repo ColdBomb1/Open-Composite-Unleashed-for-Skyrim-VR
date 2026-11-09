@@ -91,3 +91,15 @@ References checked 2026-11-09:
 https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-to-samplebias
 https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_sampler_desc
 https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling.cpp
+
+Deployment verified
+-------------------
+Source implementation 0057309; runtime SHA256
+D9987E4778F24860599074DA80D8EA9EF88DC529D40BE5F6DF1709496AC50F11.
+Game and Vortex openvr_api.dll match. Game INI SHA256
+A07EE611AC6D731E8509EC7B2553E7603E099031173C574BEF8CB71F60C9BBB2;
+only fsr3MipBiasViaShaders=true was added (normal trailing newline preserved).
+Vortex INI, CS settings, companion, Lighting.hlsl and vendor DLL hashes unchanged.
+Kit C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-FSR-Mip-Ownership-20261109
+contains before/candidate files, hash-checked Restore-Before.cmd, logs and report.
+No live improvement claimed before the next user test.
