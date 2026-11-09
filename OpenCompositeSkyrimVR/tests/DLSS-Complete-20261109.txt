@@ -1,0 +1,41 @@
+DLSS COMPLETE / USER-ACCEPTED CHECKPOINT -- 2026-11-09
+
+User: "thanks that looks good. let's mark this point as DLSS being done.
+I am going to check FSR now"
+
+DLSS work is closed at the user's accepted state. Preserve this checkpoint
+while investigating FSR; do not restart DLSS tuning without a new request.
+
+Implementation commit: c3ab78919ca87393f6732158c7a28c0d8277d31c
+Checkpoint tag: codex/dlss-complete-20261109
+Active worktree: dlss-foveated / codex/dlss-foveated-comparison
+
+Verified runtime SHA256:
+873258E03A93E51CE247DBCD382A95474F71C626E26F9EC41D6FD31DB946EDEC
+Verified companion SHA256:
+86E83B5E7680EF38A990E64E93072A47CAE12C98238E467C7B9BF54110991D78
+
+Checkpoint directory:
+C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-DLSS-Complete-20261109
+Contains verified copies of runtime, companion, Lighting.hlsl, last deployed
+DLSS profile and current-at-handoff INI, plus source paths and hashes in JSON.
+The existing Peripheral-Raster deployment kit retains rollback to its predecessor.
+
+Accepted DLSS profile: Model K, Balanced preset 1, foveated center scale .60,
+feather .05, sharp center, peripheral AA .75, protected temporal periphery,
+output-resolution motion and sky radius 12, dlssMotionDilation=false.
+Last deployed profile hash:
+246CC0103B10C2B57C87D4D327F88B5A6F8AC8C15CD607EDAFAD9F194222B2F9
+
+At checkpoint creation, the user had already changed active settings:
+dlssEnabled=false, afwEnabled=true. Current INI hash:
+E6CE8D8BEAC29C658BA23C8C8DFE4B457DAC3623005BAF94433DF89CE3B61036
+That file is saved separately. No active game/Vortex configuration is overwritten
+or switched as part of marking completion. User acceptance is recorded; the
+latest log from the changed configuration is not claimed as proof of native
+protected-temporal activation. Prior reports retain their validation limits.
+
+Primary AFW worktree/baseline is independent and remains preserved. Existing
+offline UI, shadow-pattern, hand/UI exclusion and NGX validation are documented
+in DLSS-Peripheral-Coverage-Raster-20261109.txt and preceding reports.
+Next task: user-led FSR gameplay assessment. No new diagnostics or captures armed.
