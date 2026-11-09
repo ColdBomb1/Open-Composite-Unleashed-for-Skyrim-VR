@@ -1,0 +1,40 @@
+AFW / DLSS / FSR accepted checkpoint - 2026-11-09
+================================================
+User requested this checkpoint before merging latest upstream/Unstable.
+Branch: codex/fsr-correctness; implementation through f0cf976.
+Includes AFW baseline dd80f73 and DLSS completion tag codex/dlss-complete-20261109.
+Checkpoint tag: codex/afw-dlss-fsr-checkpoint-20261109.
+
+FSR stopping point
+------------------
+User reports comparison now close to Community Shaders, with remaining foliage
+and texture aliasing. Controller smooth-turn comparison was impractical to judge.
+No claim that all head-motion artifacts are solved, or that their cause is proven.
+Keep shader-owned mip bias enabled for this verified CS shader installation and
+fsr3MipBiasOffset=0; bounded background MV audit disabled. Preserve accepted DLSS.
+Live samples showed populated native/prepared/SDK motion and matching copies;
+localized residual outliers remain unexplained. No routine gameplay history resets
+found. Further blind history tuning was stopped because of detail/trail tradeoffs.
+See FSR-Motion-Pixels-20261109.txt and FSR-Distant-Sampling-20261109.txt for evidence.
+
+Exact deployed state (before upstream merge)
+-------------------------------------------
+Game runtime SHA256:
+2E8207656006FFA54404B2B78501ABD3202226E58FEE9D158461BA523EDDEF65
+Game opencomposite.ini SHA256:
+DB1F23EE9AAA3D30B0DDAE6565434BDA591AB15D18D769DE276BACE7B94D2EB0
+Companion OpenCompositeInput.dll SHA256:
+86E83B5E7680EF38A990E64E93072A47CAE12C98238E467C7B9BF54110991D78
+Lighting.hlsl SHA256:
+0772BF936AC3DAF7D801195E0A5B69207F19149A0BF26FCFA7BA83AA765ADCDC
+
+Verified byte copies, original paths and hashes are saved locally in:
+C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-AFW-DLSS-FSR-Checkpoint-20261109
+manifest.json covers runtime, game INI, companion, shader, vendor DLLs, Vortex
+saved INI/companion, and Community Shaders settings. This is a deployment snapshot,
+not a full mod-list backup. Prior DLSS completion kit and AFW worktree preserved.
+Current active profile is FSR; AFW/DLSS are checkpoints of their accepted code,
+not a claim all three features are enabled simultaneously in the saved INI.
+
+Upstream integration is local only. Do not replace installed files automatically
+as part of merging source; build/test integration separately from this checkpoint.
