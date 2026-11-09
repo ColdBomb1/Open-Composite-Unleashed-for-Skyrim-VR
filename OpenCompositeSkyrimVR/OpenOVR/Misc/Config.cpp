@@ -404,6 +404,7 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(float, mipBiasOffset);
 		CFGOPT(float, dlssMipBiasOffset);
 		CFGOPT(float, fsr3MipBiasOffset);
+		CFGOPT(bool, fsr3MipBiasViaShaders);
 		CFGOPT(bool, vrsEnabled);
 		CFGOPT(bool, vrsEyeTracked);
 		CFGOPT(float, vrsInnerRadius);

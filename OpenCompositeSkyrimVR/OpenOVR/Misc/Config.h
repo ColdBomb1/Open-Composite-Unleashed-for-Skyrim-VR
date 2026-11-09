@@ -265,6 +265,7 @@ public:
 	inline float MipBiasOffset() const { return mipBiasOffset; }
 	inline float DlssMipBiasOffset() const { return dlssMipBiasOffset; }
 	inline float Fsr3MipBiasOffset() const { return fsr3MipBiasOffset; }
+	inline bool Fsr3MipBiasViaShaders() const { return fsr3MipBiasViaShaders; }
 
 	// NVIDIA VRS foveated rendering. The legacy vrsEnabled key now means the
 	// explicit fixed-center mode; Auto eye tracking is an independent mode.
@@ -497,6 +498,9 @@ private:
 	float mipBiasOffset = 0.0f;      // Shared extra offset applied only when mipBias=auto
 	float dlssMipBiasOffset = 0.0f;  // DLSS-specific auto offset, added after mipBiasOffset
 	float fsr3MipBiasOffset = -1.0f;  // AMD recommendation: log2(render/display) - 1
+	// Native FSR only: shader integrations such as CS can consume our published
+	// mip bias themselves. Opt in to avoid adding it again through sampler state.
+	bool fsr3MipBiasViaShaders = false;
 
 	// NVIDIA VRS foveated rendering
 	bool vrsEnabled = false;   // explicit fixed-center mode (legacy key name)

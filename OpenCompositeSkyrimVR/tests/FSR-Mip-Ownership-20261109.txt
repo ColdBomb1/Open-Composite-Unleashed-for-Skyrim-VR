@@ -1,0 +1,93 @@
+FSR solid-surface static: mip ownership candidate, 2026-11-09
+==========================================================
+User comparison: CS FSR Balanced/full eye has no head-turn static on rocks,
+terrain or solid objects; some foliage shimmer. Ours has static on all of these.
+Balanced/full-eye CS configuration explicitly confirmed by user. This makes a
+shared unavoidable FSR limitation insufficient to explain the observed gap.
+
+History question
+----------------
+Yes, per-pixel rejection can discard useful history without a full reset.
+Our dispatch reset counters stop increasing after loading, including sustained
+head turns in both 13:40 and 13:52 runs. The latter has another 1,800 post-loading
+metadata comparisons per eye with no previous VP/origin/jitter mismatch.
+One angular-step discrepancy reaches .70509 degrees in that run; angular
+magnitudes alone are not proof of pose/pixel correspondence. GPU input freshness
+and internal SDK history weights have not been measured in the live symptom.
+Do not claim that clean CPU checks rule out per-pixel rejection.
+
+Concrete sampling concern
+-------------------------
+13:52:14.562 OCU publishes FSR renderScale=.590, mipBias=-1.761.
+13:52:27.696 OCU PSSetSamplers hook enabled, bias=-1.761.
+13:52:46.435 CS logs MipBiasTrace receiving that same external bias.
+Installed Data/Shaders/Lighting.hlsl calls SampleBias(..., SharedData::MipBias)
+for terrain color/normal/material samples and other lighting samples.
+MipBiasHook.cpp substitutes neutral noncomparison anisotropic sampler states
+with MipLODBias equal to the configured bias. It has no shader ownership check.
+Consequently, eligible CS SampleBias draws can apply both adjustments.
+The log establishes both paths enabled, not a count of affected live draws.
+
+Real D3D11 offline pixel-shader test --mip-bias-test:
+1024x1024 texture, each of 11 mip levels filled with its index, 32x32 target.
+                             Trilinear sampled mip   Anisotropic sampled mip
+no bias                      5.00000                 5.00000
+shader only (-1.76121)        3.24219                 3.00000
+sampler only (-1.76121)       3.23828                 3.00000
+both                         1.48047                 1.46094
+Single-source equivalence and substantial combined oversampling verified.
+The original strict anisotropic LOD assertion failed: anisotropic footprint
+selection is implementation-dependent, so the final test checks ordering and
+equivalence there, and checks additive LOD numerically with trilinear filtering.
+Both final tests pass with zero debug errors. No in-game capture/readback added.
+
+This can produce unstable texture inputs and plausibly provoke FSR rejection.
+It is NOT yet proof that it causes the user's rotational static. Stationary
+and motion fidelity must be checked live; removing sampler bias also affects
+eligible shaders that use Sample without their own explicit bias.
+
+Candidate
+---------
+New explicit compatibility option fsr3MipBiasViaShaders=true opts native FSR
+out of our sampler override while preserving ExternalUpscalerState publication.
+Default false: do not assume any installed CS version or shader pack supports
+the external bias merely because its DLL is present. The user's actual CS log
+and shader source support trying it here. All other mip settings stay fixed,
+including fsr3MipBiasOffset=-1 and mipBiasEnabled=true. This is not mip bias off.
+DLSS/DLAA and AFW/ASW paths are explicitly excluded, preserving their behavior.
+No vendor DLL, companion or shader changes. No motion, jitter, camera, reset,
+reactivity, sharpening, resolution or timing changes. No extra GPU pass.
+Startup should log: FSR3 mip bias: shader-owned -1.761; duplicate sampler override disabled.
+CS should still log external mipBias=-1.761. Our MipBias hook should not enable
+for native FSR with this option. Configurator has no control for this opt-in yet.
+
+CS source/version caveats
+------------------------
+Reviewed main-VR e9897918 uses log2(scale) for FSR versus log2(scale)-1 for DLSS.
+Older local CS checkout computes log2(scale)-1 for its own temporal modes.
+Do not assert which native mip policy the installed binary used from its label.
+The external-consumer path is evidenced by the current actual runtime log.
+Keep offset fixed for this ownership comparison instead of mixing both changes.
+
+Installed OCU provider 4.1.0.0 SHA EC7ED3CA674E288240E6F04B986342AECE47454C41D9B0959449E82E22BD7F6D.
+CS-shipped provider 4.1.1.2740 SHA D0DCCCC74A43C44BA435B7A369B456E0970D8A4464E4BD683119B374F2C9FB46.
+Isolated offline executable with CS DLL, identical production wrapper and 24
+camera streams: all 24 reported MSE/temporal-error/bias triples match our provider.
+Not a byte-level image equivalence test; not proof CS used its DX12 provider
+rather than its embedded DX11 host implementation in the user's test.
+No reason to deploy a vendor swap from this evidence. Original DLLs unchanged.
+
+Validation and next test
+------------------------
+GPU mip stacking test and full temporal GPU regression passed. Runtime Release
+build and deployed hashes recorded separately in the candidate kit receipt.
+Close/restart normally; test slow head turns looking at nearby rock/ground first,
+then trees, and check stationary detail. Head-still strafing is the control.
+No capture, diagnostic overlay or save hitch is requested. If it does not help,
+record that and return to GPU input/frame association; do not reinterpret the
+test as proof that motion or per-pixel history rejection is correct.
+
+References checked 2026-11-09:
+https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-to-samplebias
+https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_sampler_desc
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling.cpp

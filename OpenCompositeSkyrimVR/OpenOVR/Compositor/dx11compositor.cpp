@@ -5283,6 +5283,23 @@ static void UpdateMipBiasForUpscaler(ID3D11DeviceContext* ctx)
 {
 	float lodBias = 0.0f;
 	bool enabled = GetConfiguredMipBias(lodBias);
+#ifdef OC_HAS_FSR3
+	// SampleBias adds the shader operand to the sampler's MipLODBias. A shader
+	// consumer of ExternalUpscalerState already owns this adjustment; applying
+	// the sampler fallback as well doubles it. Keep the published bias intact.
+	// Explicitly opt in: module presence alone cannot establish shader support.
+	if (enabled && oovr_global_configuration.Fsr3MipBiasViaShaders()
+	    && Fsr3TemporalRequested() && !oovr_global_configuration.DlssEnabled()
+	    && !oovr_global_configuration.DlaaEnabled()
+	    && !oovr_global_configuration.AFWEnabled() && !oovr_global_configuration.ASWEnabled()) {
+		enabled = false;
+		static bool reported = false;
+		if (!reported) {
+			OOVR_LOGF("FSR3 mip bias: shader-owned %.3f; duplicate sampler override disabled", lodBias);
+			reported = true;
+		}
+	}
+#endif
 	if (enabled && InitMipBiasHook(ctx)) {
 		ConfigureMipBiasHook(true, lodBias);
 	} else if (IsMipBiasHookActive()) {
