@@ -235,13 +235,16 @@ static void TemporalTests(ID3D11Device* d,ID3D11DeviceContext* c){
         auto at=[&](int xx,int yy){return double(image[(yy*p.fullOW+xx)*4]);};
         return (at(ix,iy)*(1-fx)+at(ix+1,iy)*fx)*(1-fy)+(at(ix,iy+1)*(1-fx)+at(ix+1,iy+1)*fx)*fy;
     };
-    for(bool sky:{true,false}){
+    // The third case is a sampled shadow pattern on one moving receiver:
+    // dark/light pixels share depth AND ground motion, without foliage geometry.
+    for(unsigned scene=0;scene<3;++scene){
+        const bool sky=scene==0,shadow=scene==2;
         double trackedSum[2][64]{},trackedSquared[2][64]{};
         for(unsigned frame=0;frame<48;++frame){float jx,jy;DlssUpscaler::GetJitterOffset(&jx,&jy,frame%16,16);
             for(unsigned y=0;y<p.fullRH;++y)for(unsigned x=0;x<p.fullRW;++x){auto i=y*p.fullRW+x;
                 bool leaf=std::sin((x+.5-jx-frame*.37)*.43*6.283185307)>.5;
-                rgba[i*4]=leaf?25:220;rgba[i*4+1]=50;rgba[i*4+2]=20;z[i]=leaf?.85f:(sky?1.f:.98f);
-                mv[i*2]=DirectX::PackedVector::XMConvertFloatToHalf(leaf?-.37f/p.fullRW:0);mv[i*2+1]=0;
+                rgba[i*4]=leaf?25:220;rgba[i*4+1]=50;rgba[i*4+2]=20;z[i]=shadow?.98f:(leaf?.85f:(sky?1.f:.98f));
+                mv[i*2]=DirectX::PackedVector::XMConvertFloatToHalf((leaf||shadow)?-.37f/p.fullRW:0);mv[i*2+1]=0;
             }
             upload();c->UpdateSubresource(motion.Get(),0,nullptr,mv.data(),p.fullRW*4,0);
             auto a=resolve(temporal,0,jx,jy,frame==0,motion.Get());
@@ -252,7 +255,7 @@ static void TemporalTests(ID3D11Device* d,ID3D11DeviceContext* c){
             }
         }
         double v[2]{},m[2]{};for(unsigned k=0;k<2;++k)for(unsigned i=0;i<64;++i){v[k]+=trackedSquared[k][i]/32-std::pow(trackedSum[k][i]/32,2);m[k]+=trackedSum[k][i]/32/64;}
-        std::cout<<"TEMPORAL moving foliage against "<<(sky?"sky":"finite background")<<" tracked variance ratio="<<v[1]/v[0]<<" means="<<m[0]<<","<<m[1]<<"\n";
+        std::cout<<"TEMPORAL "<<(shadow?"shadow on moving receiver":sky?"moving foliage against sky":"moving foliage against finite background")<<" tracked variance ratio="<<v[1]/v[0]<<" means="<<m[0]<<","<<m[1]<<"\n";
         Require(v[1]<v[0]*.5,"moving foliage did not become more stable");
         Require(std::abs(m[1]-m[0])<10,"moving foliage coverage biased");
     }

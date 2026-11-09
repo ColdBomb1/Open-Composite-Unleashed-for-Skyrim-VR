@@ -618,7 +618,7 @@ extern "C" __declspec(dllexport) void __cdecl OCUAFWUILayerBoundaryV1(
 {
     if(NativePeripheralTemporalRequested()&&s_pBridge&&sequence==s_pBridge->afwControlSequence) {
         static bool boundaryValid=false;
-        if(before)boundaryValid=s_peripheralInputLayers.Before(context,sequence,depth,false,false);
+        if(before)boundaryValid=s_peripheralInputLayers.BeforeNative(context,sequence,depth);
         else if(boundaryValid){s_peripheralInputLayers.After(context,sequence);boundaryValid=false;}
     }
 	if(oovr_global_configuration.AFWSourceInputsTest() && s_pBridge && sequence==s_pBridge->afwControlSequence &&

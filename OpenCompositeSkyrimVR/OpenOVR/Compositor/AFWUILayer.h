@@ -25,7 +25,7 @@ class Layers {
     ID3D11DeviceContext* context_=nullptr;
     uint32_t sequence_=0,width_=0,height_=0,submitted_=0,sourceEye_=2;
     uint64_t depth_=0;
-    bool pending_=false,complete_=false,valid_=false;
+    bool pending_=false,complete_=false,valid_=false,nativeCoverage_=false;
     unsigned streak_=0;
     const char* failure_="not_observed";
     afw_scene_depth::TrialGpuTimer timer_;
@@ -35,7 +35,7 @@ public:
     uint64_t copiedBytes=0;
     void Reject(const char* why="invalid_boundary") {valid_=pending_=complete_=false;submitted_=0;streak_=0;failure_=why;}
     const char* Failure() const {return failure_;}
-    bool Ready(uint32_t sequence) const {return complete_ && valid_ && sequence_==sequence && submitted_==3 && streak_>=2;}
+    bool Ready(uint32_t sequence) const {return !nativeCoverage_ && complete_ && valid_ && sequence_==sequence && submitted_==3 && streak_>=2;}
     bool Current(uint32_t sequence) const {return complete_ && valid_ && sequence_==sequence;}
     bool Submitted(uint32_t sequence) const {return Current(sequence) && submitted_==3;}
     ID3D11Texture2D* World() const {return world_.Get();}
@@ -62,13 +62,17 @@ public:
         return resource.Get()==source_.Get() && view.Format==DXGI_FORMAT_R8G8B8A8_UNORM &&
             view.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D && view.Texture2D.MipSlice==0;
     }
-    bool Before(ID3D11DeviceContext* c,uint32_t sequence,uint64_t depthIdentity,bool measure=false,bool shareWorld=false,unsigned sourceEye=2) {
+    bool BeforeNative(ID3D11DeviceContext* c,uint32_t sequence,uint64_t depthIdentity) {
+        return Before(c,sequence,depthIdentity,false,false,2,true);
+    }
+    bool Before(ID3D11DeviceContext* c,uint32_t sequence,uint64_t depthIdentity,bool measure=false,bool shareWorld=false,unsigned sourceEye=2,bool nativeCoverage=false) {
         // Shared snapshots promise a complete stereo image. Never publish a
         // partially initialized capture through that independent consumer ABI.
-        if(sourceEye>2 || (shareWorld && sourceEye<2)){Reject("capture_ownership");return false;}
+        if(sourceEye>2 || (shareWorld && sourceEye<2) || (nativeCoverage&&(shareWorld||sourceEye!=2))){Reject("capture_ownership");return false;}
         if(!c || !depthIdentity || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE ||
             (context_ && c!=context_) || (sequence_==sequence && (pending_ || complete_))){Reject("context_or_duplicate");return false;}
-        if(sequence_+1!=sequence || submitted_!=3 || depthIdentity!=depth_)streak_=0;
+        if(sequence_+1!=sequence || submitted_!=3 || depthIdentity!=depth_ || nativeCoverage_!=nativeCoverage)streak_=0;
+        nativeCoverage_=nativeCoverage;
         sequence_=sequence;submitted_=0;valid_=complete_=pending_=false;depth_=depthIdentity;
         worldSnapshot_.reset();
         if(!shareWorld)worldPool_.Reset();
@@ -90,7 +94,14 @@ public:
         UINT n=16;D3D11_VIEWPORT vp[16]{};c->RSGetViewports(&n,vp);
         if(n!=1||vp[0].TopLeftX||vp[0].TopLeftY||vp[0].Width!=a.Width||vp[0].Height!=a.Height||vp[0].MinDepth||vp[0].MaxDepth!=1){Reject("viewport");return false;}
         Ptr<ID3D11RasterizerState> rs;c->RSGetState(&rs);D3D11_RASTERIZER_DESC rd{};if(rs)rs->GetDesc(&rd);
-        if(!rs||rd.ScissorEnable||rd.CullMode!=D3D11_CULL_NONE||rd.FillMode!=D3D11_FILL_SOLID){Reject("raster");return false;}
+        if(nativeCoverage) {
+            // Native protection needs an upper bound on visible UI, not a UI
+            // layer that can replace the original draw. Culling and scissoring
+            // can only REMOVE coverage from this validated full-screen copy.
+            // Protecting those omitted source pixels is conservative. A null
+            // raster state is the D3D11 default: solid, back-face culling.
+            if(rs && rd.FillMode!=D3D11_FILL_SOLID){Reject("raster_fill");return false;}
+        } else if(!rs||rd.ScissorEnable||rd.CullMode!=D3D11_CULL_NONE||rd.FillMode!=D3D11_FILL_SOLID){Reject("raster");return false;}
         Ptr<ID3D11BlendState> blend;FLOAT factors[4];UINT mask;c->OMGetBlendState(&blend,factors,&mask);
         D3D11_BLEND_DESC bd{};if(blend)blend->GetDesc(&bd);const auto& bt=bd.RenderTarget[0];
         if(!blend||bd.AlphaToCoverageEnable||mask!=UINT32_MAX||!bt.BlendEnable||bt.SrcBlend!=D3D11_BLEND_ONE||
@@ -149,7 +160,7 @@ public:
     }
     bool Submit(ID3D11DeviceContext* c,uint32_t sequence,unsigned eye,uint64_t depthIdentity,
         ID3D11Texture2D* submitted,const D3D11_BOX& rect,bool flip) {
-        if(!Current(sequence)||c!=context_||eye>1||submitted!=destination_.Get()||depthIdentity!=depth_||flip||
+        if(nativeCoverage_||!Current(sequence)||c!=context_||eye>1||submitted!=destination_.Get()||depthIdentity!=depth_||flip||
             rect.left!=eye*(width_/2)||rect.right!=(eye+1)*(width_/2)||rect.top||rect.bottom!=height_||rect.front||rect.back!=1||
             submitted_!=(eye?1u:0u)){Reject("submit_identity_or_rect");return false;}
         submitted_|=1u<<eye;if(submitted_==3)++streak_;return true;
@@ -168,7 +179,7 @@ public:
             Reject("submit_identity_or_rect");return false;
         }
         if(submitted_&(1u<<eye)){Reject("duplicate_eye");return false;}
-        submitted_|=1u<<eye;return true;
+        nativeCoverage_=true;streak_=0;submitted_|=1u<<eye;return true;
     }
 };
 

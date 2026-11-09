@@ -215,6 +215,49 @@ int main(int argc,char** argv) try {
     Check(layers.Before(c.Get(),111,123,false,false,0),"selected capture rejected");layers.After(c.Get(),111);
     Check(!layers.SubmitNative(c.Get(),111,1,123,output.Get(),right,false),"partial UI capture accepted for native stereo");
 
+    // Peripheral protection uses conservative UI coverage, not replacement
+    // composition. Culling/scissoring may remove UI pixels but must never
+    // leave a pixel actually changed by the original draw unprotected.
+    afw_ui::Layers coverage,strictRaster;
+    unsigned rasterSequence=120;uint64_t visibleUIPixels=0;
+    for(unsigned variant=0;variant<7;++variant) {
+        auto rasterDesc=rd;rasterDesc.CullMode=static_cast<D3D11_CULL_MODE>(D3D11_CULL_NONE+variant%3);
+        rasterDesc.ScissorEnable=variant>=3;
+        Ptr<ID3D11RasterizerState> variantRaster;
+        if(variant<6)HR(d->CreateRasterizerState(&rasterDesc,&variantRaster));
+        c->RSSetState(variantRaster.Get());D3D11_RECT clip{LONG(W/4),LONG(H/4),LONG(3*W/4),LONG(3*H/4)};c->RSSetScissorRects(1,&clip);
+        c->UpdateSubresource(output.Get(),0,nullptr,background.data(),W*4,0);
+        const bool exact=variant==0;
+        Check(strictRaster.Before(c.Get(),rasterSequence,123)==exact,"AFW raster requirement changed");
+        Check(coverage.BeforeNative(c.Get(),rasterSequence,123),"conservative native raster rejected");
+        c->DrawIndexed(6,0,0);coverage.After(c.Get(),rasterSequence);
+        if(exact)strictRaster.After(c.Get(),rasterSequence);
+        Check(coverage.SubmitNative(c.Get(),rasterSequence,1,123,output.Get(),right,false)&&
+            coverage.SubmitNative(c.Get(),rasterSequence,0,123,output.Get(),left,false),"conservative raster eye pair rejected");
+        Check(!coverage.Ready(rasterSequence),"conservative coverage qualified for AFW replacement");
+        Ptr<ID3D11Resource> uiResource;coverage.UI()->GetResource(&uiResource);Ptr<ID3D11Texture2D> uiTexture;HR(uiResource.As(&uiTexture));
+        const auto protectedUI=Read(c.Get(),uiTexture.Get()),drawn=Read(c.Get(),output.Get());
+        for(size_t pixel=0;pixel<size_t(W)*H;++pixel) {
+            const size_t i=pixel*4;
+            if(memcmp(drawn.data()+i,background.data()+i,3)) {
+                ++visibleUIPixels;
+                Check(protectedUI[i]||protectedUI[i+1]||protectedUI[i+2]||protectedUI[i+3]<255,
+                    "visible original UI pixel escaped conservative protection");
+            }
+        }
+        Ptr<ID3D11RasterizerState> restoredRaster;c->RSGetState(&restoredRaster);
+        Check(restoredRaster==variantRaster,"native observation changed raster state");
+        ++rasterSequence;
+    }
+    Check(visibleUIPixels>W*H,"raster cases did not exercise visible UI");
+    bind();Check(coverage.BeforeNative(c.Get(),130,123),"native raster failed to resume");coverage.After(c.Get(),130);
+    Check(!coverage.Submit(c.Get(),130,0,123,output.Get(),left,false),"native coverage accepted by AFW Submit");
+    auto wireDesc=rd;wireDesc.FillMode=D3D11_FILL_WIREFRAME;Ptr<ID3D11RasterizerState> wire;
+    HR(d->CreateRasterizerState(&wireDesc,&wire));c->RSSetState(wire.Get());
+    Check(!coverage.BeforeNative(c.Get(),131,123),"native wireframe accepted");
+    bind();c->OMSetBlendState(nullptr,nullptr,~0u);
+    Check(!coverage.BeforeNative(c.Get(),132,123),"native wrong blend accepted");bind();
+
     // Exercise the exact companion witness used without AFW/capture startup.
     afw_probe::CaptureRendererWitness witness;
     afw_source_inputs::SubmitV1 observed;observed.sequence=200;observed.context=c.Get();observed.mainDepth=z.Get();observed.worldReady=1;

@@ -1,0 +1,59 @@
+Peripheral shadow flicker / conservative UI coverage -- 2026-11-09
+
+Live finding
+User reports improvement with the native-startup candidate, and identifies
+remaining peripheral flicker as plant shadows. The 09:20-09:23 run used runtime
+3AE176FE... and companion 86E83B5E.... The passive UI observer attached correctly
+(draw=true, scopes=true, capture=false), but gameplay UI validation rejected
+the final draw with boundary=raster. Both eyes stayed temporal active=0.
+Do not attribute that run's visual improvement to protected temporal AA.
+Player nativeEyeBits=3 throughout gameplay; its brief unavailable result when
+UI became valid at 09:22:58 coincides with menu opening and collection revocation.
+The log does not yet establish player coverage availability during gameplay.
+
+Cause and bounded repair
+AFW's replacement UI composition requires the exact unrestricted original draw.
+Peripheral protection only needs a conservative upper bound on UI coverage.
+Scissoring and face culling can remove fragments, without moving the remaining
+full-screen copy fragments. Protecting all non-neutral pixels of its source UI
+therefore overprotects omitted pixels rather than missing visible UI.
+
+BeforeNative permits solid rasterization with culling/scissoring and the null
+D3D11 default raster state. It retains every other existing identity, geometry,
+blend, sampler, viewport, format, frame and eye check. Wireframe is rejected.
+Conservative snapshots cannot be submitted through AFW's ordered Submit or
+become Ready/ProducerTarget permissions. SubmitNative clears AFW qualification,
+including when switching from a previously qualified strict boundary.
+Normal AFW Before/Submit behavior remains strict. No companion update is needed.
+
+The precise rejected raster-state field was not recorded in the game log.
+The repair covers all its solid-raster rejection cases on the basis of coverage
+semantics, not an assertion that a particular cull or scissor setting was seen.
+
+Offline evidence
+OCUDlssUILayerTest --hardware: 69,659 checks, zero debug warnings/errors.
+Tested all three cull modes with and without partial scissoring, plus the null
+default state. Read back the original draw's changed pixels and verified every
+one had source UI protection. Checked untouched raster binding, stereo submit,
+rejection of AFW qualification, wireframe and invalid blend, and all earlier
+identity/state/stereo tests. UI observation does not change the original draw.
+
+OCUDlssFoveationTest: hardware and real NGX passed, zero D3D errors. Added a
+shadow-pattern fixture where dark/light samples share receiver depth and motion
+(camera-relative movement, not moving foliage geometry). Tracked temporal
+variance was .0276137 of spatial-AA variance; mean brightness 155.401 -> 156.556.
+This is an analytic jittered sampled shadow pattern, not captured Skyrim shadow
+maps or a wind-driven shadow-motion test. It demonstrates the existing pass can
+stabilize this input class; it does not guarantee live shadow quality.
+Existing foliage tests unchanged; synthetic wrong-motion hand/UI wake error
+still 58270 -> 0. No history-weight, clipping, motion, center or filter changes.
+
+Deployment scope
+Runtime only. Companion 86E83B5E..., lighting shader, vendor DLLs, all accepted
+INI settings and primary AFW worktree are preserved. No capture request files,
+headset diagnostic, new shader pass, or GPU readback is added to gameplay.
+Actual activation still requires ordinary gameplay UI/player readiness; the
+existing active=1 logs, rather than the enabled INI switch, are the evidence.
+
+Runtime SHA256
+873258E03A93E51CE247DBCD382A95474F71C626E26F9EC41D6FD31DB946EDEC
