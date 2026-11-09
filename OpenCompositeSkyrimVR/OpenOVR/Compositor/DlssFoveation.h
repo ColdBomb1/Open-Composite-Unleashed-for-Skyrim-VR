@@ -10,6 +10,8 @@ namespace dlss_foveation {
 struct Settings {
     bool enabled=false;
     float centerScale=.6f, feather=.05f, horizontalScale=1.f;
+    bool sharpCenter=true;
+    float peripheralAA=.75f;
 };
 struct Plan {
     uint32_t fullRW=0,fullRH=0,fullOW=0,fullOH=0;
@@ -50,7 +52,8 @@ cbuffer Params : register(b0) {
     float2 RenderSize; float2 OutputSize;
     float2 CropOrigin; float2 CropSize;
     float2 CropOutputSize; float2 RasterJitter;
-    float CenterScale; float Feather; float HorizontalScale; float Padding;
+    float CenterScale; float Feather; float HorizontalScale; float PeripheralAA;
+    uint SharpCenter; float3 Padding;
 };
 [numthreads(8,8,1)] void Motion(uint3 id:SV_DispatchThreadID) {
     if(any(id.xy>=uint2(CropOutputSize)))return;
@@ -59,19 +62,76 @@ cbuffer Params : register(b0) {
     // Keep original eye-UV units. NGX gets fullRW * cropOW / cropRW scales.
     CropMotion[id.xy]=FullMotion.Load(int3(source,0));
 }
+float4 CenterSample(float2 uv) {
+    if(!SharpCenter)return CenterColor.SampleLevel(LinearClamp,uv,0);
+    // The input-aligned crop generally has a fractional output-pixel origin.
+    // Bilinear resampling softens an already reconstructed image. Catmull-Rom
+    // retains the affine mapping and substantially more high-frequency contrast.
+    // Combine the two positive middle weights into one hardware-linear sample.
+    float2 pixel=uv*CropOutputSize-.5;
+    float2 base=floor(pixel),f=pixel-base;
+    float2 w0=f*(-.5+f*(1-.5*f));
+    float2 w1=1+f*f*(-2.5+1.5*f);
+    float2 w2=f*(.5+f*(2-1.5*f));
+    float2 w3=f*f*(-.5+.5*f),w12=w1+w2;
+    float2 a=(base-.5)/CropOutputSize;
+    float2 b=(base+.5+w2/w12)/CropOutputSize;
+    float2 e=(base+2.5)/CropOutputSize;
+    float4 c00=CenterColor.SampleLevel(LinearClamp,float2(a.x,a.y),0);
+    float4 c10=CenterColor.SampleLevel(LinearClamp,float2(b.x,a.y),0);
+    float4 c20=CenterColor.SampleLevel(LinearClamp,float2(e.x,a.y),0);
+    float4 c01=CenterColor.SampleLevel(LinearClamp,float2(a.x,b.y),0);
+    float4 c11=CenterColor.SampleLevel(LinearClamp,b,0);
+    float4 c21=CenterColor.SampleLevel(LinearClamp,float2(e.x,b.y),0);
+    float4 c02=CenterColor.SampleLevel(LinearClamp,float2(a.x,e.y),0);
+    float4 c12=CenterColor.SampleLevel(LinearClamp,float2(b.x,e.y),0);
+    float4 c22=CenterColor.SampleLevel(LinearClamp,e,0);
+    float4 result=(c00*w0.x+c10*w12.x+c20*w3.x)*w0.y
+                +(c01*w0.x+c11*w12.x+c21*w3.x)*w12.y
+                +(c02*w0.x+c12*w12.x+c22*w3.x)*w3.y;
+    // Bound by actual neighboring texels, not the already filtered c11 value:
+    // clamping to filtered values would undo the recovered fine-detail contrast.
+    int2 last=int2(CropOutputSize)-1;
+    float4 q00=CenterColor.Load(int3(clamp(int2(base),int2(0,0),last),0));
+    float4 q10=CenterColor.Load(int3(clamp(int2(base)+int2(1,0),int2(0,0),last),0));
+    float4 q01=CenterColor.Load(int3(clamp(int2(base)+int2(0,1),int2(0,0),last),0));
+    float4 q11=CenterColor.Load(int3(clamp(int2(base)+int2(1,1),int2(0,0),last),0));
+    float3 lo=min(min(q00.rgb,q10.rgb),min(q01.rgb,q11.rgb));
+    float3 hi=max(max(q00.rgb,q10.rgb),max(q01.rgb,q11.rgb));
+    return float4(clamp(result.rgb,lo,hi),lerp(lerp(q00.a,q10.a,f.x),lerp(q01.a,q11.a,f.x),f.y));
+}
+float4 PeripheralSample(float2 uv) {
+    // Our NGX jitter is raster displacement: sample +j to undo that shift.
+    float2 sampleUV=clamp(uv+RasterJitter/RenderSize,.5/RenderSize,1-.5/RenderSize);
+    float4 color=FullColor.SampleLevel(LinearClamp,sampleUV,0);
+    [branch] if(PeripheralAA>0) {
+        // Spatial, contrast-adaptive subpixel AA. Filter only high-contrast
+        // details in the non-temporal region, with a one-input-pixel footprint.
+        // No history or velocity dilation: cannot leave a temporal wake.
+        float3 n=FullColor.SampleLevel(LinearClamp,sampleUV+float2(0,-1)/RenderSize,0).rgb;
+        float3 s=FullColor.SampleLevel(LinearClamp,sampleUV+float2(0, 1)/RenderSize,0).rgb;
+        float3 w=FullColor.SampleLevel(LinearClamp,sampleUV+float2(-1,0)/RenderSize,0).rgb;
+        float3 e=FullColor.SampleLevel(LinearClamp,sampleUV+float2( 1,0)/RenderSize,0).rgb;
+        float3 lo=min(color.rgb,min(min(n,s),min(w,e))),hi=max(color.rgb,max(max(n,s),max(w,e)));
+        float contrast=max(max(hi.r-lo.r,hi.g-lo.g),hi.b-lo.b);
+        float peak=max(max(hi.r,hi.g),hi.b);
+        float amount=PeripheralAA*smoothstep(.04,.20,contrast/max(peak,.1));
+        color.rgb=lerp(color.rgb,color.rgb*.5+(n+s+w+e)*.125,amount);
+    }
+    return color;
+}
 [numthreads(8,8,1)] void Compose(uint3 id:SV_DispatchThreadID) {
     if(any(id.xy>=uint2(OutputSize)))return;
     float2 uv=(float2(id.xy)+.5)/OutputSize;
-    // Our NGX jitter is raster displacement: sample +j to undo that shift.
-    float2 sampleUV=clamp(uv+RasterJitter/RenderSize,.5/RenderSize,1-.5/RenderSize);
-    float4 peripheral=FullColor.SampleLevel(LinearClamp,sampleUV,0);
     float2 n=abs((uv-.5)/(float2(CenterScale*HorizontalScale,CenterScale)*.5));
     float2 n2=n*n;
     float distance=sqrt(sqrt(dot(n2,n2)));
     float weight=Feather>0 ? 1-smoothstep(1,1+2*Feather/CenterScale,distance) : (distance<=1);
     float2 centerUV=(uv*RenderSize-CropOrigin)/CropSize;
-    float4 central=CenterColor.SampleLevel(LinearClamp,centerUV,0);
-    Composite[id.xy]=lerp(peripheral,central,weight);
+    // Avoid paying for either sampler in the region that does not use it.
+    [branch] if(weight>=1)Composite[id.xy]=CenterSample(centerUV);
+    else if(weight<=0)Composite[id.xy]=PeripheralSample(uv);
+    else Composite[id.xy]=lerp(PeripheralSample(uv),CenterSample(centerUV),weight);
 }
 )";
 
@@ -117,7 +177,7 @@ class Resources {
         float jx,float jy,ID3D11ComputeShader* shader,ID3D11ShaderResourceView* color,
         ID3D11ShaderResourceView* center,ID3D11ShaderResourceView* motion,
         ID3D11UnorderedAccessView* composed,ID3D11UnorderedAccessView* cropped,uint32_t w,uint32_t h) {
-        if(!constants){D3D11_BUFFER_DESC b{};b.ByteWidth=64;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        if(!constants){D3D11_BUFFER_DESC b{};b.ByteWidth=80;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             if(FAILED(d->CreateBuffer(&b,nullptr,&constants)))return false;}
         if(!sampler){D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;
@@ -127,9 +187,12 @@ class Resources {
         ID3D11Buffer* oldConstants=nullptr;ID3D11SamplerState* oldSampler=nullptr;
         ctx->CSGetShader(&oldShader,instances,&count);ctx->CSGetShaderResources(0,3,oldViews);
         ctx->CSGetUnorderedAccessViews(0,2,oldUavs);ctx->CSGetConstantBuffers(0,1,&oldConstants);ctx->CSGetSamplers(0,1,&oldSampler);
-        const float data[]{float(p.fullRW),float(p.fullRH),float(p.fullOW),float(p.fullOH),float(p.x),float(p.y),
-            float(p.rw),float(p.rh),float(p.ow),float(p.oh),jx,jy,s.centerScale,s.feather,s.horizontalScale,0};
-        ctx->UpdateSubresource(constants.Get(),0,nullptr,data,0,0);
+        struct Constants {float values[16];uint32_t sharpCenter,padding[3];};
+        static_assert(sizeof(Constants)==80);
+        const Constants data{{float(p.fullRW),float(p.fullRH),float(p.fullOW),float(p.fullOH),float(p.x),float(p.y),
+            float(p.rw),float(p.rh),float(p.ow),float(p.oh),jx,jy,s.centerScale,s.feather,s.horizontalScale,
+            std::isfinite(s.peripheralAA)?std::clamp(s.peripheralAA,0.f,1.f):.75f},uint32_t(s.sharpCenter),{}};
+        ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
         ID3D11ShaderResourceView* views[]{color,center,motion};ID3D11UnorderedAccessView* targets[]{composed,cropped};
         auto* cb=constants.Get();auto* ss=sampler.Get();
         ctx->CSSetShader(shader,nullptr,0);ctx->CSSetShaderResources(0,3,views);ctx->CSSetUnorderedAccessViews(0,2,targets,nullptr);

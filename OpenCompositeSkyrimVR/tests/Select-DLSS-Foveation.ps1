@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidateSet('Foveated','FullEye')][string]$Mode,[string]$KitDirectory='')
+param([Parameter(Mandatory=$true)][ValidateSet('Foveated','FullEye','PeripheralAAOff','OriginalFoveated')][string]$Mode,[string]$KitDirectory='')
 $ErrorActionPreference='Stop'
 if([string]::IsNullOrWhiteSpace($KitDirectory)){$KitDirectory=$PSScriptRoot}
 $receipt=Get-Content -LiteralPath (Join-Path $KitDirectory 'deployment.json') -Raw | ConvertFrom-Json
@@ -13,8 +13,18 @@ $gameIni=Join-Path $receipt.gameDirectory 'opencomposite.ini'
 $text=[IO.File]::ReadAllText($gameIni)
 $pattern='(?m)^dlssFoveated=(true|false)\r?$'
 if([regex]::Matches($text,$pattern).Count -ne 1){throw 'Missing/duplicate dlssFoveated switch.'}
-$enabled=if($Mode -eq 'Foveated'){'true'}else{'false'}
+$enabled=if($Mode -eq 'FullEye'){'false'}else{'true'}
 $text=[regex]::Replace($text,'(?m)^dlssFoveated=(true|false)','dlssFoveated='+$enabled)
+if($Mode -ne 'FullEye'){
+    $sharp=if($Mode -eq 'OriginalFoveated'){'false'}else{'true'}
+    $aa=if($Mode -eq 'Foveated'){'0.75'}else{'0.00'}
+    foreach($setting in @(@('dlssFoveatedSharpCenter',$sharp),@('dlssFoveatedPeripheralAA',$aa))){
+        $key=$setting[0];$value=$setting[1];$pattern='(?m)^'+[regex]::Escape($key)+'=[^\r\n]*'
+        $matches=[regex]::Matches($text,$pattern).Count
+        if($matches -gt 1){throw "Duplicate setting: $key"}
+        if($matches -eq 1){$text=[regex]::Replace($text,$pattern,$key+'='+$value)}else{$text=$key+'='+$value+"`r`n"+$text}
+    }
+}
 $snapshot=Join-Path $KitDirectory ('switch-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fffffff'))
 [IO.Directory]::CreateDirectory($snapshot) | Out-Null
 $candidate=Join-Path $snapshot 'selected.ini'
@@ -36,4 +46,4 @@ try{
     foreach($e in $entries){if((Get-FileHash -LiteralPath $e.path).Hash -ne $hash){throw 'Profile verification failed.'}}
 }catch{$errorRecord=$_;foreach($e in $entries){Put $e.backup $e.path};throw $errorRecord}
 [pscustomobject]@{mode=$Mode;sha256=$hash;backups=$entries;timeUtc=[datetime]::UtcNow} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $snapshot 'switch.json') -Encoding utf8
-Write-Host "Selected $Mode DLSS. Quality, model, foliage motion helpers, and AFW settings retained."
+Write-Host "Selected $Mode DLSS. Resolution, model, foliage motion helpers, and AFW settings retained."

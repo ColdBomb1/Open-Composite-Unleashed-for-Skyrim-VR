@@ -8009,6 +8009,8 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 			dlssParams.foveation.centerScale = oovr_global_configuration.DlssFoveatedCenterScale();
 			dlssParams.foveation.feather = oovr_global_configuration.DlssFoveatedFeather();
 			dlssParams.foveation.horizontalScale = oovr_global_configuration.DlssFoveatedHorizontalScale();
+            dlssParams.foveation.sharpCenter = oovr_global_configuration.DlssFoveatedSharpCenter();
+            dlssParams.foveation.peripheralAA = oovr_global_configuration.DlssFoveatedPeripheralAA();
 			dlssParams.deltaTimeMs = AFWSingleEyeRenderActive()
 			    ? s_dlssAFWFrameDeltaMs : s_dlssFrameDeltaMs;
 			dlssParams.renderWidth = dlssRenderW;

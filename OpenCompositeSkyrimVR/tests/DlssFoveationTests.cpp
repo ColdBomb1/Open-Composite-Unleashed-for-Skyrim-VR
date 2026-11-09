@@ -42,7 +42,7 @@ static void Geometry(){
     std::cout<<"PASS geometry, odd resolutions, feather support, invalid/full-center fallback\n";
 }
 static void ShaderTests(ID3D11Device* d,ID3D11DeviceContext* c){
-    Settings s;s.enabled=true;auto p=MakePlan(257,169,443,291,s);Resources r;
+    Settings s;s.enabled=true;s.peripheralAA=0;auto p=MakePlan(257,169,443,291,s);Resources r;
     std::vector<uint8_t> full(p.fullRW*p.fullRH*4),center(p.ow*p.oh*4);
     auto ramp=[](double x){return uint8_t(std::clamp(std::lround(255*x),0l,255l));};
     for(unsigned y=0;y<p.fullRH;++y)for(unsigned x=0;x<p.fullRW;++x){auto* v=&full[(y*p.fullRW+x)*4];v[0]=ramp((x+.5)/p.fullRW);v[1]=ramp((y+.5)/p.fullRH);v[3]=255;}
@@ -88,6 +88,55 @@ static void ShaderTests(ID3D11Device* d,ID3D11DeviceContext* c){
     ID3D11ShaderResourceView* empty=nullptr;c->CSSetShaderResources(2,1,&empty);
     std::cout<<"PASS GPU affine alignment, jitter removal, motion lattice, stereo output ownership, CS bindings\n";
 }
+static void QualityTests(ID3D11Device* d,ID3D11DeviceContext* c){
+    Settings s;s.enabled=true;s.peripheralAA=0;
+    const auto p=MakePlan(257,169,443,291,s);Resources r;
+    const auto wave=[](double x){return uint8_t(std::lround(128+90*std::sin(x*6.283185307179586)));};
+    std::vector<uint8_t> input(p.fullRW*p.fullRH*4,255),crop(p.ow*p.oh*4,255);
+    // Analytic output-resolution detail, independent of the interpolation
+    // implementation. The former smooth-ramp test could not detect this loss.
+    for(unsigned y=0;y<p.oh;++y)for(unsigned x=0;x<p.ow;++x){
+        double fx=(p.x+(x+.5)*p.rw/p.ow)*p.fullOW/p.fullRW;
+        double fy=(p.y+(y+.5)*p.rh/p.oh)*p.fullOH/p.fullRH;
+        auto* v=&crop[(y*p.ow+x)*4];v[0]=wave(fx*.20);v[1]=wave(fy*.20);v[2]=wave((fx+fy)*.13);
+    }
+    auto color=Texture(d,p.fullRW,p.fullRH,DXGI_FORMAT_R8G8B8A8_UNORM,input.data(),p.fullRW*4);
+    auto center=Texture(d,p.ow,p.oh,DXGI_FORMAT_R8G8B8A8_UNORM,crop.data(),p.ow*4);
+    s.sharpCenter=false;Require(r.Compose(d,c,0,p,s,0,0,color.Get(),center.Get()),"linear quality compose");auto linear=Read(d,c,r.Output(0));
+    s.sharpCenter=true;Require(r.Compose(d,c,0,p,s,0,0,color.Get(),center.Get()),"cubic quality compose");auto sharp=Read(d,c,r.Output(0));
+    double oldError=0,newError=0;unsigned count=0;
+    for(unsigned y=p.fullOH*3/10;y<p.fullOH*7/10;++y)for(unsigned x=p.fullOW*3/10;x<p.fullOW*7/10;++x){
+        const int expected[]{wave((x+.5)*.20),wave((y+.5)*.20),wave((x+y+1)*.13)};
+        for(unsigned ch=0;ch<3;++ch){auto i=(y*p.fullOW+x)*4+ch;oldError+=std::pow(int(linear[i])-expected[ch],2);newError+=std::pow(int(sharp[i])-expected[ch],2);++count;}
+    }
+    std::cout<<"PASS center detail analytic RMSE linear="<<std::sqrt(oldError/count)<<" cubic="<<std::sqrt(newError/count)<<"/255\n";
+    Require(newError<oldError*.40,"center resampling did not retain high-frequency contrast");
+    // At coincident input/output sample centers the center filter is identity,
+    // even on a one-pixel checker. Spatial AA must never reach this region.
+    Plan exact{128,128,128,128,0,0,128,128,128,128,true};
+    std::vector<uint8_t> checker(128*128*4);
+    for(unsigned y=0;y<128;++y)for(unsigned x=0;x<128;++x){auto* v=&checker[(y*128+x)*4];v[0]=v[1]=v[2]=((x+y)&1)?220:35;v[3]=uint8_t(x*2);}
+    auto exactColor=Texture(d,128,128,DXGI_FORMAT_R8G8B8A8_UNORM,checker.data(),128*4);
+    s.peripheralAA=1;Require(r.Compose(d,c,0,exact,s,0,0,exactColor.Get(),exactColor.Get()),"identity compose");auto identity=Read(d,c,r.Output(0));
+    for(unsigned y=48;y<80;++y)for(unsigned x=48;x<80;++x)for(unsigned ch=0;ch<4;++ch){auto i=(y*128+x)*4+ch;Require(identity[i]==checker[i],"cubic identity/AA isolation/alpha failed");}
+    // A stationary, finely striped signal is rasterized at twelve jitter phases.
+    // Measure residual frame-to-frame variance after de-jittering in the outer
+    // image. This tests temporal shimmer reduction without any stored history.
+    std::vector<double> sum[2],squared[2];for(int mode=0;mode<2;++mode){sum[mode].resize(p.fullOW*4);squared[mode].resize(p.fullOW*4);}
+    for(unsigned frame=0;frame<12;++frame){float jx,jy;DlssUpscaler::GetJitterOffset(&jx,&jy,frame,12);
+        for(unsigned y=0;y<p.fullRH;++y)for(unsigned x=0;x<p.fullRW;++x){auto* v=&input[(y*p.fullRW+x)*4];v[0]=v[1]=v[2]=wave((x+.5-jx)*.43);v[3]=255;}
+        c->UpdateSubresource(color.Get(),0,nullptr,input.data(),p.fullRW*4,0);
+        std::vector<uint8_t> output[2];
+        for(unsigned mode=0;mode<2;++mode){s.peripheralAA=mode?.75f:0;
+            Require(r.Compose(d,c,0,p,s,jx,jy,color.Get(),center.Get()),"AA shimmer compose");output[mode]=Read(d,c,r.Output(0));
+            for(unsigned y=4;y<8;++y)for(unsigned x=8;x<p.fullOW-8;++x){auto i=(y-4)*p.fullOW+x;double value=output[mode][(y*p.fullOW+x)*4];sum[mode][i]+=value;squared[mode][i]+=value*value;}
+        }
+        for(unsigned y=p.fullOH*3/10;y<p.fullOH*7/10;++y)for(unsigned x=p.fullOW*3/10;x<p.fullOW*7/10;++x)for(unsigned ch=0;ch<4;++ch){auto i=(y*p.fullOW+x)*4+ch;Require(output[0][i]==output[1][i],"peripheral AA changed center");}
+    }
+    double variance[2]{};for(unsigned mode=0;mode<2;++mode)for(size_t i=0;i<sum[mode].size();++i)variance[mode]+=squared[mode][i]/12-std::pow(sum[mode][i]/12,2);
+    Require(variance[1]<variance[0]*.65,"spatial AA did not reduce outer temporal variance");
+    std::cout<<"PASS outer jitter variance ratio="<<variance[1]/variance[0]<<"; center untouched, no history, checker identity and alpha retained\n";
+}
 static double GpuTime(ID3D11Device* d,ID3D11DeviceContext* c,const std::function<void()>& run){
     ComPtr<ID3D11Query> disjoint,begin,end;D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};Check(d->CreateQuery(&q,&disjoint));
     q.Query=D3D11_QUERY_TIMESTAMP;Check(d->CreateQuery(&q,&begin));Check(d->CreateQuery(&q,&end));
@@ -97,25 +146,25 @@ static double GpuTime(ID3D11Device* d,ID3D11DeviceContext* c,const std::function
     wait(disjoint.Get(),&data,sizeof(data));wait(begin.Get(),&a,sizeof(a));wait(end.Get(),&b,sizeof(b));
     Require(!data.Disjoint,"GPU clock disjoint");return double(b-a)*1000/data.Frequency;
 }
-static void MovingScene(ID3D11Device* d,ID3D11DeviceContext* c){
+static void MovingScene(ID3D11Device* d,ID3D11DeviceContext* c,bool moving){
     // Full-eye and cropped features see the same moving, jittered source. A
     // broad spatial ramp detects ignored subrect offsets/incorrect magnification;
     // thin dark lines add high-frequency content and a finite depth boundary.
     constexpr unsigned w=641,h=393,ow=1105,oh=677;
     std::vector<uint8_t> rgba(w*2*h*4);std::vector<uint16_t> mv(w*h*2);std::vector<float> z(w*h,.85f);
-    for(unsigned i=0;i<w*h;++i){mv[i*2]=DirectX::PackedVector::XMConvertFloatToHalf(-.75f/w);mv[i*2+1]=DirectX::PackedVector::XMConvertFloatToHalf(.25f/h);}
+    for(unsigned i=0;i<w*h;++i){mv[i*2]=DirectX::PackedVector::XMConvertFloatToHalf(moving?-.75f/w:0);mv[i*2+1]=DirectX::PackedVector::XMConvertFloatToHalf(moving?.25f/h:0);}
     auto color=Texture(d,w*2,h,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,0);
     auto motion=Texture(d,w,h,DXGI_FORMAT_R16G16_FLOAT,mv.data(),w*4);
     auto depth=Texture(d,w,h,DXGI_FORMAT_R32_FLOAT,z.data(),w*4);
-    DlssUpscaler full,cropped;Require(full.Initialize(d)&&cropped.Initialize(d),"moving scene NGX init failed");
+    DlssUpscaler full,cropped,linear;Require(full.Initialize(d)&&cropped.Initialize(d)&&linear.Initialize(d),"scene NGX init failed");
     DlssUpscaler::DispatchParams p{};D3D11_BOX box{0,0,0,w,h,1};p.color=color.Get();p.colorSourceRegion=&box;p.motionVectors=motion.Get();p.depth=depth.Get();
     p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.deltaTimeMs=11.1f;p.preExposure=1;p.mvScaleX=w;p.mvScaleY=h;
     p.resolveMotionAtOutputResolution=true;p.outputMotionSkyExtension=true;p.outputMotionSkyRadius=12;
-    double error=0;uint64_t samples=0;int worst=0;
+    double error=0,oldDetailError=0,newDetailError=0;uint64_t samples=0,detailSamples=0;int worst=0;
     for(unsigned frame=0;frame<24;++frame){
         DlssUpscaler::GetJitterOffset(&p.jitterX,&p.jitterY,frame,24);
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
-            const double sx=x+.5-p.jitterX-frame*.75,sy=y+.5-p.jitterY+frame*.25;
+            const double sx=x+.5-p.jitterX-(moving?frame*.75:0),sy=y+.5-p.jitterY+(moving?frame*.25:0);
             const bool line=std::fmod(std::abs(sx+sy*.31),37.0)<1.2;
             for(unsigned eye=0;eye<2;++eye){auto* v=&rgba[(y*w*2+eye*w+x)*4];
                 v[0]=uint8_t(std::clamp(35+sx/w*170,0.,255.));v[1]=uint8_t(std::clamp(35+sy/h*170,0.,255.));
@@ -124,16 +173,20 @@ static void MovingScene(ID3D11Device* d,ID3D11DeviceContext* c){
         c->UpdateSubresource(color.Get(),0,nullptr,rgba.data(),w*8,0);
         for(unsigned eye=0;eye<2;++eye){
             box.left=eye*w;box.right=(eye+1)*w;p.foveation.enabled=false;Require(full.Dispatch(eye,c,p),"full moving dispatch");
-            p.foveation.enabled=true;Require(cropped.Dispatch(eye,c,p)&&cropped.LastFoveationActive(eye),"cropped moving dispatch");
-            if(frame>=12){auto a=Read(d,c,full.GetOutputDX11(eye)),b=Read(d,c,cropped.GetOutputDX11(eye));
-                for(unsigned yy=oh*3/10;yy<oh*7/10;++yy)for(unsigned xx=ow*3/10;xx<ow*7/10;++xx)for(unsigned ch=0;ch<2;++ch){
-                    auto at=(yy*ow+xx)*4+ch;int delta=std::abs(int(a[at])-int(b[at]));error+=delta;++samples;worst=std::max(worst,delta);}
+            p.foveation.enabled=true;p.foveation.sharpCenter=true;Require(cropped.Dispatch(eye,c,p)&&cropped.LastFoveationActive(eye),"cropped moving dispatch");
+            p.foveation.sharpCenter=false;Require(linear.Dispatch(eye,c,p),"linear crop dispatch");
+            if(frame>=12){auto a=Read(d,c,full.GetOutputDX11(eye)),b=Read(d,c,cropped.GetOutputDX11(eye)),l=Read(d,c,linear.GetOutputDX11(eye));
+                for(unsigned yy=oh*3/10;yy<oh*7/10;++yy)for(unsigned xx=ow*3/10;xx<ow*7/10;++xx){
+                    for(unsigned ch=0;ch<2;++ch){auto at=(yy*ow+xx)*4+ch;int delta=std::abs(int(a[at])-int(b[at]));error+=delta;++samples;worst=std::max(worst,delta);}
+                    auto at=(yy*ow+xx)*4+2;oldDetailError+=std::pow(int(a[at])-int(l[at]),2);newDetailError+=std::pow(int(a[at])-int(b[at]),2);++detailSamples;
+                }
             }
         }
     }
     const double mean=error/samples;
     Require(mean<2.0 && worst<16,"moving crop magnification/phase differs from full-eye reference");
-    std::cout<<"PASS moving jittered NGX center alignment: RGB ramp meanAbs="<<mean<<" max="<<worst<<"/255 across "<<samples<<" channel samples; thin-line scene, both eyes\n";
+    Require(newDetailError<oldDetailError*1.1,"cubic center worsened thin-line agreement with full-eye DLSS");
+    std::cout<<"PASS "<<(moving?"moving":"stationary")<<" jittered NGX center alignment: RGB ramp meanAbs="<<mean<<" max="<<worst<<"/255 across "<<samples<<" channel samples; thin-line RMSE vs full-eye linear="<<std::sqrt(oldDetailError/detailSamples)<<" cubic="<<std::sqrt(newDetailError/detailSamples)<<", both eyes\n";
 }
 static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark){
     const unsigned w=benchmark?2114:641,h=benchmark?2114:393,ow=benchmark?3644:1105,oh=benchmark?3644:677;
@@ -166,14 +219,21 @@ static void SdkTests(ID3D11Device* d,ID3D11DeviceContext* c,bool benchmark){
         std::cout<<"PASS real NGX K/Balanced: cropped stereo, stable history, transitions, AFW/ASW exclusion, failure output invalidation\n";
     }else{
         auto measure=[&](bool enabled){p.foveation.enabled=enabled;for(int i=0;i<8;++i)pair();return GpuTime(d,c,[&](){for(int i=0;i<24;++i)pair();})/24;};
-        double full=measure(false),foveated=measure(true);auto crop=u.LastFoveationPlan(0);
-        std::cout<<"TIMING K/Balanced full stereo="<<full<<" ms foveated stereo="<<foveated<<" ms crop="<<crop.rw<<"x"<<crop.rh<<" -> "<<crop.ow<<"x"<<crop.oh<<" SDK pixel ratio="<<double(crop.ow)*crop.oh/(ow*oh)<<" (synthetic scene, includes full foliage prep, NGX, motion remap, compose)\n";
+        // Rotate order and take medians to reduce warmup/clock drift bias.
+        std::array<double,5> times[3];
+        for(int round=0;round<5;++round)for(int k=0;k<3;++k){int mode=(round+k)%3;
+            p.foveation.sharpCenter=mode==2;p.foveation.peripheralAA=mode==2?.75f:0;
+            times[mode][round]=measure(mode!=0);
+        }
+        for(auto& t:times)std::sort(t.begin(),t.end());
+        double full=times[0][2],original=times[1][2],foveated=times[2][2];auto crop=MakePlan(w,h,ow,oh,Settings{true});
+        std::cout<<"TIMING K/Balanced full stereo="<<full<<" ms original foveated="<<original<<" ms quality foveated="<<foveated<<" ms crop="<<crop.rw<<"x"<<crop.rh<<" -> "<<crop.ow<<"x"<<crop.oh<<" SDK pixel ratio="<<double(crop.ow)*crop.oh/(ow*oh)<<" (synthetic scene, includes full foliage prep, NGX, motion remap, compose)\n";
     }
 }
 int main(int argc,char**){try{
     Geometry();ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL fl;
     Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,nullptr,0,D3D11_SDK_VERSION,&d,&fl,&c));
-    ShaderTests(d.Get(),c.Get());SdkTests(d.Get(),c.Get(),argc>1);if(argc==1)MovingScene(d.Get(),c.Get());
+    ShaderTests(d.Get(),c.Get());QualityTests(d.Get(),c.Get());SdkTests(d.Get(),c.Get(),argc>1);if(argc==1){MovingScene(d.Get(),c.Get(),true);MovingScene(d.Get(),c.Get(),false);}
     ComPtr<ID3D11InfoQueue> queue;if(SUCCEEDED(d.As(&queue))){for(UINT64 i=0;i<queue->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T n=0;queue->GetMessage(i,nullptr,&n);std::vector<char> mem(n);auto* m=reinterpret_cast<D3D11_MESSAGE*>(mem.data());queue->GetMessage(i,m,&n);Require(m->Severity!=D3D11_MESSAGE_SEVERITY_ERROR&&m->Severity!=D3D11_MESSAGE_SEVERITY_CORRUPTION,m->pDescription);}}
     std::cout<<"PASS zero D3D11 debug errors\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

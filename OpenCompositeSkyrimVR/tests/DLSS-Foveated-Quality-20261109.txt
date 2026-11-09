@@ -1,0 +1,75 @@
+Foveated DLSS center clarity and peripheral AA -- 2026-11-09
+
+User observations
+Foveation restored performance, but the center was softer even stationary and
+the outer image flickered. Our DLSS crop is fixed around the image center, not
+gaze tracked. OCU VRS was disabled in the inspected INI. External headset/toolkit
+foveation has not been established as a cause of this report.
+
+Findings and changes
+The input-aligned crop usually has a fractional output origin and a slightly
+different rounded output scale. The old bilinear compose therefore filtered
+already reconstructed DLSS detail. Simply using nearest sampling or independently
+rounding the output origin would instead introduce phase/scale errors.
+
+Retain the existing affine mapping and replace center bilinear with Catmull-Rom
+interpolation (nine linear samples). Bound RGB to the actual four surrounding
+texels to prevent new overshoot/halos, including HDR values. Retain linear alpha.
+This is a reconstruction filter, not a blanket sharpening pass. It reduces the
+additional blur; cropped NGX and full-eye NGX are still not bit-identical.
+
+The outer image previously only received a bilinear spatial upscale. Add a
+contrast-adaptive five-sample spatial AA filter with a one-input-pixel footprint.
+It attenuates fine, high-contrast details that shimmer as raster jitter changes.
+This deliberately trades some peripheral detail for stability. It cannot recover
+missing temporal samples or guarantee no foliage flicker. It stores no history,
+uses no NPC masks, and cannot create an additional temporal accumulation wake.
+
+Both changes run inside the existing compose dispatch. Fully central pixels skip
+peripheral filtering, and fully peripheral pixels skip center reconstruction.
+No new texture, full-frame pass, motion dilation, DLSS reset, or capture is added.
+DLSS input/output geometry, jitter, motion units, foliage processing, K/Balanced,
+companion, tree shader, FSR and AFW/ASW paths are unchanged.
+
+Settings (only affect active foveated DLSS)
+  dlssFoveatedSharpCenter=true    new default; false selects prior bilinear
+  dlssFoveatedPeripheralAA=0.75   new default; 0 disables, 1 maximum strength
+AA strength clamps to [0,1]; non-finite values fall back to 0.75.
+The existing center scale 0.60, feather 0.05, horizontal scale 1 remain.
+
+Offline validation
+Release runtime build passed. Existing production-wrapper GPU regression passed
+(29 NGX evaluations); DLSS contract tests passed. New and existing foveation
+hardware tests passed with zero D3D11 debug errors:
+  Analytic high-frequency center RMSE: bilinear 8.2093 vs cubic 2.50475 /255.
+  Stationary fine-line NGX difference from full-eye: 2.45381 vs 1.48051 RMSE.
+  Moving fine-line NGX difference from full-eye: 1.66780 vs 0.99860 RMSE.
+  Outer jitter-driven stripe variance ratio with AA: 0.41252 of AA-off.
+  Exact-grid checker and alpha identity; AA leaves central pixels bit-identical.
+  Eye isolation, affine mapping, raster de-jitter, output-MV crop lattice,
+  stable histories, resize/toggle resets, AFW/ASW exclusion, invalid-output
+  handling and restored compute bindings continue to pass.
+
+Synthetic GPU medians, five rounds rotating full/old-quality/new-quality order,
+24 warm stereo frames each, input 2114x2114 -> output 3644x3644 per eye:
+  Full-eye                        4.479 ms
+  Foveated, bilinear / no AA      3.105 ms
+  Foveated, cubic / AA 0.75       3.145 ms
+Includes unchanged foliage motion prep, NGX, crop-motion remap and compose.
+The two foveated modes both use the new branch-optimized compose shader; the
+bilinear mode reproduces previous filtering, not the previous DLL's exact timing.
+These are synthetic observations, not guarantees of in-game quality or timing.
+
+Deployment candidate SHA256
+0D02A1289AA3F89ED56E30F6B69E67A41A2D86BF0FC2F36D31083B13D1ECCC02
+Deployment receipt records source commit, backups, target hashes and protected
+AFW/foliage/companion assets. No capture is armed.
+
+Headset comparison (exit game and configurator before switching)
+Use-Foveated: new center filter + outer AA; deployed default.
+Use-Full-Eye: same DLL, full-eye DLSS control.
+Use-Peripheral-AA-Off: sharp foveated center, original spatial periphery.
+Use-Original-Foveated: prior bilinear center and no peripheral AA.
+Check stationary center fine detail, outer shimmer while stationary/turning/
+strafing, and render time in the same scene. Existing capture helpers force a
+full-eye path; do not arm them for this comparison. OpenXR screenshots are fine.

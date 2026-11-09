@@ -197,6 +197,8 @@ public:
 	inline float DlssFoveatedCenterScale() const { return dlssFoveatedCenterScale; }
 	inline float DlssFoveatedFeather() const { return dlssFoveatedFeather; }
 	inline float DlssFoveatedHorizontalScale() const { return dlssFoveatedHorizontalScale; }
+    inline bool DlssFoveatedSharpCenter() const { return dlssFoveatedSharpCenter; }
+    inline float DlssFoveatedPeripheralAA() const { return dlssFoveatedPeripheralAA; }
 	inline int DlssOutputMotionSkyRadius() const { return dlssOutputMotionSkyRadius < 4 ? 4 : (dlssOutputMotionSkyRadius > 12 ? 12 : dlssOutputMotionSkyRadius); }
 	inline bool DlssLegacyInputDiagnostic() const { return dlssLegacyInputDiagnostic; }
 	inline bool DlssLegacySdkJitter() const { return dlssLegacySdkJitter; }
@@ -527,6 +529,8 @@ private:
 	float dlssFoveatedCenterScale = 0.60f;
 	float dlssFoveatedFeather = 0.05f;
 	float dlssFoveatedHorizontalScale = 1.0f;
+    bool dlssFoveatedSharpCenter = true;
+    float dlssFoveatedPeripheralAA = 0.75f;
 	bool dlssLegacyInputDiagnostic = false; // Bisect former DLSS motion/jitter/menu-reset behavior; native stereo only
 	bool dlssLegacySdkJitter = true; // Only consulted by the legacy diagnostic; false isolates measured SDK jitter
 	bool dlssLegacyRemoveMotionJitter = false; // Only the legacy diagnostic: subtract raster jitter after motion selection
