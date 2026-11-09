@@ -1,5 +1,56 @@
 FSR live motion-pixel audit - 2026-11-09
 ======================================
+LATEST LIVE RESULT: 14:11-14:13 run completed
+------------------------------------------
+User sequence: held still, slowly turned head ~15sec, strafed while turning
+~5-10sec, strafed with head still ~5-10sec, exited. Static remained; user was not
+attending to comparative intensity, so neither "unchanged" nor "improved" is
+established for the correctly activated mip candidate.
+
+Both new keys parsed true. Runtime shader-owned -1.761 log present; CS separately
+logged consuming external -1.761. This time semantic activation is verified.
+Runtime/INI still match deployed SHA256 values below. No deployment this turn.
+
+64 samples/eye x576 pixels =73,728 sampled positions across both eyes for EACH
+motion-buffer stage. All raw/prepared/shared-SDK vectors finite and nonzero.
+Zero prepared-to-SDK bit mismatches, and corresponding hashes match. SDK payload
+changes between samples. This directly rejects an empty/lost sampled-MV buffer
+explanation, beyond the earlier synthetic/CPU-only evidence.
+
+                                           Left             Right
+max sample mean motion (render px)          25.9795          41.5784
+max raw->prepared normalization error        .02788           .05427
+median of sample camera-error medians         .0083            .0078
+max sample camera-error median               .0261            .0389
+median of sample camera-error P90s            .0204            .1191
+max sample camera-error P90                221.638          270.041
+
+Most camera/depth comparisons agree very closely, but DO NOT discard the high
+residual tail. P90 exceeds10px only late in the sample window, starting right
+14:12:36.773 / left14:12:37.573. First56 samples/eye have max median .0172/.0241px
+and maxP90 1.4124/3.5314px. Last8 include very large localized disagreements.
+Camera statistics exclude invalid/sky depth; vector magnitudes include all
+sampled pixels, so those means do not have identical populations. Actor/hand
+motion, local depth problems and frame/coverage discrepancies remain possible;
+the aggregate log cannot assign those outliers to a specific object or patch.
+Do not call all live MVs "correct" based on the small median alone.
+
+Window: left14:12:14.314-14:12:39.583, right14:12:14.325-14:12:39.594.
+Probe hit its intended64-sample limit. It did NOT cover the entire gameplay run
+through14:13:01, and likely misses the final head-still strafe. Phase boundaries
+are user-described, not timestamped markers; do not invent exact associations.
+Later CPU logs show small head rotation, continuous camera metadata and no new
+dispatch failures or resets. Camera mismatch is not a full-history reset.
+
+Evidence saved in OCU-FSR-Motion-Pixels-20261109:
+run-1411.log, run-1411-cs.log, run-1412-summary.csv.
+The next unresolved boundary is color/depth/MV image correspondence and FSR's
+per-pixel rejection, plus the localized late residuals. The probe measures exact
+shared input data, not internal FSR history weights or final-color reprojection.
+No new history tuning or zero-vector repair is warranted by this result.
+
+Original design and deployment notes follow.
+
 User reports no improvement, asks whether camera MVs actually reach FSR populated.
 Answer: previous CPU alignment and offline shader tests did not prove live GPU
 payload validity. correctedMotion=1 means a prepared resource was selected,
