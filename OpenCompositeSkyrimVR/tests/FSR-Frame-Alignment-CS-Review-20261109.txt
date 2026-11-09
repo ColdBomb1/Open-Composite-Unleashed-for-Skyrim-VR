@@ -1,0 +1,145 @@
+FSR live frame association and Community Shaders comparison - 2026-11-09
+
+Current conclusion
+------------------
+User reports no improvement with custom motion processing bypassed. The run
+13:30-13:32 confirms correctedMotion=0, FSR active and stable gameplay history
+counters. Earlier camera-only motion added NPC trails without changing static;
+velocity factor zero softened the image without changing static. All three
+trials are rejected. Normal settings restored byte-exact to baseline SHA256
+48E751A2379E756C8CD2E0DD837D2B6E9780D2B1CADBE1AD52992F9A08402B54.
+
+Custom motion processing is less likely to explain the symptom. Shared live
+camera/frame association and native input validity are NOT ruled out. Synthetic
+math tests cannot establish that GPU pixels correspond to the sampled matrices.
+Do not add rotation to native total vectors or suppress object motion on this
+evidence. No further image-quality tuning is included in this candidate.
+
+Configuration audit
+-------------------
+fsrEnabled=true, fsrNativeAA=false, render scale .59: temporal upscaling selected.
+DLSS/DLAA/AFW/ASW/VRS off for this test; normal FSR full-eye path.
+fsr3CameraMV=true, actorMV=true: normalized native total motion, camera fallback
+for missing/nonfinite native vectors. These shared switches also affect DLSS;
+both are restored before any further DLSS comparison.
+motionVectorScale=1: unmodified normalized UV vectors become render-pixel units.
+fsr3JitterScale=1: full sampling coverage.
+fsr3JitterCancellation=false: legacy parsed compatibility entry, NOT consulted
+by the dispatch. Runtime derives cancellation from actual source: false for
+our de-jittered motion, true for raw native motion. Changing that INI entry does
+not change this decision. Configurator already removes it when saving.
+fsr3CamMVSource=3: obsolete, no parser/use in current source.
+fsr3LocoInjection=false: old ASW diagnostic; no extra locomotion injected in
+normal temporal FSR. Native motion already includes camera movement.
+fsr3ViewToMeters=.01428: effectively matches CS .01428222656; not a material
+rotation-specific difference. Near/far/FOV are derived from actual engine lens.
+fsr3VelocityFactor=1, shadingChange/reactiveness=1, accumulation=.333 and
+minimumDisocclusion=-.333: normal provider-style values. Rejected zero factor
+experiment is restored. No nonfinite/out-of-range active values found.
+Reactive base/edge/color all zero: no heuristic reactive mask submitted.
+fsr3Sharpness=.20: actual SDK RCAS strength. fsrSharpness=1 is the older spatial
+FSR setting, not an additional RCAS pass on successful temporal output.
+fsrRadiusEnabled=false: no FSR spatial/periphery blend in this run.
+blueSkyDefenderEnabled=false and fsr3PostAAEnabled=false: no post-AA filter.
+mipBias=auto, offset 0, FSR offset -1: published bias log2(.59)-1 ~= -1.761;
+intentional detail bias, not evidence of a doubled correction.
+SkyrimPrefs.ini: bUseTAA=0, bFXAAEnabled=0; SkyrimCustom.ini bTAAWater=0.
+These are saved preferences, not proof that another plugin never overrides them.
+Obsolete INI entries left untouched to preserve the comparison baseline; actual
+SDK cancellation and velocity factor are now included in passive status logs.
+
+Community Shaders review
+------------------------
+Requested repository: ParticleTroned/skyrim-community-shaders, main-VR.
+Pinned inspected commit: e9897918ee80986564386852333aa6722bd73816.
+GitHub connector read directory successfully but rejected the large source file;
+downloaded relevant files directly from that commit for read-only inspection.
+No CS checkout, build, deployment, settings or source changed.
+
+1. Frame association: current CS VR presentation path captures temporal scalars
+   and both eye cameras at an engine producer boundary. It retains depth/motion
+   resource identities and checks frame/generation/compositor-cycle contracts
+   at dispatch. Duplicate/conflicting producer captures are rejected. This is
+   stronger source association than our direct RSS reads at Submit. It suggests
+   measuring our association before designing a producer-side companion export.
+   Do not assume CS's branch solves our symptom merely because it has these checks.
+
+2. Motion: the FSR branch of EncodeTexturesCS copies native motion; its optional
+   seam/HMD-edge policy can scale vectors locally. The 5x5 longest/nearer-depth
+   expansion is under DLSS, not FSR. No general extra head-rotation vector is
+   added by this FSR preparation shader. A separate camera-only shader is used
+   for menu frames without geometry motion, explicitly not gameplay replacement.
+
+3. Jitter: CS writes its own viewport projection offsets and sends negative
+   stored jitter to FSR. We shift OpenVR projection tangents and record actual
+   raster displacement. Their signs cannot safely be copied without following
+   the projection and native-motion conventions end to end. Our raw-motion plus
+   SDK cancellation test already exercises the alternative legitimate contract.
+
+4. Masks: CS uses normal/TAA and water mask inputs to populate distinct reactive
+   and transparency/composition resources. Our zero heuristics cannot replace
+   those material signals. Supplying accurate masks is an integration opportunity,
+   especially for water/transparency; it is not evidence for clearing history on
+   opaque ground/trees. Broad reactive boosts may worsen the reported grain.
+
+5. Temporal tuning: CS exposes the same five provider constants, optional by
+   default. Defaults agree with our restored values. No special universal VR
+   rotation-flicker setting found in this path.
+
+6. Color: VRSubmitColorContract describes gamma LDR vendor input, while retaining
+   legacy FSR HDR processing independently. Context uses HDR and auto exposure,
+   without our nonlinear-sRGB flag. Our final-submit input uses LDR+sRGB flags.
+   Tested CS-style processing flags on the same analytic signals in our actual
+   provider (this does NOT run CS's entire integration):
+                      Our MSE / temporal error    Legacy flags MSE / temporal error
+      stationary      140.768 / .129894           141.091 / .124974
+      rotation         41.680 / 2.6263             41.7903 / 2.63987
+      translation      66.844 / 3.79036            67.0603 / 3.78766
+      micro-rotation   49.1383 / 2.36394            49.4522 / 2.37531
+   No meaningful benefit demonstrated. Keep current color interpretation.
+   Four real-provider 48-frame streams passed with no unexpected resets or GPU
+   debug errors. Grayscale synthetic data does not validate every color/lighting
+   scenario; do not claim byte equivalence.
+
+Pinned references
+-----------------
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling.cpp
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling/VRSubmitTemporalSnapshot.h
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling/FidelityFX.cpp
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/features/Upscaling/Shaders/Upscaling/EncodeTexturesCS.hlsl
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling/VRSubmitColorContract.h
+
+Passive CPU alignment checks added
+---------------------------------
+Native FSR only. Snapshot matrices/origins, recorded raster jitter and submitted
+eye orientation before motion preparation. Compare the engine previous VP and
+origin to the preceding successfully dispatched eye's current values. Extract
+projection center changes and compare them to recorded jitter displacement.
+Record engine and submitted-pose angular steps as context, not a correctness
+verdict (actor turns and scene-camera behavior can legitimately differ).
+Break comparisons at failure/reset/resource generation/dimension changes.
+
+Emit aggregate counts/maxima once per 600 eye submissions, plus existing status
+lines. No history rejection, motion correction or quality change is made from
+these measurements. No image capture, GPU readback, query, flush, extra GPU pass,
+overlay or save hitch. Some small CPU matrix-analysis work is added; no in-game
+frame-time saving or zero-overhead guarantee is claimed.
+
+Tests: coherent 80-frame jittered yaw chain, deliberately stale previous matrix,
+stale origin, quarter-pixel jitter mismatch, quaternion sign, reset/failure,
+resize, generation changes and invalid input. Passed; coherent-chain maximum
+jitter residual .0000297407 render pixels. Full temporal GPU regression passed;
+zero D3D11 errors, no D3D12 errors reported. Runtime Release build passed.
+
+Limit: these are CPU metadata checks, not proof that final color/depth/MV GPU
+resources belong to that camera sample. A clean result narrows the search but
+cannot certify the full pixel history. A mismatch provides a concrete target
+for producer-side snapshotting through OpenCompositeInput instead of tuning
+FSR constants blindly. Do not automatically reset history based on the monitor.
+
+Next ordinary run
+-----------------
+Keep restored normal settings. Watch the same ground/trees while head-still
+strafing, then slow head turns for roughly 15-20 seconds. Visual output is
+expected to look unchanged. Exit normally so the log can be inspected. No capture
+request or special timing is needed. DLSS completion and AFW baseline preserved.

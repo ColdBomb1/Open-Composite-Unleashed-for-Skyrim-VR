@@ -32,7 +32,7 @@ static void FsrZeroMaskTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
 }
 // Real provider experiment. Analytic plane, exact camera motion, no game capture.
 // Compare identical input streams; do not confuse screen motion with flicker.
-static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdkJitter=false) {
+static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdkJitter=false,bool legacyColor=false) {
     constexpr unsigned w=320,h=180,ow=544,oh=306,frames=48;
     constexpr double focal=.87,plane=20,nearZ=.18564,farZ=5060;
     const double a=farZ/(farZ-nearZ),b=-nearZ*a;
@@ -59,7 +59,7 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdk
     staging.Format=DXGI_FORMAT_R8G8B8A8_UNORM;staging.Usage=D3D11_USAGE_STAGING;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> read;Check(dev->CreateTexture2D(&staging,nullptr,&read));
     for(unsigned movement=0;movement<4;++movement)for(float factor:{1.f,.5f,.1f,.05f,.02f,0.f}) {
-        if(sdkJitter&&factor!=1.f)continue;
+        if((sdkJitter||legacyColor)&&factor!=1.f)continue;
         oovr_global_configuration.fsrVelocityFactor=factor;
         Fsr3Upscaler up;Require(up.Initialize(dev),"rotation FSR init");
         double squaredError=0,temporalError=0,meanError=0;uint64_t samples=0;
@@ -87,6 +87,7 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdk
             p.renderWidth=w;p.renderHeight=h;p.outputWidth=ow;p.outputHeight=oh;p.jitterX=jx;p.jitterY=jy;
             p.deltaTimeMs=1000.f/90;p.cameraNear=nearZ;p.cameraFar=farZ;p.cameraFovY=2*atan(1/focal);p.viewToMeters=1;
             p.jitterCancellation=sdkJitter;
+            p.colorSRGB=!legacyColor;p.highDynamicRange=legacyColor;
             Require(up.Dispatch(0,ctx,p),"rotation FSR dispatch");
             Require(fsrTestRecorder.reset==(frame==0),"camera motion reset FSR history");
             Require(bool(fsrTestRecorder.contextFlags&4)==sdkJitter,"Wrong motion jitter contract");
@@ -113,7 +114,7 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool sdk
         }
         up.Shutdown();
         std::cout<<"FSR_CAMERA scene="<<(movement==0?"stationary":movement==1?"rotation":movement==2?"translation":"micro_rotation")
-            <<" velocityFactor="<<factor<<" sdkJitter="<<sdkJitter<<" MSE="<<squaredError/samples<<" frameDifferenceMSE="<<temporalError/samples<<" bias="<<meanError/samples<<'\n';
+            <<" velocityFactor="<<factor<<" sdkJitter="<<sdkJitter<<" legacyColor="<<legacyColor<<" MSE="<<squaredError/samples<<" frameDifferenceMSE="<<temporalError/samples<<" bias="<<meanError/samples<<'\n';
     }
     oovr_global_configuration.fsrVelocityFactor=1;
 }

@@ -209,7 +209,7 @@ public:
 	inline bool MotionVectorsEnabled() const { return motionVectorsEnabled; }
 	inline float MotionVectorScale() const { return motionVectorScale; }
 
-	// Actor motion vectors (per-NPC rigid-body MVs from scene graph transforms)
+	// Native total motion (camera + independent objects). False selects camera-only reconstruction.
 	inline bool ActorMV() const { return actorMV; }
 
 	// OCU ASW — Asynchronous SpaceWarp
@@ -434,7 +434,7 @@ private:
 	float fsr3ReactiveColorScale = 8.0f; // Ramp speed for color-edge reactiveness
 	float fsr3ReactiveDepthFalloffStart = 0.95f; // Depth where reactive mask begins fading (standard-Z, 0=near 1=far)
 	float fsr3ReactiveDepthFalloffEnd = 0.998f;  // Depth where reactive mask reaches zero (distant mountains/sky)
-	bool fsr3CameraMV = true;          // Camera MVs from depth + view-projection deltas (captures locomotion + head tracking)
+	bool fsr3CameraMV = true;          // Normalize native jitter; reconstruct camera motion for invalid/missing native vectors
     // Legacy diagnostic option for old ASW paths. Temporal upscaling always
     // uses the current/previous per-eye renderer PosAdjust origins.
     bool fsr3LocoInjection = false;
@@ -452,7 +452,7 @@ private:
 	float motionVectorScale = 1.0f;    // MV magnitude multiplier (1.0 = raw, <1 = dampen, >1 = amplify)
 
 	// Actor motion vectors (per-NPC rigid-body MVs from scene graph transforms)
-	bool actorMV = true;               // Enable per-actor motion vectors for nearby NPCs
+	bool actorMV = true;               // Use native total vectors; false omits independent object motion
 
 	// OCU ASW — PC-side Asynchronous SpaceWarp (experimental)
 	bool aswEnabled = false;

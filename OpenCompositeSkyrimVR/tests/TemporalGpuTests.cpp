@@ -462,6 +462,7 @@ static void CheckDebugErrors(ID3D11Device* device) {
 }
 
 #include "FsrRotationTests.h"
+#include "TemporalFrameAlignmentTests.h"
 int main(int argc,char** argv)
 try {
     ComPtr<ID3D12Debug> debug12;
@@ -475,6 +476,9 @@ try {
     }
     if(argc==2 && std::string(argv[1])=="--fsr-camera-raw-test") {
         FsrRotationTests(device.Get(),ctx.Get(),true);CheckDebugErrors(device.Get());return 0;
+    }
+    if(argc==2 && std::string(argv[1])=="--fsr-camera-color-test") {
+        FsrRotationTests(device.Get(),ctx.Get(),false,true);CheckDebugErrors(device.Get());return 0;
     }
     if(argc==2 && std::string(argv[1])=="--output-motion-cost") {
         OutputMotionCost(device.Get(),ctx.Get());CheckDebugErrors(device.Get());return 0;
@@ -514,7 +518,7 @@ try {
         Replay(device.Get(),ctx.Get(),argv[2],argv[3],std::string(argv[4])=="fsr");CheckDebugErrors(device.Get());return 0;
     }
     Require(argc==1,"Unknown test arguments or missing replay arguments");
-    FsrFrameTests();MotionTests(device.Get(),ctx.Get());MotionDilationTests(device.Get(),ctx.Get());OutputMotionTests(device.Get(),ctx.Get());LegacyMotionJitterTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());FsrZeroMaskTests(device.Get(),ctx.Get());
+    TemporalFrameAlignmentTests();FsrFrameTests();MotionTests(device.Get(),ctx.Get());MotionDilationTests(device.Get(),ctx.Get());OutputMotionTests(device.Get(),ctx.Get());LegacyMotionJitterTests(device.Get(),ctx.Get());FsrTests(device.Get(),ctx.Get());FsrZeroMaskTests(device.Get(),ctx.Get());
     AccumulationTests(device.Get(),ctx.Get(),true);
     AccumulationTests(device.Get(),ctx.Get(),false);
     CheckDebugErrors(device.Get());

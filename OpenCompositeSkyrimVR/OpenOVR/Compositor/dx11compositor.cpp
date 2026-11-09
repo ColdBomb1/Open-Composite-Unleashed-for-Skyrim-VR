@@ -14,6 +14,7 @@
 #include "AFWSubmittedStageTrace.h"
 #include "AFWSourceInputsControl.h"
 #include "FsrFrameContracts.h"
+#include "TemporalFrameAlignment.h"
 #include "AFWFinishedEyeLive.h"
 #include "AFWFinishedEyeTiming.h"
 #include "AFWFinishedEyeCompare.h"
@@ -7383,6 +7384,22 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
 					}
 				}
 
+                temporal_alignment::Frame alignmentFrame;
+                if(!oovr_global_configuration.AFWEnabled()&&!oovr_global_configuration.ASWEnabled()
+                    &&s_pBridge&&s_pBridge->rssBasePtr) {
+                    const auto* rss=reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(s_pBridge->rssBasePtr));
+                    const auto* camera=rss+0x3E0+s_currentEyeIdx*0x250;
+                    memcpy(alignmentFrame.view.data(),camera+0x30,64);
+                    memcpy(alignmentFrame.currentVP.data(),camera+0x130,64);
+                    memcpy(alignmentFrame.previousVP.data(),camera+0x170,64);
+                    memcpy(alignmentFrame.origin.data(),rss+0x3A4+s_currentEyeIdx*12,12);
+                    memcpy(alignmentFrame.previousOrigin.data(),rss+0x3BC+s_currentEyeIdx*12,12);
+                    const auto q=s_fsr3EyePose[s_currentEyeIdx].orientation;
+                    alignmentFrame.orientation={q.x,q.y,q.z,q.w};
+                    alignmentFrame.jitter=s_submittedRasterJitter[s_currentEyeIdx];
+                    alignmentFrame.generation=bridgeResources.generation;
+                    alignmentFrame.width=perEyeRenderW;alignmentFrame.height=perEyeRenderH;
+                }
                 ID3D11Texture2D* cameraMVTex=BuildTemporalMotion(device,context,depthTex,
                     mvTex,bridgeResources.mvSRV,perEyeRenderW,perEyeRenderH,s_currentEyeIdx);
 
@@ -7718,14 +7735,40 @@ void DX11Compositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBou
                 // fence. Last frame's left-eye success says nothing about this
                 // frame's right eye. The non-native legacy path above is kept.
                 if(nativeFsr) {
+                    static temporal_alignment::Monitor alignment[2];
+                    const auto observed=alignment[s_currentEyeIdx].Observe(alignmentFrame,fsr3Ok,
+                        fsr3Ok&&s_fsr3Upscaler->LastDispatchReset(s_currentEyeIdx));
+                    struct AlignmentStats {
+                        unsigned frames=0,samples=0,rotating=0,vpMismatch=0,originMismatch=0,jitterMismatch=0;
+                        double vpMax=0,originMax=0,jitterMax=0,engineRotationMax=0,xrRotationMax=0,rotationStepDifferenceMax=0;
+                    };
+                    static AlignmentStats alignmentStats[2];auto& a=alignmentStats[s_currentEyeIdx];++a.frames;
+                    if(observed.compared) {
+                        ++a.samples;a.rotating+=observed.engineRotationDegrees>.03;
+                        a.vpMismatch+=observed.previousVPError>1e-4;a.originMismatch+=observed.previousOriginError>1e-3;
+                        a.jitterMismatch+=observed.jitterCompared&&observed.jitterErrorPixels>.05;
+                        a.vpMax=std::max(a.vpMax,observed.previousVPError);a.originMax=std::max(a.originMax,observed.previousOriginError);
+                        a.jitterMax=std::max(a.jitterMax,observed.jitterErrorPixels);
+                        a.engineRotationMax=std::max(a.engineRotationMax,observed.engineRotationDegrees);
+                        a.xrRotationMax=std::max(a.xrRotationMax,observed.submittedRotationDegrees);
+                        a.rotationStepDifferenceMax=std::max(a.rotationStepDifferenceMax,std::abs(observed.engineRotationDegrees-observed.submittedRotationDegrees));
+                    }
+                    if(a.frames==600) {
+                        OOVR_LOGF("FSR3 alignment: eye=%d seq=%u jitterFrame=%d samples=%u rotating=%u vpMismatch=%u originMismatch=%u jitterMismatch=%u vpMax=%.6g originMax=%.6g jitterMaxPx=%.6g engineRotMaxDeg=%.5f xrRotMaxDeg=%.5f rotStepDifferenceMaxDeg=%.5f",
+                            s_currentEyeIdx,s_pBridge?s_pBridge->afwControlSequence:0,g_fsr3FrameIndex,a.samples,a.rotating,
+                            a.vpMismatch,a.originMismatch,a.jitterMismatch,a.vpMax,a.originMax,a.jitterMax,
+                            a.engineRotationMax,a.xrRotationMax,a.rotationStepDifferenceMax);
+                        a={};
+                    }
                     struct Status {unsigned frames=0,failures=0,resets=0,badLens=0;int active=-1;unsigned transitions=0;};
                     static Status status[2];auto& st=status[s_currentEyeIdx];
                     ++st.frames;st.failures+=!fsr3Ok;st.resets+=fsr3Ok&&s_fsr3Upscaler->LastDispatchReset(s_currentEyeIdx);
                     st.badLens+=!(lens.nearZ>0&&lens.farZ>lens.nearZ&&lens.fovY>0);
                     if((st.active!=int(fsr3Ok)&&st.transitions++<20)||st.frames%600==0) {
-                        OOVR_LOGF("FSR3 native status: eye=%d active=%d frames=%u failures=%u resets=%u badLens=%u dt=%.3f near=%.6f far=%.3f fov=%.6f correctedMotion=%d reactive=%d",
+                        OOVR_LOGF("FSR3 native status: eye=%d active=%d frames=%u failures=%u resets=%u badLens=%u dt=%.3f near=%.6f far=%.3f fov=%.6f correctedMotion=%d reactive=%d sdkJitterCancellation=%d velocityFactor=%.3f",
                             s_currentEyeIdx,int(fsr3Ok),st.frames,st.failures,st.resets,st.badLens,deltaMs,
-                            lens.nearZ,lens.farZ,lens.fovY,int(cameraMVTex!=nullptr),int(reactiveMaskTex!=nullptr));
+                            lens.nearZ,lens.farZ,lens.fovY,int(cameraMVTex!=nullptr),int(reactiveMaskTex!=nullptr),
+                            int(fsr3Params.jitterCancellation),oovr_global_configuration.Fsr3VelocityFactor());
                     }
                     st.active=int(fsr3Ok);
                 }
