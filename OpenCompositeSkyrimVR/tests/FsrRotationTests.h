@@ -58,13 +58,14 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
     staging.MipLevels=staging.ArraySize=staging.SampleDesc.Count=1;
     staging.Format=DXGI_FORMAT_R8G8B8A8_UNORM;staging.Usage=D3D11_USAGE_STAGING;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> read;Check(dev->CreateTexture2D(&staging,nullptr,&read));
-    for(unsigned movement=0;movement<3;++movement)for(float factor:{1.f,.5f,0.f}) {
+    for(unsigned movement=0;movement<4;++movement)for(float factor:{1.f,.5f,.1f,.05f,.02f,0.f}) {
         oovr_global_configuration.fsrVelocityFactor=factor;
         Fsr3Upscaler up;Require(up.Initialize(dev),"rotation FSR init");
         double squaredError=0,temporalError=0,meanError=0;uint64_t samples=0;
         std::vector<double> previousError(64);double previousAngle=0,previousTranslation=0;
         for(unsigned frame=0;frame<frames;++frame) {
-            const double angle=movement==1?frame*.004:0,translation=movement==2?frame*.10:0;
+            const double angle=movement==1?frame*.004:movement==3?.003*sin(frame*.19):0;
+            const double translation=movement==2?frame*.10:0;
             float jx,jy;Fsr3Upscaler::GetJitterOffset(&jx,&jy,frame,Fsr3Upscaler::GetJitterPhaseCount(w,ow));
             for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
                 const size_t i=y*w+x;const double u=(x+.5-jx)/w,v=(y+.5-jy)/h;
@@ -104,7 +105,7 @@ static void FsrRotationTests(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
             ctx->Unmap(read.Get(),0);previousAngle=angle;previousTranslation=translation;
         }
         up.Shutdown();
-        std::cout<<"FSR_CAMERA scene="<<(movement==0?"stationary":movement==1?"rotation":"translation")
+        std::cout<<"FSR_CAMERA scene="<<(movement==0?"stationary":movement==1?"rotation":movement==2?"translation":"micro_rotation")
             <<" velocityFactor="<<factor<<" MSE="<<squaredError/samples<<" frameDifferenceMSE="<<temporalError/samples<<" bias="<<meanError/samples<<'\n';
     }
     oovr_global_configuration.fsrVelocityFactor=1;

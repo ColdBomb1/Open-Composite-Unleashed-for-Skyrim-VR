@@ -1,0 +1,81 @@
+FSR head-rotation follow-up - 2026-11-09
+
+User observation: head-still strafing is clear; slow head rotation produces
+static; isolated leaning is difficult to distinguish from small rotations.
+This supports a rotation-dependent symptom, not yet proof of missing camera MV.
+
+Normal-run evidence (13:05:01 - 13:06:53)
+---------------------------------------
+Runtime: 9FBE73492A7EE6DC93D50D9126E937A59E0C0D6919C23DCE58EB77F2280751FB
+FSR input 2151 square, output 3645 square. Corrected motion available, no reactive
+mask. At 1200 frames and thereafter failures remain 26/27, bad lens 26/27,
+resets 758/758. The initial reset accumulation is during menu/loading; near
+plane transitions from 1 to gameplay 13. From 1200 through 7800 submissions per
+eye the counters are unchanged: this is successful accumulated reconstruction,
+not recurring whole-history reset or fallback. Scene-local SDK rejection is
+still possible and is not exposed by these CPU counters.
+
+Periodic per-eye dt values differ. Equal per-eye submission counts do not prove
+the same bridge sequence; existing log does not include sequence. No unsupported
+claim that the stereo clock is broken, and no further timing change in this
+comparison. Native input phase/call ordering remains a possible follow-up.
+
+Offline evidence
+----------------
+New real production motion-shader regression: yaw and pitch +/- .04 radians,
+both asymmetric-eye projection centers, external jitter, origin translation,
+and depths 2/22/42. Compare camera-only and native-authoritative modes against
+independent direct world-point projection. Maximum UV error 1.38191e-7
+(~.00051 pixel at 3645 output width). Full GPU suite passed, D3D11 debug errors
+zero; no D3D12 error reported. This verifies the math/shader, not which matrix
+snapshot corresponds to a live head pose.
+
+Historical capture audit: sample every third frame after frame 0, eye 0, every
+eighth pixel, across the latest 12 NativeROI captures (132 sampled frames total).
+Read original raw_motion and depth, project depth through previousVP * origin
+shift * inverse(currentVP); compare in render pixels BEFORE removing jitter
+(both streams include it). Median per-capture errors .0002-.0004 pixels;
+largest per-frame median .0012, largest per-frame p90 .0020. These are older
+DLSS ROIs, mostly small motion. They do not establish current FSR input accuracy
+or cover large head turns, but they contradict a universal omission of camera
+motion. Adding a second rotation vector would double-count correct vectors.
+
+Expanded real-FSR analytic test adds small reversing head rotation
+(.003*sin(frame*.19) radians) and factors 1/.5/.1/.05/.02/0. Example micro-rotation:
+  velocity factor      reconstruction MSE      frame-difference error MSE
+  1                    49.1383                 2.36394
+  .5                   93.5876                  .990113
+  .1                  198.835                   .370091
+  .05                 205.151                   .362995
+  0                   211.261                   .358167
+For continuous rotation, factors 1/.5/.1 match; .05 lowers temporal error but
+raises reconstruction MSE 41.68 -> 108.107. These are synthetic plane results,
+not objective Skyrim foliage quality scores. Do not call a lower velocity
+factor a free correction. Current fsr3VelocityFactor remains 1.
+
+AMD's published accumulate shader reduces history weight as screen velocity
+increases. Current upstream source is not proof of the exact provider binary's
+internals, but the measured sensitivity is consistent with that mechanism:
+https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/upscalers/fsr3/include/gpu/fsr3upscaler/ffx_fsr3upscaler_accumulate.h
+
+Next comparison: camera-only motion, no new runtime
+-------------------------------------------------
+Temporarily set actorMV=false in the game INI only, leaving fsr3CameraMV=true.
+Despite its name, actorMV selects native total vectors in BuildTemporalMotion;
+false uses current depth and engine camera matrices for all motion instead.
+Both modes still remove external jitter exactly once. This is an isolation
+comparison, NOT a proposed final configuration: independently moving NPCs/hands
+will lack their own motion. Test static trees/buildings/ground while turning.
+Runtime, FSR tuning, Vortex staging, companion, shaders and AFW remain unchanged.
+
+If static is substantially reduced: investigate native motion's live coverage,
+sampling and frame association. Do not simply leave object motion disabled.
+If unchanged: changing native actor motion is unlikely to fix this symptom;
+inspect shared camera/frame association, SDK history rejection and presentation.
+Either outcome still requires care because both paths consume renderer state.
+
+No capture, GPU readback or overlay is enabled in game. Test code readbacks run
+offline only. Select-FSR-Motion-Comparison.ps1 changes one setting with a backup
+and preserves other settings. Use-Native-Motion.cmd restores actorMV=true; do
+that before testing DLSS or judging moving-NPC quality. The completed DLSS
+checkpoint remains intact. Deployment/comparison receipts record actual state.

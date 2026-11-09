@@ -155,6 +155,54 @@ static void MotionTests(ID3D11Device* dev,ID3D11DeviceContext* ctx)
     }
     ctx->Unmap(read.Get(),0);Require(maximum<2e-6,"Motion shader lost zero motion, small actor residual, or origin/jitter correction");
     std::cout<<"Motion shader max analytic UV error="<<maximum<<"\n";
+
+    // Exercise actual rotation reconstruction, not just translation or SDK
+    // inputs supplied by the fixture. Oracle projects world points directly.
+    double rotationMaximum=0;
+    for(unsigned axis=0;axis<2;++axis)for(float angle:{-.04f,.04f})for(float asym:{-.15f,.15f}) {
+        const double c=cos(angle),s=sin(angle);
+        // Camera-to-world rotation. Previous orientation is identity.
+        const double rot[3][3]={{axis==0?c:1,0,axis==0?s:0},
+            {0,axis==1?c:1,axis==1?-s:0},{axis==0?-s:0,axis==1?s:0,c}};
+        temporal_projection::Matrix projection{},v{};
+        projection[0]=.86;projection[5]=.87;projection[10]=100./99;
+        projection[11]=-100./99;projection[14]=1;projection[2]=asym+2*currentJ[0];
+        projection[6]=-.07-2*currentJ[1];v[15]=1;
+        for(unsigned r=0;r<3;++r)for(unsigned k=0;k<3;++k)v[r*4+k]=rot[k][r];
+        const auto vp=temporal_projection::Multiply(projection,v);
+        projection[2]=asym+2*previousJ[0];projection[6]=-.07-2*previousJ[1];
+        for(unsigned r=0;r<4;++r)for(unsigned k=0;k<4;++k){cur[k*4+r]=float(vp[r*4+k]);prev[k*4+r]=float(projection[r*4+k]);}
+        const float rotatedOrigin[3]{.2f,-.1f,.3f};
+        Require(temporal_projection::ClipToPrevious(cur,prev,rotatedOrigin,oldOrigin,cb.matrix),"Rotation camera transform failed");
+        std::vector<double> oracle(w*h*2);
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            const unsigned i=y*w+x;const double u=(x+.5)/w,vv=(y+.5)/h,depthZ=2.+(x%3)*20.;
+            z[i]=float(100./99-(100./99)/depthZ);
+            const double ray[3]{(2*u-1-asym-2*currentJ[0])/.86*depthZ,
+                (1-2*vv+.07+2*currentJ[1])/.87*depthZ,depthZ};
+            double world[3]{};for(unsigned r=0;r<3;++r){world[r]=rotatedOrigin[r];for(unsigned k=0;k<3;++k)world[r]+=rot[r][k]*ray[k];}
+            const double oldU=(.86*world[0]/world[2]+asym+2*previousJ[0]+1)*.5;
+            const double oldV=(1-(.87*world[1]/world[2]-.07-2*previousJ[1]))*.5;
+            native[i*2]=float(oldU-u);native[i*2+1]=float(oldV-vv);
+            oracle[i*2]=oldU-u-cb.delta[0];oracle[i*2+1]=oldV-vv-cb.delta[1];
+        }
+        ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),w*4,0);
+        ctx->UpdateSubresource(mv.Get(),0,nullptr,native.data(),w*8,0);
+        for(unsigned useNative:{0u,1u}) {
+            cb.use=useNative;ctx->UpdateSubresource(constants.Get(),0,nullptr,&cb,0,0);
+            ctx->CSSetShader(shader.Get(),nullptr,0);ctx->CSSetShaderResources(0,2,srvs);
+            ctx->CSSetUnorderedAccessViews(0,3,uavs,nullptr);ctx->CSSetConstantBuffers(0,1,&buffer);
+            ctx->Dispatch(w/8,h/8,1);ctx->ClearState();ctx->CopyResource(read.Get(),out.Get());
+            Check(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&mapped));
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+                auto* p=reinterpret_cast<float*>(static_cast<uint8_t*>(mapped.pData)+mapped.RowPitch*y)+x*2;
+                for(unsigned k=0;k<2;++k)rotationMaximum=std::max(rotationMaximum,std::abs(p[k]-oracle[(y*w+x)*2+k]));
+            }
+            ctx->Unmap(read.Get(),0);
+        }
+    }
+    Require(rotationMaximum<2e-6,"Camera-only/native yaw or pitch reconstruction disagrees with world projection");
+    std::cout<<"Rotation shader max analytic UV error="<<rotationMaximum<<" (yaw/pitch, asymmetric eyes, jitter, origins, 3 depths, camera-only/native)\n";
 }
 #include "TemporalMVDilationTest.h"
 #include "TemporalOutputMotionTest.h"
