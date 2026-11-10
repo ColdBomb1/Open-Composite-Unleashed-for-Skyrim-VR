@@ -1,0 +1,46 @@
+{
+  "release": "CSX 3.20.1-VR",
+  "commit": "3af627ea3bea35f15f676f19cee57feee991d454",
+  "files": [
+    {
+      "path": "Common/VR.hlsli",
+      "stockSha256": "21520d143d804cffcf6a8823197fa52a0c45d3fc8c951ac625295acc7f4c79a0",
+      "overlaySha256": "1eae8074b9bb086544f33924098e36a585f7951fbe60e98dcf7f1f2f0b401163"
+    },
+    {
+      "path": "DeferredCompositeCS.hlsl",
+      "stockSha256": "dbeaf82bcfbb262898997805220e33626e00c17631ce5765c282b8cfc67d1ba8",
+      "overlaySha256": "aabf459bfa28c2b40d53b42d8e59cd159f183af1c90f9a1105cd26708936e64f"
+    },
+    {
+      "path": "DistantTree.hlsl",
+      "stockSha256": "413517bf5badec8318a17640afef9f4e4cbfc05469e925b54f8574dd340cff19",
+      "overlaySha256": "107eb2874f255ac00993f818447d33dc0c033aa0928931abd7c729160ebc9dd7"
+    },
+    {
+      "path": "Effect.hlsl",
+      "stockSha256": "70aa09219bb69a77257e2e71020445a37e3f52c578d8afe4e8b8b2b6de11cb75",
+      "overlaySha256": "39cdd5c6813aa4e959ce77684547970ae47dcb5b9e16c84a9789c7974b7682d1"
+    },
+    {
+      "path": "RunGrass.hlsl",
+      "stockSha256": "6879d0002ef30f6240d5a3f99494c77b27472d23e62df1c812ec96ede47f65d4",
+      "overlaySha256": "0bebef112c1baf534575c627f31b0373b4c6efab7602f79b81e78b6f6be95aab"
+    },
+    {
+      "path": "Sky.hlsl",
+      "stockSha256": "eeb1f5e09639c95b5473a477fadd603c650b1716cf4a856ef7e43069cf02aff0",
+      "overlaySha256": "73a2d9d60b5c8e31014b8f573b21c3355de3ecb19b67fb514097ae88ef201921"
+    },
+    {
+      "path": "Utility.hlsl",
+      "stockSha256": "f8ba766b70a714f0431f0df751b433d5fd85a6c8e3b38b470d3978cc8007aa66",
+      "overlaySha256": "d1df7226d9a8c2e1951c17d24726d64bf9ff3062cff8ab12948336d34b6bde23"
+    },
+    {
+      "path": "Water.hlsl",
+      "stockSha256": "df10ca0d8290a63bed5208327999c44bd12b3d121abebcba823981393400441b",
+      "overlaySha256": "b2e56fa422ad9fc424575dc5b25e82d53c432b703f6eb3381702e76c4ea25dc5"
+    }
+  ]
+}

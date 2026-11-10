@@ -1,0 +1,263 @@
+--- a/Common/VR.hlsli
++++ b/Common/VR.hlsli
+@@ -23,6 +23,38 @@
+ }
+ #endif
+ 
++// AFW engine single-eye: Lighting plus explicitly marked V45 families; scoped b7.
++// An unbound/ordinary b7 never activates the extension. Both shaders must also
++// pass bytecode reflection before the Input plugin enables engine mono draws.
++#if defined(VR) && (defined(LIGHTING) || defined(AFW_GEOMETRY_FAMILY))
++#if AFW_GEOMETRY_FAMILY == 1
++cbuffer AFWEffectEyeV1 : register(b7)
++#elif AFW_GEOMETRY_FAMILY == 2
++cbuffer AFWWaterEyeV1 : register(b7)
++#elif AFW_GEOMETRY_FAMILY == 4
++cbuffer AFWSkyEyeV1 : register(b7)
++#elif AFW_GEOMETRY_FAMILY == 8
++cbuffer AFWDepthUtilityEyeV1 : register(b7)
++#elif AFW_GEOMETRY_FAMILY == 16
++cbuffer AFWDepthTreeEyeV1 : register(b7)
++#elif AFW_GEOMETRY_FAMILY == 32
++cbuffer AFWGrassEyeV1 : register(b9)
++#elif AFW_GEOMETRY_FAMILY == 64
++cbuffer AFWTreeEyeV1 : register(b9)
++#else
++cbuffer AFWEngineEyeV1 : register(b7)
++#endif
++{
++    uint4 AFWEngineEyeControl;
++}
++bool AFWEngineEyeActive()
++{
++    return AFWEngineEyeControl.x == 0x41465736u &&
++        AFWEngineEyeControl.y == 1u && AFWEngineEyeControl.z < 2u &&
++        AFWEngineEyeControl.w == 1u;
++}
++#endif
++
+ namespace Stereo
+ {
+ 	/**
+@@ -259,7 +291,10 @@
+ 	@returns eyeIndex (0 left, 1 right)
+ 	*/
+ 	uint GetEyeIndexPS(float4 position, float4 offset = 0.0.xxxx)
+-	{
++    {
++#if defined(VR) && (defined(LIGHTING) || defined(AFW_GEOMETRY_FAMILY))
++        if (AFWEngineEyeActive()) return AFWEngineEyeControl.z;
++#endif
+ #	if !defined(VR)
+ 		uint eyeIndex = 0;
+ #	else
+@@ -287,7 +322,10 @@
+ 	@returns eyeIndex (0 left, 1 right)
+ 	*/
+ 	uint GetEyeIndexVS(uint instanceID = 0)
+-	{
++    {
++#if defined(VR) && (defined(LIGHTING) || defined(AFW_GEOMETRY_FAMILY))
++        if (AFWEngineEyeActive()) return AFWEngineEyeControl.z;
++#endif
+ #	ifdef VR
+ 		return StereoEnabled * (instanceID & 1);
+ #	endif  // VR
+@@ -309,7 +347,11 @@
+ 		};
+ 
+ #	ifdef VR
+-		bool isStereoEnabled = (StereoEnabled != 0);
++		float placementStereo = StereoEnabled;
++#if defined(LIGHTING) || defined(AFW_GEOMETRY_FAMILY)
++        if (AFWEngineEyeActive()) placementStereo = 1.0f;
++#endif
++        bool isStereoEnabled = (placementStereo != 0);
+ 		float2 clipEdges;
+ 
+ 		if (isStereoEnabled) {
+@@ -319,7 +361,7 @@
+ 			clipEdges = float2(1.0f, 1.0f);
+ 		}
+ 
+-		float stereoAdjustment = 2.0f - StereoEnabled;
++		float stereoAdjustment = 2.0f - placementStereo;
+ 		float eyeOffset = dot(EyeOffsetScale, Math::IdentityMatrix[a_eyeIndex].xy);
+ 
+ 		float xPositionOffset = eyeOffset * clipPos.w * (isStereoEnabled ? 1.0f : 0.0f);
+--- a/DeferredCompositeCS.hlsl
++++ b/DeferredCompositeCS.hlsl
+@@ -90,7 +90,7 @@
+ #	endif
+ #endif
+ 
+-[numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
++void AFWDeferredPixel(uint3 dispatchID) {
+ 	// Early exit if dispatch thread is outside screen bounds
+ 	if (any(dispatchID.xy >= uint2(SharedData::BufferDim.xy)))
+ 		return;
+@@ -313,3 +313,40 @@
+ 	MainRW[dispatchID.xy] = float4(color, 1.0);
+ 	NormalTAAMaskSpecularMaskRW[dispatchID.xy] = float4(GBuffer::EncodeNormalVanilla(normalVS), 0.0, 0.0);
+ }
++
++// AFW DeferredEye V1. The original pixel program above is unchanged.
++// b7 belongs to this shader contract only while its Dispatch is in flight.
++#if defined(VR)
++cbuffer AFWDeferredEyeV1 : register(b7)
++{
++    uint4 AFWDeferredControl; // magic, version, eye, enabled
++    uint4 AFWDeferredExtent;  // texture width/height, original groups X/Y
++}
++#endif
++[numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID)
++{
++#if defined(VR)
++    if (AFWDeferredControl.x == 0x41465741u && AFWDeferredControl.y == 1u &&
++        AFWDeferredControl.z < 2u && AFWDeferredControl.w == 1u) {
++        // This first optimization supports full resolution. Inspect the actual
++        // GPU constants, not a guessed CPU copy or dispatch-rounded width.
++        if (all(SharedData::BufferDim.xy == float2(AFWDeferredExtent.xy)) &&
++            all(FrameBuffer::DynamicResolutionParams2.xy == float2(1, 1))) {
++            uint eyeWidth = AFWDeferredExtent.x / 2u;
++            if (dispatchID.x >= eyeWidth) return; // no padding crosses the seam
++            dispatchID.x += AFWDeferredControl.z * eyeWidth;
++            AFWDeferredPixel(dispatchID);
++        } else {
++            // A dynamic-resolution/constant-domain mismatch retains the entire
++            // original dispatch footprint, even though fewer groups launched.
++            // Each lane processes two disjoint strips; no readback or GPU wait.
++            AFWDeferredPixel(dispatchID);
++            dispatchID.x += ((AFWDeferredExtent.z + 1u) / 2u) * 8u;
++            if (dispatchID.x < AFWDeferredExtent.z * 8u)
++                AFWDeferredPixel(dispatchID);
++        }
++        return;
++    }
++#endif
++    AFWDeferredPixel(dispatchID);
++}
+--- a/DistantTree.hlsl
++++ b/DistantTree.hlsl
+@@ -1,4 +1,11 @@
+ #include "Common/CharacterCategoryMask.hlsli"
++// AFW V54: selected-eye depth; other permutations remain native.
++#if defined(VR) && defined(RENDER_DEPTH)
++#define AFW_GEOMETRY_FAMILY 16
++#elif defined(VR)
++// AFW_TREE_WORLD_V55: separate world contract, depth contract unchanged.
++#define AFW_GEOMETRY_FAMILY 64
++#endif
+ #include "Common/Color.hlsli"
+ #include "Common/FrameBuffer.hlsli"
+ #include "Common/GBuffer.hlsli"
+@@ -189,6 +196,10 @@
+ 
+ PS_OUTPUT main(PS_INPUT input)
+ {
++#if defined(AFW_GEOMETRY_FAMILY)
++    // Retain a reflected PS contract even when the depth PS only alpha-tests.
++    if (AFWEngineEyeActive() && input.EyeIndex != AFWEngineEyeControl.z) discard;
++#endif
+ 	PS_OUTPUT psout;
+ 
+ #	if !defined(VR)
+--- a/Effect.hlsl
++++ b/Effect.hlsl
+@@ -1,3 +1,5 @@
++// AFW: scoped indexed geometry, native when b7 is inactive.
++#define AFW_GEOMETRY_FAMILY 1
+ #define LL_COLOR_ADJUSTMENTS_USE_EXTRA_FLAGS
+ 
+ #include "Common/AdaptiveBalanceFire.hlsli"
+@@ -759,12 +761,15 @@
+ 
+ PS_OUTPUT main(PS_INPUT input)
+ {
++#if defined(VR)
++    if (AFWEngineEyeActive() && input.EyeIndex != AFWEngineEyeControl.z) discard;
++#endif
+ 	PS_OUTPUT psout = (PS_OUTPUT)0;
+ 
+ #	if !defined(VR)
+ 	uint eyeIndex = 0;
+ #	else
+-	uint eyeIndex = input.EyeIndex;
++	uint eyeIndex = AFWEngineEyeActive() ? AFWEngineEyeControl.z : input.EyeIndex;
+ #	endif  // !VR
+ 
+ 	float4 fogMul = 1;
+--- a/RunGrass.hlsl
++++ b/RunGrass.hlsl
+@@ -1,4 +1,10 @@
+ #include "Common/CharacterCategoryMask.hlsli"
++// AFW V55: b9 selected-eye color; native b7/b8 fade data retained.
++// CSX 3.20.1 GrassBatch owns b9 and uses a separate per-eye instance layout.
++// PBR_GRASS derives TRUE_PBR later in this file; exclude both stages together.
++#if defined(VR) && !defined(RENDER_DEPTH) && !defined(TRUE_PBR) && !defined(GRASS_OPTIMIZATIONS) && !(defined(PBR_GRASS) && defined(GRASS_LIGHTING))
++#define AFW_GEOMETRY_FAMILY 32
++#endif
+ #include "Common/Color.hlsli"
+ #include "Common/FrameBuffer.hlsli"
+ #include "Common/GBuffer.hlsli"
+--- a/Sky.hlsl
++++ b/Sky.hlsl
+@@ -1,3 +1,5 @@
++// AFW: scoped indexed geometry, native when b7 is inactive.
++#define AFW_GEOMETRY_FAMILY 4
+ #include "Common/CharacterCategoryMask.hlsli"
+ #include "Common/Color.hlsli"
+ #include "Common/FrameBuffer.hlsli"
+@@ -206,13 +208,16 @@
+ 
+ PS_OUTPUT main(PS_INPUT input)
+ {
++#if defined(VR)
++    if (AFWEngineEyeActive() && input.EyeIndex != AFWEngineEyeControl.z) discard;
++#endif
+ 	PS_OUTPUT psout;
+ 	float3 skyOffset = PParams.yyy;
+ 	const bool composeAuthoredSky = Color::UseLinearLightingColorAdjustments();
+ #	if !defined(VR)
+ 	uint eyeIndex = 0;
+ #	else
+-	uint eyeIndex = input.EyeIndex;
++	uint eyeIndex = AFWEngineEyeActive() ? AFWEngineEyeControl.z : input.EyeIndex;
+ #	endif  // !VR
+ 
+ #	ifndef OCCLUSION
+--- a/Utility.hlsl
++++ b/Utility.hlsl
+@@ -1,3 +1,10 @@
++// AFW V54: selected-eye depth; other permutations remain native.
++#if defined(VR) && defined(RENDER_DEPTH) && !defined(RENDER_SHADOWMAP) && !defined(RENDER_SHADOWMAP_PB) && \
++    !defined(RENDER_SHADOWMASK) && !defined(RENDER_SHADOWMASKSPOT) && \
++    !defined(RENDER_SHADOWMASKPB) && !defined(RENDER_SHADOWMASKDPB) && \
++    !defined(STENCIL_ABOVE_WATER) && !defined(LOCALMAP_FOGOFWAR) && SHADOWFILTER != 2
++#define AFW_GEOMETRY_FAMILY 8
++#endif
+ #include "Common/FrameBuffer.hlsli"
+ #include "Common/LodLandscape.hlsli"
+ #include "Common/Math.hlsli"
+@@ -390,6 +397,10 @@
+ 
+ PS_OUTPUT main(PS_INPUT input)
+ {
++#if defined(AFW_GEOMETRY_FAMILY)
++    // Retain a reflected PS contract even when the depth PS only alpha-tests.
++    if (AFWEngineEyeActive() && input.EyeIndex != AFWEngineEyeControl.z) discard;
++#endif
+ 	PS_OUTPUT psout;
+ 
+ #	if !defined(VR)
+--- a/Water.hlsl
++++ b/Water.hlsl
+@@ -14,6 +14,8 @@
+ }
+ #endif
+ 
++// AFW V45: scoped indexed geometry, native when b7 is inactive.
++#define AFW_GEOMETRY_FAMILY 2
+ #if defined(UNDERWATERMASK)
+ 
+ struct VS_INPUT

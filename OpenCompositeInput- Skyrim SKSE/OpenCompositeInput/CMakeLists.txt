@@ -549,3 +549,7 @@ add_executable(OCUAFWFinishedCost EXCLUDE_FROM_ALL tests/AFWFinishedCost.cpp)
 target_link_libraries(OCUAFWFinishedCost PRIVATE d3d11 d3dcompiler dxgi bcrypt nlohmann_json::nlohmann_json)
 add_executable(OCUAFWScreenAtlasTests EXCLUDE_FROM_ALL tests/AFWScreenAtlasTests.cpp)
 target_link_libraries(OCUAFWScreenAtlasTests PRIVATE d3d11 d3dcompiler dxgi bcrypt minhook_skse nlohmann_json::nlohmann_json)
+
+add_executable(OCUAFWCSXShaderTests EXCLUDE_FROM_ALL tests/AFWCSXShaderTests.cpp)
+target_link_libraries(OCUAFWCSXShaderTests PRIVATE d3d11 d3dcompiler dxgi bcrypt minhook_skse nlohmann_json::nlohmann_json)
+target_include_directories(OCUAFWCSXShaderTests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

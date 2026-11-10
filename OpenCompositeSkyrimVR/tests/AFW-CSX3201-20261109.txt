@@ -1,0 +1,95 @@
+AFW integration with CSX 3.20.1 - candidate 2026-11-09
+===================================================
+Branch: codex/afw-csx3201-performance
+Parent: fce87e7 (merged runtime/companion deployment)
+Accepted checkpoint retained: codex/afw-dlss-fsr-checkpoint-20261109 -> 0283080208276aa1232779c94310f599320ea002.
+Primary AFW worktree was not changed. No DLLs changed in this candidate.
+
+Problem and implementation
+--------------------------
+The stock CSX update removed AFWEngineEyeV1 and related shader controls. The
+companion requires these reflected contracts before reducing qualified draws.
+Ported the accepted controls into current release code in eight files:
+Common/VR.hlsli, Lighting's shared stereo functions, Effect, Sky, Water,
+RunGrass, DistantTree, Utility, DeferredCompositeCS. Lighting.hlsl itself is
+unchanged, including the stock release's tree alpha cutoff.
+Effect and Sky required current-source adaptations. The remaining reviewed
+patch hunks applied without replacing upstream rendering functions.
+
+CSX 3.20.1 adds batched grass with GrassBatch at b9 and independent instance
+indexing. Old AFWGrassEyeV1 also owns b9. GRASS_OPTIMIZATIONS therefore remains
+native and untagged. PBR_GRASS + GRASS_LIGHTING derives TRUE_PBR after includes;
+exclude both VS/PS together before the shared AFW declarations. These paths
+compile byte-identically to stock, avoiding mixed contracts and slot collisions.
+Other qualified geometry and ordinary vegetation retain AFW eye selection.
+The hash-pinned manifest and patch live in shaders/CSX-3.20.1-AFW. The overlay
+builder refuses any other source hashes and verifies the exact patched result.
+
+Offline validation
+------------------
+OCUAFWCSXShaderTests built Release with the actual production contract headers.
+Hardware and WARP each passed:
+- 108 stock/patched VS/PS compilations and shader family/depth/vegetation contracts.
+- DeferredCompositeCS compiles for VR and non-VR, with correct contract presence.
+- 1,440 actual vegetation VS components match native stereo for both physical
+  cameras, instance rates, fade/wind and b7/b9 lease transitions.
+- 16,384 real D24 comparisons cover Utility static/null-PS, alpha-tested,
+  skinned and instanced DistantTree; inactive behavior matches native.
+- Excluded shadow/stencil/grass-depth/batched-grass/PBR-grass bytecode unchanged.
+- Zero D3D debug errors.
+Overlay independently reproduced from stock release; all eight output hashes
+match the manifest. Source whitespace check passed; unified-patch data is excluded because its context lines intentionally contain diff prefixes.
+Logs: build-foveated/csx3201-afw/shaders-hardware.log and shaders-warp.log.
+No actual game execution has been observed with this candidate.
+
+Performance work and next boundary
+----------------------------------
+Disabled runtimeProfile in both installed/staged AFWEngineEye.ini. Source
+inspection confirms this avoids detailed render/compute/transfer/clear profiling
+subscriptions while retaining the non-profile runtime player/world path. This
+is a production-overhead cleanup, NOT a measured millisecond improvement.
+Do not disable enableGpuTiming as a substitute: it also affects other facilities.
+
+The promising larger optimization remains selected-eye full lighting plus
+restricted native-player lighting in the reconstructed eye. Existing runtime
+ComputeBefore explicitly retains full lighting for native player materials
+(AFWEngineEye.h around 482). The authoritative final mask is resolved/validated
+and cached at Submit (dx11compositor.cpp around 10758), after the work we would
+skip. Do not bind this late mask to earlier lighting or reuse a previous-frame
+silhouette. A future implementation needs pass-local current ownership,
+identity/sequence/viewport validation, downstream sampling footprints and an
+unchanged native fallback. DAPA's accepted-draw producer and tiled correction
+are useful patterns, not a direct drop-in full lighting mask.
+
+AFW's final CSNativeHands also repairs unresolved background outside current
+hands. A future sparse tile pass must include current native hands, stale-player
+regions and every unresolved world pixel. Hand-outline-only tiling is incorrect.
+AFW already has a GPU depth-repair queue, current-eye identity-copy shortcut,
+and immutable color snapshot leases. Do not claim these as new improvements.
+Older AFW stage capture directories inspected retain metadata but their large
+.afw payloads were cleaned up; they cannot establish new full-frame GPU savings.
+
+In-game baseline validation is now needed before combining additional lighting
+or reconstruction changes with a changed Community Shaders renderer. No new
+capture, overlay, request marker or background diagnostic was enabled.
+
+Deployment and rollback
+-----------------------
+Verified 19 changed files (8 shaders in game/staging + live INI + 2 profiler INIs).
+Verified unchanged: OpenComposite runtime/input, CS DLL, CS user settings,
+Lighting.hlsl and both root upscaler vendor DLLs.
+Game and staging ShaderCache directories moved intact into rollback kit to
+prevent old/prebuilt shaders bypassing restored controls. First launch rebuilds.
+Game profile: AFW enabled, renderSkip/nativeSceneDepth/nativeHands enabled,
+DAPA disabled; DLSS/FSR remain disabled as previously configured.
+Vortex saved opencomposite.ini profile not replaced; live game INI is authoritative.
+
+Kit: C:\SteamLibrary2\steamapps\common\SkyrimVR\AFW-CSX3201-20261109
+Contains deployment.json (all before/after hashes and backups), caches and
+Restore-Pre-Test.cmd. Restore script syntax checked, not executed; verifies
+unchanged target files before restoring stock CSX shaders and prior DAPA config.
+Original AFW/DLSS/FSR checkpoint kit and pre-CS-update backup remain untouched.
+
+User test: same 2516x2516 resolution, same scene/settings after compilation.
+Report stable frame time and verify both eyes, hands/weapons, trees/grass,
+water/sky and menu open/close. No full capture is requested for this first run.
