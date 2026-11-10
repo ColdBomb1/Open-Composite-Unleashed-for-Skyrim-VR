@@ -3,6 +3,7 @@
 #include "AFWHandTrailCapture.h"
 #include "AFWProjectionDepth.h"
 #include "AFWCurrentEyeCopy.h"
+#include "ASWPoseCorrection.h"
 #include "../OpenOVR/Compositor/AFWRuntimeProfile.h"
 #include "../OpenOVR/Compositor/AFWPerformanceCompare.h"
 
@@ -3922,19 +3923,11 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 		}
 	}
 
-	// Legacy injected ASW retains its actor-yaw matrix. Temporal AFW uses the
-	// per-pixel RSS/depth camera MV and must not apply a second global rotation.
-	float rotS = !temporalAFW
-	    ? oovr_global_configuration.ASWRotationScale()
-	    : 0.0f;
-	if (rotS != 0.0f && m_locoYaw != 0.0f) {
-		float theta = m_locoYaw * rotS;
-		float c = cosf(theta), s = sinf(theta);
-		cb.poseDeltaMatrix[0] = c;
-		cb.poseDeltaMatrix[2] = s;
-		cb.poseDeltaMatrix[8] = -s;
-		cb.poseDeltaMatrix[10] = c;
-	}
+	// BOTH AFW eyes must exclude legacy synthetic yaw: temporalAFW is false
+	// for the freshly rendered authoritative eye as well as for legacy ASW.
+	asw_pose::ApplySyntheticYaw(cb.poseDeltaMatrix,
+	    oovr_global_configuration.AFWEnabled(), temporalAFW,
+	    oovr_global_configuration.ASWRotationScale(), m_locoYaw);
 
 	// Scale translation part by master strength × translation scale.
 	// HMD pose delta is meters; shader view space is game units → ×72 (matches nearFadeDepth conversion).

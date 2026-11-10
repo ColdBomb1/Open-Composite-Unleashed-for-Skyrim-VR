@@ -229,3 +229,73 @@ Test: brief stationary stereo check, then brief thumbstick turn if stereo is
 normal. Report whether the stationary offset returns and whether turning changes.
 If profiler-off alone loses the native route, fix that lifecycle dependency first.
 If it stays correct, the new CS/shader compatibility remains the separate issue.
+
+AFW authoritative-eye turn correction (2026-11-10)
+-------------------------------------------------
+Profiler-only result: stationary stereo remains correct with runtimeProfile=0.
+Latest OpenCompositeInput.log reports RuntimeEye ready=true profile=false and
+NativeRuntime active/evidence=0xf; runtime reports NativeHands ready=1 and
+ViewQuality gameProjection=1. Profiler-off alone is therefore not sufficient
+to reproduce the newer CSX deployment's stationary offset. Keep that compatibility
+issue separate. Logs saved in build-foveated/afw-turn-release-20261110.
+
+User now clearly identifies turn-dependent duplication: faster stick yaw makes
+the separation larger. After releasing the stick, continuous head motion keeps
+it doubled; stopping head motion clears it, and head-only motion is then fine
+until another stick turn. This pattern exposed a concrete CPU routing bug:
+
+- PrepareAlternateFrame calls WarpFrameFromSource with temporalAFW=false for
+  the CURRENT authoritative eye, and true for the previous-generation partner.
+- The old global actor-yaw correction was gated ONLY by !temporalAFW. Thus it
+  applied legacy ASW synthetic-frame prediction to the already-rendered current
+  AFW eye. Live aswRotationScale=1.00 activates this even though aswEnabled=false.
+- The current eye was rotated a second time, while native partner reconstruction
+  correctly used the current game camera clip transform without that rotation.
+  The erroneous nonidentity matrix also disabled the current-eye copy fast path.
+- The producer's historical release filter can retain actor-yaw deltas from head
+  motion after a stick turn. In an offline fixture, 0.03 rad/frame stick yaw then
+  0.006 rad/frame head yaw leaves 0.006 rad residual after 180 release frames.
+  Rest extinguishes it; subsequent head-only motion cannot reactivate it.
+  This explains the trigger/release asymmetry without requiring a native-world
+  fallback or stale camera texture. Live pixel output is still to be confirmed.
+
+Fix: ASWPoseCorrection.h now excludes BOTH AFW eyes from legacy global actor-yaw
+prediction. ASWProvider calls it with AFWEnabled as well as temporalAFW. Legacy
+ASW's numerical rotation remains unchanged. The producer filter is deliberately
+unchanged in this targeted test; even a latched nonzero value can no longer rotate
+the authoritative AFW eye. Native history camera reprojection, yaw MVs for the
+legacy AFW fallback, HLSL, DAPA, DLSS/FSR, companion and CS settings are unchanged.
+There is no additional GPU pass, capture, overlay or runtime diagnostic.
+
+Validation:
+- New OCUAFWTurnRegressionTests uses the production yaw helper, current-eye copy
+  and exact production CSMain shader. Both hardware and WARP debug pass 14,464
+  checks each: 2,880 simulated frames, both directions, four rotation scales,
+  idle/stick/release-with-head-motion/rest/head-only, and nine GPU yaw cases.
+- AFW current-eye color/depth are exact and motion is zero. A pre-fix negative
+  control displaces 72,921 pixel samples across the eight nonzero GPU cases.
+  The current shader fallback also preserves the authoritative image; legacy
+  ASW rotation and unrelated matrix entries are preserved. No D3D warnings.
+- Existing native-entry regressions pass 98,817 view-edge checks on hardware
+  and 38,432 moving-history checks on WARP.
+- Release OCOVR builds successfully; embedded GPU shader bytecode is reused.
+  These are targeted offline regressions, not proof of headset presentation.
+
+Deployment: ONLY game and Vortex openvr_api.dll replaced, with Skyrim closed.
+Before SHA256: 6ec8bc466e5a2eb13fe00def81ff8ea0d6581ca37265c8f8960db1b20c7a02cd
+After SHA256:  27393bfbe3710dbafc100848c5bd315bff9ca81a790adf809045995d7fdfffdf
+28 protected config/shader/companion/vendor files hash-verified unchanged.
+Current setup remains CS 1.7.2 + accepted AFW shaders, runtimeProfile=0, AFW on,
+DAPA/DLSS/FSR/captures off. No shader cache changes. Original AFW/DLSS/FSR tag
+still points to 0283080208276aa1232779c94310f599320ea002; original kits untouched.
+
+Backup: C:\SteamLibrary2\steamapps\common\SkyrimVR\AFW-Turn-Fix-20261110
+Contains both previous runtime copies, deployment.json and hash-guarded
+Restore-Previous-Runtime.cmd/.ps1 (syntax-checked, not executed).
+Scratch holds source deployment script and successful build/test logs.
+
+Next headset check: verify stationary stereo, then slow and faster thumbstick
+turns. Release the stick while continuing head movement for several seconds.
+The doubling should not begin during the turn or persist afterward. Also note
+frame time. A short normal run suffices; no capture is armed. Do not resume CSX
+performance changes until this targeted result is known.
