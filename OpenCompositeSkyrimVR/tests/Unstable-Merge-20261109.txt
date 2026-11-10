@@ -1,3 +1,23 @@
+DEPLOYMENT UPDATE - 2026-11-09
+User authorized deployment of the merged build. Installed the exact tested
+runtime 6EC8BC466E5A2EB13FE00DEF81FF8EA0D6581CA37265C8F8960DB1B20C7A02CD
+and companion 067425431E5FF5AFD6687DA973CB2C65F6EC82B020E962060B1BD0704036E748
+from merge 2f5b526 into both game and Vortex staging; all four hashes verified.
+Skyrim was closed. Game/staging INIs, Lighting.hlsl, vendor DLLs and CS settings
+were hash-verified unchanged. Saved profile remains FSR .59/full-eye, shader-owned
+mip bias, offset0, motion audit off. Configurator was not replaced.
+Primary AFW source worktree and original checkpoint tag/kit preserved.
+
+Deployment/rollback kit:
+C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-Unstable-Merged-20261109
+Includes exact old/new DLLs, deployment.json, last-switch.json, Switch-Build.ps1,
+Use-Merged.cmd and Restore-Checkpoint.cmd. Switcher requires Skyrim closed,
+validates all payload/destination hashes before writing, replaces DLLs atomically,
+and rolls completed replacements back on failure. Both commands affect only the
+runtime and companion DLLs in game/staging; subsequent user settings are retained.
+No new capture/diagnostics enabled. In-game validation now pending.
+
+Original integration record (before deployment)
 Local Unstable integration after the AFW / DLSS / FSR checkpoint
 ==============================================================
 Date: 2026-11-09
