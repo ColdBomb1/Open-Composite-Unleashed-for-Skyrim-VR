@@ -299,3 +299,22 @@ turns. Release the stick while continuing head movement for several seconds.
 The doubling should not begin during the turn or persist afterward. Also note
 frame time. A short normal run suffices; no capture is armed. Do not resume CSX
 performance changes until this targeted result is known.
+
+Headset confirmation (2026-11-10)
+---------------------------------
+User: "that fixed it. 8.8ms. thumbstick rotation looks good now".
+Accept the authoritative-eye yaw fix (runtime source commit 779f87e) as the
+working AFW baseline. The reported turning duplication is resolved with no
+reported frame-time regression: 8.8 ms at the unchanged 2516x2516 SteamVR setting.
+This result does not claim an additional AFW performance improvement or resolve
+the separate rejected CSX 3.20.1 integration.
+
+Latest run logs again reach NativeRuntime active/evidence=0xf. Saved all three
+logs plus 30 hash-verified deployed runtime/config/shader/companion/vendor files
+under AFW-Turn-Fix-20261110/confirmed, with a manifest recording source commit,
+file hashes and the user's result. The deployment receipt now records acceptance.
+The original pre-fix rollback files and original AFW/DLSS/FSR checkpoint remain
+intact. No deployed binaries, configurations or shader caches changed while
+recording confirmation. This is the control build for subsequent CSX work.
+
+Accepted source tag: codex/afw-turn-confirmed-20261110.
