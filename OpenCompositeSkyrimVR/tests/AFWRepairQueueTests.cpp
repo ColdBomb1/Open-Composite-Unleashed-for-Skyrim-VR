@@ -9,6 +9,7 @@ int main(int argc,char** argv)try{
     ComPtr<ID3D11InfoQueue> messages;HR(dev.As(&messages));
     const auto baseline=Embedded(Read(argv[1]),"s_stereoScatterShaderHLSL"),source=Embedded(Read(argv[2]),"s_stereoScatterShaderHLSL");
     auto dense=Build(dev.Get(),baseline,"CSDepth"),build=Build(dev.Get(),source,"CSBuildRepairQueue"),queued=Build(dev.Get(),source,"CSQueuedDepth");
+    auto arguments=Build(dev.Get(),source,"CSBuildQueueArgs");
     auto demand=Build(dev.Get(),R"(
 RWTexture2D<float4> color:register(u0);RWTexture2D<uint> demand:register(u4);
 groupshared uint gaps;
@@ -20,7 +21,7 @@ groupshared uint gaps;
     ComPtr<ID3D11Buffer> cb;D3D11_BUFFER_DESC bd{};bd.ByteWidth=512;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;HR(dev->CreateBuffer(&bd,nullptr,&cb));
     afw_repair::Queue queue;
     Check(!queue.Prepare(dev.Get(),0,37),"empty grid accepted");
-    Check(!queue.Prepare(dev.Get(),4096,4096),"over-capacity dispatch accepted");
+    Check(queue.Prepare(dev.Get(),4096,4096),"high-resolution grid rejected");
     Check(!afw_repair::Queue::GroupCount(UINT_MAX,1),"dimension overflow");
     unsigned cases=0;uint32_t random=8124;
     for(auto size:{std::array<UINT,2>{1,1},{7,15},{8,16},{65,37},{129,67}}){
@@ -56,13 +57,56 @@ groupshared uint gaps;
             const UINT clear[]{~0u,~0u,~0u,~0u};ctx->ClearUnorderedAccessViewUint(atomic.uav.Get(),clear);
             ctx->CSSetShader(dense.cs.Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+15)/16,1);
             auto expected=Readback(dev.Get(),ctx.Get(),atomic,4);
-            ctx->ClearUnorderedAccessViewUint(atomic.uav.Get(),clear);queue.Dispatch(ctx.Get(),build.cs.Get(),queued.cs.Get());
+            ctx->ClearUnorderedAccessViewUint(atomic.uav.Get(),clear);queue.Dispatch(ctx.Get(),build.cs.Get(),arguments.cs.Get(),queued.cs.Get());
             Check(Readback(dev.Get(),ctx.Get(),atomic,4).bytes==expected.bytes,"queued projection changed depth winners");
             ctx->ClearState();++cases;
         }
     }
+    // Exercise both dimensions of the indirect grid, exact boundary counts,
+    // dense fallback, and reset-to-empty using small per-tile resources.
+    auto targetBuild=Build(dev.Get(),source,"CSBuildTargetQueue");
+    auto visit=Build(dev.Get(),R"(
+StructuredBuffer<uint> queue:register(t14);ByteAddressBuffer args:register(t15);
+RWTexture2D<uint> visits:register(u0);
+[numthreads(1,1,1)]void main(uint3 group:SV_GroupID){
+ uint w,h;visits.GetDimensions(w,h);
+ uint entry=group.x+group.y*65535;
+ if(!args.Load(16)&&entry>=args.Load(12))return;
+ uint index=args.Load(16)?group.x+group.y*w:queue[entry];
+ if(index<w*h)InterlockedAdd(visits[uint2(index%w,index/w)],1);
+ else InterlockedAdd(visits[uint2(0,0)],99);
+})","main");
+    unsigned largeCases=0;
+    for(auto size:{std::array<UINT,2>{2040,4112},{2048,4096},{3560,3560},{3647,3647},{16384,16384}}){
+        const UINT w=size[0],h=size[1],columns=(w+7)/8,rows=(h+15)/16,total=columns*rows;
+        Check(queue.Prepare(dev.Get(),w,h),"large supported grid rejected");
+        auto visits=Make(dev.Get(),columns,rows,DXGI_FORMAT_R32_UINT);
+        auto canary=Make(dev.Get(),1,1,DXGI_FORMAT_R32_UINT);
+        ComPtr<ID3D11Resource> demandResource;queue.DemandUAV()->GetResource(&demandResource);
+        // Dense, sparse (also >65535 at max grid), then empty after prior work.
+        for(unsigned pattern:{1u,2u,0u}){
+            std::vector<uint32_t> bits(total);for(unsigned i=0;i<total;++i)bits[i]=pattern==1?3:pattern==2&&i%3==0?1:0;
+            ctx->UpdateSubresource(demandResource.Get(),0,nullptr,bits.data(),columns*4,0);
+            std::array<float,128> values{};values[16]=w;values[17]=h;
+            ctx->UpdateSubresource(cb.Get(),0,nullptr,values.data(),0,0);auto* b=cb.Get();ctx->CSSetConstantBuffers(0,1,&b);
+            auto* sentinel=canary.srv.Get();
+            // Use independent resources for caller UAV/SRVs, avoiding intentional hazards.
+            ctx->CSSetShaderResources(10,1,&sentinel);ctx->CSSetShaderResources(14,1,&sentinel);ctx->CSSetShaderResources(15,1,&sentinel);
+            auto* destination=visits.uav.Get();ctx->CSSetUnorderedAccessViews(4,1,&destination,nullptr);
+            queue.Build(ctx.Get(),targetBuild.cs.Get(),arguments.cs.Get());
+            ComPtr<ID3D11ShaderResourceView> restored;ctx->CSGetShaderResources(10,1,&restored);Check(restored.Get()==sentinel,"build lost caller t10");
+            ComPtr<ID3D11UnorderedAccessView> restoredUAV;ctx->CSGetUnorderedAccessViews(4,1,&restoredUAV);Check(restoredUAV.Get()==destination,"build lost caller u4");
+            ID3D11UnorderedAccessView* empty=nullptr;ctx->CSSetUnorderedAccessViews(4,1,&empty,nullptr);
+            const UINT zero[4]{};ctx->ClearUnorderedAccessViewUint(destination,zero);ctx->CSSetUnorderedAccessViews(0,1,&destination,nullptr);
+            queue.Run(ctx.Get(),visit.cs.Get());
+            for(unsigned slot:{14u,15u}){restored.Reset();ctx->CSGetShaderResources(slot,1,&restored);Check(restored.Get()==sentinel,"run lost caller t14/t15");}
+            ctx->ClearState();auto data=Readback(dev.Get(),ctx.Get(),visits,4);
+            for(unsigned i=0;i<total;++i){uint32_t count;memcpy(&count,data.bytes.data()+i*4,4);Check(count==(bits[i]?1u:0u),"large queue missed, duplicated, or overran a tile");}
+            ++largeCases;
+        }
+    }
     ctx->ClearState();queue.Reset();Check(queue.Prepare(dev.Get(),65,37),"resize/recreate failed");
     for(UINT64 i=0;i<messages->GetNumStoredMessages();++i){SIZE_T n=0;HR(messages->GetMessage(i,nullptr,&n));std::vector<char> data(n);auto* m=reinterpret_cast<D3D11_MESSAGE*>(data.data());HR(messages->GetMessage(i,m,&n));Check(m->Severity>D3D11_MESSAGE_SEVERITY_WARNING,m->pDescription);}
-    std::cout<<"PASS production queue cases="<<cases<<" exactDepthWinners=1 debugWarnings=0 checks="<<checks<<'\n';
+    std::cout<<"PASS production queue cases="<<cases<<" largeCases="<<largeCases<<" exactDepthWinners=1 debugWarnings=0 checks="<<checks<<'\n';
     return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}

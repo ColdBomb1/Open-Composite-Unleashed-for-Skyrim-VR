@@ -444,13 +444,39 @@ bool WriteNativeWorld(uint3 tid, float2 uv) {
 
 RWTexture2D<uint> repairDemandOut : register(u4);
 groupshared uint demandBits;
+// Keep the accepted scheduling at smaller grids, where the extra target list
+// did not consistently repay its overhead in whole-chain benchmarks.
+[numthreads(8,16,1)]
+void CSNativeWorldLegacyDemand(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    if(lane==0)demandBits=0;
+    GroupMemoryBarrierWithGroupSync();
+    if(all(tid.xy<uint2(resolution))){
+        bool valid=WriteNativeWorld(tid,(float2(tid.xy)+.5)/resolution);
+        if(!valid)InterlockedOr(demandBits,1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0)repairDemandOut[group.xy]=demandBits;
+}
+bool FinishCurrentNativeHand(uint2 p){
+    if(nativeHandsMask[p]!=255)return false;
+    float4 c=targetColor[p];float z=nativeHandsDepth[p];float2 mv=nativeHandsMotion[p];
+    if(!all(isfinite(c))||!isfinite(z)||!all(isfinite(mv))||z<0||z>=1)return false;
+    // This is the exact tuple CSNativeHands would commit last. World repair
+    // never uses a neighboring output pixel, so final ownership can be sealed
+    // now. Invalid native tuples still take the original world/fill path.
+    output[p]=float4(c.rgb,1);warpedDepthOutput[p]=z;warpMotionOutput[p]=mv;
+    return true;
+}
 [numthreads(8,16,1)]
 void CSNativeWorldDemand(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
     if(lane==0)demandBits=0;
     GroupMemoryBarrierWithGroupSync();
     if(all(tid.xy<uint2(resolution))) {
-        bool valid=WriteNativeWorld(tid,(float2(tid.xy)+.5)/resolution);
+        bool hand=FinishCurrentNativeHand(tid.xy);
+        bool valid=hand;
+        if(!hand)valid=WriteNativeWorld(tid,(float2(tid.xy)+.5)/resolution);
         if(!valid)InterlockedOr(demandBits,1);
+        if(!hand && nativeHandsMask[tid.xy]==255)InterlockedOr(demandBits,2);
     }
     GroupMemoryBarrierWithGroupSync();
     if(lane==0)repairDemandOut[group.xy]=demandBits;
@@ -870,7 +896,21 @@ void CSMain(uint3 tid : SV_DispatchThreadID,
 )"
 R"(// Runs AFTER world reprojection. Replaces the tuple from this very eye/frame;
 // no splat, interpolation, mask dilation, reprojection or eye-to-eye copying.
-[numthreads(8,16,1)]void CSNativeHands(uint3 tid:SV_DispatchThreadID){
+StructuredBuffer<uint> targetWorkQueue : register(t14);
+ByteAddressBuffer targetWorkArgs : register(t15);
+[numthreads(8,16,1)]void CSNativeHands(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID){
+    // The native final pass does not use the legacy cameraMode field. Keep the
+    // original early-return body in this entry. A helper-function refactor
+    // failed the whole-chain gap-fill comparisons; this inline version passes.
+    if(cameraMode<-.5){
+        if(targetWorkArgs.Load(16)!=0)tid=uint3(group.xy*uint2(8,16)+thread.xy,0);
+        else{
+            uint entry=group.x+group.y*65535;
+            if(entry>=targetWorkArgs.Load(12))return;
+            uint columns=((uint)resolution.x+7)/8,index=targetWorkQueue[entry];
+            tid=uint3(uint2(index%columns,index/columns)*uint2(8,16)+thread.xy,0);
+        }
+    }
     if(any(tid.xy>=uint2(resolution)))return;
     uint2 p=tid.xy; // v9 contract rejects flipped/mixed-resolution input
     if(nativeHandsMask[p]==255){
@@ -1336,12 +1376,33 @@ bool SourceGroupNeedsRepair(uint2 group){
     // Large/ill-conditioned bounds cannot save useful work; retain the dense source group.
     if((end.x-begin.x+1)*(end.y-begin.y+1)>64)return true;
     [loop]for(uint y=begin.y;y<=end.y;++y)[loop]for(uint x=begin.x;x<=end.x;++x)
-        if(repairDemand[uint2(x,y)]!=0)return true;
+        if((repairDemand[uint2(x,y)]&1)!=0)return true;
     return false;
 }
 
 AppendStructuredBuffer<uint> repairQueueOut : register(u4);
-StructuredBuffer<uint> repairQueue : register(t11);
+StructuredBuffer<uint> repairQueue : register(t14);
+ByteAddressBuffer workArgs : register(t15);
+RWByteAddressBuffer workArgsOut : register(u4);
+[numthreads(1,1,1)]
+void CSBuildQueueArgs(uint3 tid:SV_DispatchThreadID){
+    uint count=workArgsOut.Load(20),total=(((uint)resolution.x+7)/8)*(((uint)resolution.y+15)/16);
+    // Dense repair should not pay an indirect lookup for nearly every tile.
+    // Selection stays on the GPU and never changes which pixels may be written.
+    bool dense=count>total/2;
+    if(dense)count=total;
+    workArgsOut.Store(0,dense?((uint)resolution.x+7)/8:min(count,65535));
+    workArgsOut.Store(4,dense?((uint)resolution.y+15)/16:max(1,(count+65534)/65535));
+    workArgsOut.Store(8,1);
+    workArgsOut.Store(12,count);
+    workArgsOut.Store(16,dense?1:0);
+}
+[numthreads(64,1,1)]
+void CSBuildTargetQueue(uint3 tid:SV_DispatchThreadID){
+    uint columns=((uint)resolution.x+7)/8,rows=((uint)resolution.y+15)/16;
+    if(tid.x>=columns*rows)return;
+    if((repairDemand[uint2(tid.x%columns,tid.x/columns)]&3)!=0)repairQueueOut.Append(tid.x);
+}
 [numthreads(64,1,1)]
 void CSBuildRepairQueue(uint3 tid:SV_DispatchThreadID){
     uint columns=((uint)resolution.x+7)/8,rows=((uint)resolution.y+15)/16;
@@ -1351,13 +1412,20 @@ void CSBuildRepairQueue(uint3 tid:SV_DispatchThreadID){
 }
 [numthreads(8,16,1)]
 void CSQueuedDepth(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID){
-    uint columns=((uint)resolution.x+7)/8,index=repairQueue[group.x];
+    if(workArgs.Load(16)!=0){OriginalDepth(uint3(group.xy*uint2(8,16)+thread.xy,0));return;}
+    uint entry=group.x+group.y*65535;
+    if(entry>=workArgs.Load(12))return;
+    uint columns=((uint)resolution.x+7)/8,index=repairQueue[entry];
     uint2 sourceGroup=uint2(index%columns,index/columns);
     OriginalDepth(uint3(sourceGroup*uint2(8,16)+thread.xy,0));
 }
-
 [numthreads(8,16,1)]
-void CSColor(uint3 tid : SV_DispatchThreadID) {
+void CSQueuedDepthLegacy(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID){
+    uint columns=((uint)resolution.x+7)/8,index=repairQueue[group.x];
+    OriginalDepth(uint3(uint2(index%columns,index/columns)*uint2(8,16)+thread.xy,0));
+}
+
+void ResolveStereoColor(uint3 tid) {
     if (tid.x >= (uint)resolution.x || tid.y >= (uint)resolution.y)
         return;
     uint packedDepth = atomicTargetDepth[tid.xy];
@@ -1440,6 +1508,14 @@ void CSColor(uint3 tid : SV_DispatchThreadID) {
     output[tid.xy] = color;
     if (edgeFadeWidth > 0.5)
         InterlockedOr(ownershipMask[tid.xy], 2u);
+}
+[numthreads(8,16,1)]void CSColor(uint3 tid:SV_DispatchThreadID){ResolveStereoColor(tid);}
+[numthreads(8,16,1)]void CSQueuedColor(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID){
+    if(workArgs.Load(16)!=0){ResolveStereoColor(uint3(group.xy*uint2(8,16)+thread.xy,0));return;}
+    uint entry=group.x+group.y*65535;
+    if(entry>=workArgs.Load(12))return;
+    uint columns=((uint)resolution.x+7)/8,index=repairQueue[entry];
+    ResolveStereoColor(uint3(uint2(index%columns,index/columns)*uint2(8,16)+thread.xy,0));
 }
 )";
 
@@ -2724,6 +2800,11 @@ bool ASWProvider::CreateComputeShader(ID3D11Device* device)
         "CSNativeWorldDemand","cs_5_0",flags,0,&compiled,&errors);
     if(errors)errors->Release();
     if(SUCCEEDED(hr)){device->CreateComputeShader(compiled->GetBufferPointer(),compiled->GetBufferSize(),nullptr,&m_nativeWorldDemandCS);compiled->Release();}
+    compiled=nullptr;errors=nullptr;
+    hr=D3DCompile(s_warpShaderHLSL,strlen(s_warpShaderHLSL),"AFWLegacyDemand",nullptr,nullptr,
+        "CSNativeWorldLegacyDemand","cs_5_0",flags,0,&compiled,&errors);
+    if(errors)errors->Release();
+    if(SUCCEEDED(hr)){device->CreateComputeShader(compiled->GetBufferPointer(),compiled->GetBufferSize(),nullptr,&m_legacyWorldDemandCS);compiled->Release();}
 
 	compiled=nullptr;errors=nullptr;
 	hr=D3DCompile(s_warpShaderHLSL,strlen(s_warpShaderHLSL),"AFWNativeHands",nullptr,nullptr,
@@ -2768,6 +2849,10 @@ bool ASWProvider::CreateComputeShader(ID3D11Device* device)
 
     compileStereoEntry("CSBuildRepairQueue", &m_buildRepairQueueCS);
     compileStereoEntry("CSQueuedDepth", &m_queuedDepthCS);
+    compileStereoEntry("CSQueuedDepthLegacy", &m_legacyQueuedDepthCS);
+    compileStereoEntry("CSBuildQueueArgs", &m_buildQueueArgsCS);
+    compileStereoEntry("CSBuildTargetQueue", &m_buildTargetQueueCS);
+    compileStereoEntry("CSQueuedColor", &m_queuedColorCS);
 	compiled = nullptr;
 	errors = nullptr;
 	hr = D3DCompile(s_afwCaptureAtlasShaderHLSL,
@@ -2810,8 +2895,14 @@ bool ASWProvider::CreateComputeShader(ID3D11Device* device)
     create(afw_precompiled::repair_demand, &m_nativeWorldDemandCS, "repair demand");
     create(afw_precompiled::repair_queue, &m_buildRepairQueueCS, "repair queue");
     create(afw_precompiled::queued_depth, &m_queuedDepthCS, "queued depth");
-    OOVR_LOGF("AFW V90: loaded build-precompiled shaders; repair queue available=%u; no runtime HLSL compilation",
-        unsigned(m_nativeWorldDemandCS && m_buildRepairQueueCS && m_queuedDepthCS));
+    create(afw_precompiled::legacy_demand, &m_legacyWorldDemandCS, "legacy demand");
+    create(afw_precompiled::legacy_queued_depth, &m_legacyQueuedDepthCS, "legacy queued depth");
+    create(afw_precompiled::queue_args, &m_buildQueueArgsCS, "queue arguments");
+    create(afw_precompiled::target_queue, &m_buildTargetQueueCS, "target queue");
+    create(afw_precompiled::queued_color, &m_queuedColorCS, "queued color");
+    OOVR_LOGF("AFW work queues: highResolution=%u targetResolve=%u; build-precompiled shaders, no runtime compilation",
+        unsigned(m_nativeWorldDemandCS && m_buildRepairQueueCS && m_queuedDepthCS && m_buildQueueArgsCS),
+        unsigned(m_buildTargetQueueCS && m_queuedColorCS && m_nativeHandsCS));
 #endif
 
 	// Constant buffer
@@ -3057,6 +3148,7 @@ bool ASWProvider::CreateStagingTextures(ID3D11Device* device)
 void ASWProvider::ReleaseStagingTextures()
 {
     m_repairQueue.Reset();
+    m_targetQueue.Reset();
 	ReleaseAFWCaptureResources();
 	if (m_srvStereoOwnership) {
 		m_srvStereoOwnership->Release();
@@ -3663,8 +3755,9 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
     int currentEye, int historySlot, int historyEye, int outputEye,
     ID3D11DeviceContext* ctx,
     const XrPosef& targetPose, const XrFovf& targetFov,
-    const WarpConstants& warpConstants, bool repairDemandReady)
+    const WarpConstants& warpConstants, bool repairDemandReady, bool legacyQueue, bool& targetQueueReady)
 {
+    targetQueueReady=false;
 	if (!ctx || currentSlot < 0
 	    || currentSlot >= static_cast<int>(kCacheSlotCount)
 	    || historySlot < 0
@@ -3815,15 +3908,26 @@ bool ASWProvider::ApplyStereoForwardReprojection(int currentSlot,
     queued=queued && fabsf(stereo.targetFovTanRight-stereo.targetFovTanLeft)>.001f
         && fabsf(stereo.targetFovTanDown-stereo.targetFovTanUp)>.001f;
     {afw_runtime::Scope timing(afw_runtime::StereoDepth);
-        if(queued)m_repairQueue.Dispatch(ctx,m_buildRepairQueueCS,m_queuedDepthCS);
+        if(queued)m_repairQueue.Dispatch(ctx,m_buildRepairQueueCS,
+            legacyQueue?nullptr:m_buildQueueArgsCS,legacyQueue?m_legacyQueuedDepthCS:m_queuedDepthCS);
         else {ctx->CSSetShader(m_stereoScatterDepthCS,nullptr,0);ctx->Dispatch(groupsX,groupsY,1);}}
     static uint32_t queueLogs=0,lastQueuePhase=UINT32_MAX;static int lastQueued=-1;
     const auto queuePhase=afw_runtime::repairBenchmarkPhase.load();
     if(++queueLogs<=4 || queueLogs%600==0 || lastQueued!=int(queued) || lastQueuePhase!=queuePhase)
-        OOVR_LOGF("AFW RepairQueue V90 eye=%d active=%u phase=%u groups=%u; exact conservative repair",outputEye,unsigned(queued),queuePhase,groupsX*groupsY);
+        OOVR_LOGF("AFW RepairQueue eye=%d active=%u legacy1D=%u phase=%u groups=%u; exact conservative repair",outputEye,unsigned(queued),unsigned(legacyQueue),queuePhase,groupsX*groupsY);
     lastQueued=int(queued);lastQueuePhase=queuePhase;
-	ctx->CSSetShader(m_stereoScatterColorCS, nullptr, 0);
-	{afw_runtime::Scope timing(afw_runtime::StereoColor);ctx->Dispatch(groupsX, groupsY, 1);}
+    // The initial world pass finished valid native hands and marked ALL
+    // unresolved pixels, including native-hand tuples that could not be used.
+    // Stereo repair can only make a hole valid; it cannot create a new hole.
+    // Reuse that conservative target list for both color and final hand/fill
+    // work, including stale silhouettes and gaps outside the current hands.
+    targetQueueReady=queued && !legacyQueue && m_buildTargetQueueCS && m_queuedColorCS && m_nativeHandsCS
+        && m_targetQueue.Prepare(m_device,m_eyeWidth,m_eyeHeight);
+    {afw_runtime::Scope timing(afw_runtime::StereoColor);
+        if(targetQueueReady){
+            m_targetQueue.Build(ctx,m_buildTargetQueueCS,m_buildQueueArgsCS,m_repairQueue.DemandSRV());
+            m_targetQueue.Run(ctx,m_queuedColorCS);
+        }else{ctx->CSSetShader(m_stereoScatterColorCS,nullptr,0);ctx->Dispatch(groupsX,groupsY,1);}}
 
 	if (bodyMotionActive && warpConstants.playerMaskPadding[0] < .5f) {
 		// The moving world pass deliberately clears the stale previous-eye body
@@ -4205,9 +4309,11 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
         && !afw_runtime::denseRepairBenchmarkOverride.load()
         && !oovr_global_configuration.ASWCaptureEnabled()
         && m_depthWidth==m_eyeWidth && m_depthHeight==m_eyeHeight
-        && m_nativeWorldDemandCS && m_buildRepairQueueCS && m_queuedDepthCS
+        && m_nativeWorldDemandCS && m_buildRepairQueueCS && m_queuedDepthCS && m_buildQueueArgsCS
         && m_repairQueue.Prepare(m_device,m_eyeWidth,m_eyeHeight);
-    ctx->CSSetShader(repairDemandReady?m_nativeWorldDemandCS:nativeWorld?m_nativeWorldCS:m_warpCS,nullptr,0);
+    const bool legacyQueue=repairDemandReady && afw_repair::Queue::GroupCount(m_eyeWidth,m_eyeHeight)<=65535
+        && m_legacyWorldDemandCS && m_legacyQueuedDepthCS;
+    ctx->CSSetShader(repairDemandReady?(legacyQueue?m_legacyWorldDemandCS:m_nativeWorldDemandCS):nativeWorld?m_nativeWorldCS:m_warpCS,nullptr,0);
 	if (nativeWorld && !(m_nativeWorldLoggedEyes & (1u << outputEye))) {
 		m_nativeWorldLoggedEyes |= 1u << outputEye;
 		OOVR_LOGF("AFW native world V75 eye=%d specialized=1", outputEye);
@@ -4333,10 +4439,11 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 	// depth ownership; uncovered target pixels retain the same-eye temporal warp
 	// produced above. Keep diagnostic display modes untouched.
 	bool stereoApplied = false;
+    bool targetQueueReady = false;
 	if (stereoAvailable && cb.debugMode < 0.5f) {
 		stereoApplied = ApplyStereoForwardReprojection(nativeTargetSlot, guideEye,
 		        sourceSlot, sourceEye, outputEye, ctx, targetPose, targetFov,
-		        cb, repairDemandReady);
+		        cb, repairDemandReady, legacyQueue, targetQueueReady);
 		if (!stereoApplied) {
 			static uint32_t s_stereoScatterFailures = 0;
 			if (s_stereoScatterFailures++ < 8)
@@ -4354,11 +4461,13 @@ bool ASWProvider::WarpFrameFromSource(int sourceSlot, int sourceEye, int outputE
 
 	if(nativeHands && cb.debugMode<.5f){
 		afw_runtime::Scope nativeTiming(afw_runtime::NativeHands);
+		cb.cameraMode=targetQueueReady?-1.0f:0.0f;
 		if(FAILED(ctx->Map(m_constantBuffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
 		memcpy(mapped.pData,&cb,sizeof(cb));ctx->Unmap(m_constantBuffer,0);
 		ctx->CSSetShader(m_nativeHandsCS,nullptr,0);ctx->CSSetConstantBuffers(0,1,&m_constantBuffer);
 		ctx->CSSetShaderResources(0,13,srvs);ctx->CSSetUnorderedAccessViews(0,4,uavs,nullptr);
-		ctx->Dispatch(groupsX,groupsY,1);
+		if(targetQueueReady)m_targetQueue.Run(ctx,m_nativeHandsCS);
+        else ctx->Dispatch(groupsX,groupsY,1);
 		ctx->CSSetShaderResources(0,13,nullSRVs);ctx->CSSetUnorderedAccessViews(0,4,nullUAVs,nullptr);
 		ctx->CSSetShader(nullptr,nullptr,0);
 		static uint64_t handCompositeCount=0;
@@ -4588,6 +4697,11 @@ void ASWProvider::Shutdown()
     if(m_nativeWorldDemandCS){m_nativeWorldDemandCS->Release();m_nativeWorldDemandCS=nullptr;}
     if(m_buildRepairQueueCS){m_buildRepairQueueCS->Release();m_buildRepairQueueCS=nullptr;}
     if(m_queuedDepthCS){m_queuedDepthCS->Release();m_queuedDepthCS=nullptr;}
+    if(m_legacyWorldDemandCS){m_legacyWorldDemandCS->Release();m_legacyWorldDemandCS=nullptr;}
+    if(m_legacyQueuedDepthCS){m_legacyQueuedDepthCS->Release();m_legacyQueuedDepthCS=nullptr;}
+    if(m_buildQueueArgsCS){m_buildQueueArgsCS->Release();m_buildQueueArgsCS=nullptr;}
+    if(m_buildTargetQueueCS){m_buildTargetQueueCS->Release();m_buildTargetQueueCS=nullptr;}
+    if(m_queuedColorCS){m_queuedColorCS->Release();m_queuedColorCS=nullptr;}
 	m_nativeWorldLoggedEyes = 0;
 	if (m_device) { m_device->Release(); m_device = nullptr; }
 

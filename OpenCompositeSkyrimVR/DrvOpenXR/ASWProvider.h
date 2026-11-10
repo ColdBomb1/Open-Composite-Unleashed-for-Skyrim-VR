@@ -331,7 +331,7 @@ private:
 	bool ApplyStereoForwardReprojection(int currentSlot, int currentEye,
 	    int historySlot, int historyEye, int outputEye, ID3D11DeviceContext* ctx,
 	    const XrPosef& targetPose, const XrFovf& targetFov,
-	    const WarpConstants& warpConstants, bool repairDemandReady);
+	    const WarpConstants& warpConstants, bool repairDemandReady, bool legacyQueue, bool& targetQueueReady);
 	void CaptureAFWDiagnostics(int sourceSlot, int sourceEye, int outputEye,
 	    int nativeTargetSlot, ID3D11DeviceContext* ctx,
 	    const XrPosef& targetPose, const XrFovf& targetFov,
@@ -385,9 +385,15 @@ private:
 	ID3D11ComputeShader* m_warpCS = nullptr;
 	ID3D11ComputeShader* m_nativeWorldCS = nullptr;
     ID3D11ComputeShader* m_nativeWorldDemandCS = nullptr;
+    ID3D11ComputeShader* m_legacyWorldDemandCS = nullptr;
+    ID3D11ComputeShader* m_legacyQueuedDepthCS = nullptr;
     ID3D11ComputeShader* m_buildRepairQueueCS = nullptr;
     ID3D11ComputeShader* m_queuedDepthCS = nullptr;
+    ID3D11ComputeShader* m_buildQueueArgsCS = nullptr;
+    ID3D11ComputeShader* m_buildTargetQueueCS = nullptr;
+    ID3D11ComputeShader* m_queuedColorCS = nullptr;
     afw_repair::Queue m_repairQueue;
+    afw_repair::Queue m_targetQueue;
 	uint32_t m_nativeWorldLoggedEyes = 0;
 	ID3D11ComputeShader* m_stereoScatterDepthCS = nullptr;
 	ID3D11ComputeShader* m_stereoScatterColorCS = nullptr;
@@ -529,7 +535,7 @@ private:
 		float guideMode;           // >0.5 when t1 is current-other-eye MV and t4 is history MV
 		float yawMvScale;          // extrapolation calibrated for steady thumbstick yaw
 		float yawMode;             // >0.5 selects camera-first world/raw near MV for thumbstick yaw
-		float cameraMode;          // >0.5 uses exact RSS clip-to-clip camera motion
+		float cameraMode;          // >0.5 RSS motion; < -0.5 final native pass uses target work queue
 		float cameraMvAvailable;   // 0: absent; 1: camera only; 2: camera + game history MV
 		float currentClipToClip[16]; // current target generation -> source generation
 		float sourceClipToClip[16];  // source generation -> preceding generation

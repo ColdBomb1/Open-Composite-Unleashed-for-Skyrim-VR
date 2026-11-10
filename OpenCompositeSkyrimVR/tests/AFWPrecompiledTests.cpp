@@ -11,6 +11,11 @@ int main(int argc,char**argv)try{
         {"s_warpShaderHLSL","CSNativeWorldDemand",afw_precompiled::repair_demand,sizeof(afw_precompiled::repair_demand)},
         {"s_stereoScatterShaderHLSL","CSBuildRepairQueue",afw_precompiled::repair_queue,sizeof(afw_precompiled::repair_queue)},
         {"s_stereoScatterShaderHLSL","CSQueuedDepth",afw_precompiled::queued_depth,sizeof(afw_precompiled::queued_depth)},
+        {"s_warpShaderHLSL","CSNativeWorldLegacyDemand",afw_precompiled::legacy_demand,sizeof(afw_precompiled::legacy_demand)},
+        {"s_stereoScatterShaderHLSL","CSQueuedDepthLegacy",afw_precompiled::legacy_queued_depth,sizeof(afw_precompiled::legacy_queued_depth)},
+        {"s_stereoScatterShaderHLSL","CSBuildQueueArgs",afw_precompiled::queue_args,sizeof(afw_precompiled::queue_args)},
+        {"s_stereoScatterShaderHLSL","CSBuildTargetQueue",afw_precompiled::target_queue,sizeof(afw_precompiled::target_queue)},
+        {"s_stereoScatterShaderHLSL","CSQueuedColor",afw_precompiled::queued_color,sizeof(afw_precompiled::queued_color)},
 
         {"s_warpShaderHLSL","CSMain",afw_precompiled::warp,sizeof(afw_precompiled::warp)},
         {"s_warpShaderHLSL","CSNativeWorld",afw_precompiled::native_world,sizeof(afw_precompiled::native_world)},
@@ -38,6 +43,6 @@ int main(int argc,char**argv)try{
             auto* m=reinterpret_cast<D3D11_MESSAGE*>(b.data());Check(messages->GetMessage(i,m,&n));
             if(m->Severity<=D3D11_MESSAGE_SEVERITY_WARNING)throw std::runtime_error(m->pDescription);}
     }
-    std::cout<<"PASS 11 byte-identical release shaders ("<<bytes<<" bytes); hardware and WARP debug creation\n";
+    std::cout<<"PASS "<<(sizeof(entries)/sizeof(entries[0]))<<" byte-identical release shaders ("<<bytes<<" bytes); hardware and WARP debug creation\n";
     return 0;
 }catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}

@@ -66,6 +66,7 @@ int main(int argc,char** argv)try{
     candidateSource=production?productionStereo:candidateSource+extension;if(fusedDemand&&!production)candidateSource="#define DEMAND_WIDTH 8\n"+candidateSource;
     auto gather=Build(dev.Get(),candidateSource,queuedRepair?"CSQueuedDepth":tiledRepair?"CSTiledDepth":inverseRepair?"CSInverseDepth":"CSCurrentFirst");
     Kernel buildQueue;if(queuedRepair)buildQueue=Build(dev.Get(),candidateSource,"CSBuildRepairQueue");
+    Kernel queueArguments;if(queuedRepair&&production)queueArguments=Build(dev.Get(),candidateSource,"CSBuildQueueArgs");
     Kernel demand;if(tiledRepair&&!production)demand=Build(dev.Get(),candidateSource,"CSRepairDemand");
     Kernel fusedHistory;
     if(production){Check(fusedDemand,"production replay requires fused mode");fusedHistory=Build(dev.Get(),productionWarp,"CSNativeWorldDemand");}
@@ -147,7 +148,7 @@ int main(int argc,char** argv)try{
                         ctx->UpdateSubresource(cb.Get(),0,nullptr,sc.data(),0,0);
                         auto* b=cb.Get();auto* sam=sampler.Get();ctx->CSSetConstantBuffers(0,1,&b);ctx->CSSetSamplers(0,1,&sam);
                         ctx->CSSetShaderResources(0,10,ss);ctx->CSSetUnorderedAccessViews(0,3,su,nullptr);
-                        productionQueue.Dispatch(ctx.Get(),buildQueue.cs.Get(),gather.cs.Get());
+                        productionQueue.Dispatch(ctx.Get(),buildQueue.cs.Get(),queueArguments.cs.Get(),gather.cs.Get());
                         ID3D11ShaderResourceView* ns[12]{};ID3D11UnorderedAccessView* nu[5]{};
                         ctx->CSSetShaderResources(0,12,ns);ctx->CSSetUnorderedAccessViews(0,5,nu,nullptr);
                     }else{

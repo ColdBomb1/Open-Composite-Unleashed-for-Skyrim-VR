@@ -349,6 +349,8 @@ target_link_libraries(OCUAFWLateColorCaptureTests PRIVATE d3d11 dxgi)
 
 add_executable(OCUAFWRepairQueueTests EXCLUDE_FROM_ALL "../../OpenCompositeSkyrimVR/tests/AFWRepairQueueTests.cpp")
 target_link_libraries(OCUAFWRepairQueueTests PRIVATE d3d11 dxgi d3dcompiler)
+add_executable(OCUAFWWorkQueueTests EXCLUDE_FROM_ALL "../../OpenCompositeSkyrimVR/tests/AFWWorkQueueTests.cpp")
+target_link_libraries(OCUAFWWorkQueueTests PRIVATE d3d11 dxgi d3dcompiler)
 
 add_executable(OCUAFWPostAuditTests EXCLUDE_FROM_ALL tests/AFWPostAuditTests.cpp)
 target_link_libraries(OCUAFWPostAuditTests PRIVATE d3d11 d3dcompiler dxgi minhook_skse)

@@ -19,6 +19,7 @@ scripts/
 !/OpenCompositeSkyrimVR/scripts/
 /OpenCompositeSkyrimVR/scripts/*
 !/OpenCompositeSkyrimVR/scripts/VerifyUserPackage.py
+!/OpenCompositeSkyrimVR/scripts/precompile_afw.py
 
 # Published executables
 *.exe
