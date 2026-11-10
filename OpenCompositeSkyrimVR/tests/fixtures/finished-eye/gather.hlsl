@@ -45,6 +45,14 @@ cbuffer HistoryVisibility : register(b3) {
     uint validateHistory, visibilityPadding;
     row_major float4x4 currentCameraToPrevious;
 };
+bool RealVisibilityTap(int2 p) {
+#ifdef AFW_CURRENT_BORDER_VISIBILITY
+    uint guard=visibilityPadding>>8;
+    return all(p>=int(guard))&&all(p<int2(realSourceDimensions)-int(guard));
+#else
+    return all(p>=0)&&all(p<int2(realSourceDimensions));
+#endif
+}
 bool CurrentAllowsHistory(float2 uv,float z) {
     if(!historical||!validateHistory)return true;
     float distance=z==1?1:realNear*realFar/(realFar-z*(realFar-realNear));
@@ -67,12 +75,12 @@ bool CurrentAllowsHistory(float2 uv,float z) {
     // the current stereo fallback), never the static projection of old color.
     // Established current water reconstruction stays authoritative when present.
     {
-        if(!visibilityPadding)return false;
+        if(!(visibilityPadding&1))return false;
         int2 base=int2(floor(lookup*realSourceDimensions-.5));
         [unroll]for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
             // As with a wholly out-of-view lookup, a tap outside the real eye
             // is missing evidence, not evidence against valid target history.
-            int2 q=base+int2(x,y);if(any(q<0)||any(q>=int2(realSourceDimensions)))continue;
+            int2 q=base+int2(x,y);if(!RealVisibilityTap(q))continue;
             float observed=realSourceDepth[q];float2 game=realSourceMotion[q];
             // A nearer occluder hides this old background from the real eye;
             // it does not prove the background disappeared from the target.
@@ -88,18 +96,25 @@ bool CurrentAllowsHistory(float2 uv,float z) {
     }
 #endif
     float2 pixel=lookup*realSourceDimensions-.5,f=frac(pixel);int2 base=int2(floor(pixel));
-    float support=0,tolerance=2.3841858e-7+.01*max(1-expected,0);
+    float support=0,available=0,tolerance=2.3841858e-7+.01*max(1-expected,0);
     [unroll]for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
-        int2 q=base+int2(x,y);if(any(q<0)||any(q>=int2(realSourceDimensions)))continue;
+        int2 q=base+int2(x,y);if(!RealVisibilityTap(q))continue;
+        float weight=(x?f.x:1-f.x)*(y?f.y:1-f.y);available+=weight;
         float observed=realSourceDepth[q];
         if(ValidDepth(observed)&&observed<=expected+tolerance)
-            support+=(x?f.x:1-f.x)*(y?f.y:1-f.y);
+            support+=weight;
     }
+#ifdef AFW_CURRENT_BORDER_VISIBILITY
+    // Missing/guarded current samples cannot disprove already validated old
+    // target-eye history. Normalize only over current evidence that is usable.
+    if(available<=1e-6||support>=.5*available)return true;
+#else
     if(support>=.5)return true;
+#endif
     // A coherent sloping plane can place more than half of a bilinear
     // footprint behind this exact ray. Compare the interpolated plane, rather
     // than interpreting its farther neighboring row as disappearing geometry.
-    if(z<1&&all(base-1>=0)&&all(base+2<int2(realSourceDimensions))){
+    if(z<1&&RealVisibilityTap(base-1)&&RealVisibilityTap(base+2)){
         float anchor=realSourceDepth[base];
         float2 slope=float2(realSourceDepth[base+int2(1,0)]-anchor,realSourceDepth[base+int2(0,1)]-anchor);
         bool planar=true;

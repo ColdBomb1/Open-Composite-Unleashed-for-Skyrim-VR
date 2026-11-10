@@ -1,11 +1,13 @@
 AFW continuous direct renderer candidate -- 2026-11-10
 ====================================================
 
-Status: implemented, offline validated and deployed for ONE ordinary gameplay
-comparison. No new headset result yet. Target >=1 ms end-to-end improvement
-over the user's 18 ms / 53 FPS AFW baseline, at unchanged SteamVR 3560 setting
-(actual recent render resources 3647x3647 per eye). Do not claim this target
-has been achieved from the offline results below.
+Status: tested in headset. User reported 16.8 ms / 57 FPS, versus 18 ms / 53 FPS
+for confirmed AFW, at unchanged SteamVR 3560 (actual 3647x3647 per eye).
+This is a reported 1.2 ms improvement, not a controlled GPU timing experiment.
+Direction-dependent peripheral bands and a later AFW shutdown were reported.
+Runtime confirmed finished_player_mixed_viewport after 10,943 generated frames.
+See AFW-Direct-Fixes-20261110.txt for the corrective candidate. The original
+deployment, logs, screenshots and confirmed baseline are preserved.
 
 Branch: codex/afw-direct-gameplay. The parent contains the archived work-queue
 experiment; its runtime DLL is NOT deployed or required by this candidate.

@@ -61,6 +61,16 @@ public:
             if(!manifest.contains("historyPrimaryResolve")||!manifest.contains("waterHistoryPrimary"))throw std::runtime_error("live_fused_resolve_contract");
             warp_.EnableWaterResolve(Load(manifest.at("waterFusedResolve")));
         }
+        if(manifest.value("playerDepthRanges",false)){
+            Ptr<ID3D11ShaderReflection> mask,color;D3D11_SHADER_BUFFER_DESC limits{},ranges{};D3D11_SHADER_INPUT_BIND_DESC binding{};
+            if(FAILED(D3DReflect(player[1].data(),player[1].size(),IID_PPV_ARGS(&mask)))||
+                FAILED(D3DReflect(player[2].data(),player[2].size(),IID_PPV_ARGS(&color)))||
+                FAILED(mask->GetConstantBufferByName("Limits")->GetDesc(&limits))||limits.Size!=32||
+                FAILED(color->GetConstantBufferByName("HistoricalDepthRanges")->GetDesc(&ranges))||ranges.Size!=sizeof(afw_finished_player::DepthRanges)||
+                FAILED(color->GetResourceBindingDescByName("HistoricalDepthRanges",&binding))||binding.BindPoint!=1)
+                throw std::runtime_error("live_player_depth_range_contract");
+            player_.EnableDepthRanges();
+        }
         warp_.Enable(std::move(world));player_.Enable(std::move(player),Load(manifest.at("background")));
         player_.EnableEdge(Load(manifest.at("edgeCompose")),Load(manifest.at("edgeBackground")));
         if(manifest.contains("finalComposePacked")){
@@ -268,7 +278,7 @@ public:
         ++completed_;history_+=report.value("historyUsed",false);return packed_.Get();
     }
     JSON Report()const{return {{"enabled",enabled_},{"prepared",prepared_},{"ready",Ready()},{"failure",failure_},
-        {"completed",completed_},{"historyUsed",history_},{"retainedPlayerDraws",playerDraws_},{"worldBoundarySeen",observedWorld_},
+        {"completed",completed_},{"historyUsed",history_},{"retainedPlayerDraws",playerDraws_},{"mixedPlayerDepthFrames",player_.MixedDepthFrames()},{"worldBoundarySeen",observedWorld_},
         {"cameraReady",camera_.Ready()},{"camera",camera_.Report()},{"storageAllocations",storage_->Allocations()},
         {"sceneInputs","selected real-eye postprocessed world, depth, motion; no native partner scene"},
         {"uiPolicy","stereo producer preserved; snapshot at native UI composite; target world occlusion not yet certified"},

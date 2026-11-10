@@ -32,7 +32,7 @@ public:
         if(FAILED(d->CreateVertexShader(vertex.data,vertex.size,nullptr,&vertex_))||FAILED(d->CreatePixelShader(pixel.data,pixel.size,nullptr,&pixel_))||
             FAILED(d->CreateInputLayout(elements,2,vertex.data,vertex.size,&layout_)))return Fail("shaders");
         D3D11_BUFFER_DESC cb{};cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.ByteWidth=sizeof(Projection);
-        if(FAILED(d->CreateBuffer(&cb,nullptr,&projection_)))return Fail("constants");cb.ByteWidth=16;
+        if(FAILED(d->CreateBuffer(&cb,nullptr,&projection_)))return Fail("constants");cb.ByteWidth=32;
         if(FAILED(d->CreateBuffer(&cb,nullptr,&limits_)))return Fail("constants");
         D3D11_TEXTURE2D_DESC t{};t.Width=w;t.Height=h;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
         t.Format=DXGI_FORMAT_R8_UINT;t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
@@ -58,6 +58,7 @@ public:
         D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);
         if(desc.Width!=width_||desc.Height!=height_||desc.MipLevels!=1||desc.ArraySize!=1||desc.SampleDesc.Count!=1)return Fail("source_extent");
         for(UINT i=0;i<count;++i){const auto& draw=draws[i];
+            if(!draw.rangeIndex||draw.rangeIndex>48)return Fail("range_index");
             if(!draw.vertices||!draw.raster||!draw.count||draw.count%3||draw.offset%32||!std::isfinite(draw.minDepth)||!std::isfinite(draw.maxDepth)||draw.minDepth<0||draw.maxDepth>1||draw.minDepth>=draw.maxDepth)return Fail("draw_layout");
             draw.vertices->GetDevice(&owner);if(owner!=device_)return Fail("draw_device");draw.raster->GetDevice(&owner);if(owner!=device_)return Fail("raster_device");
             D3D11_BUFFER_DESC b{};draw.vertices->GetDesc(&b);if(!(b.BindFlags&D3D11_BIND_VERTEX_BUFFER)||uint64_t(draw.offset)+uint64_t(draw.count)*32>b.ByteWidth)return Fail("draw_bounds");
@@ -70,9 +71,9 @@ public:
         context_->VSSetShader(vertex_.Get(),nullptr,0);context_->PSSetShader(pixel_.Get(),nullptr,0);
         context_->UpdateSubresource(projection_.Get(),0,nullptr,&projection,0,0);context_->VSSetConstantBuffers(0,1,projection_.GetAddressOf());
         context_->PSSetShaderResources(0,1,&sourceDepth);context_->PSSetConstantBuffers(0,1,limits_.GetAddressOf());
-        struct Limits{UINT width,height;float minimum,maximum;};
+        struct Limits{UINT width,height;float minimum,maximum;UINT rangeIndex,padding[3]{};};
         for(UINT i=0;i<count;++i){const auto& draw=draws[i];UINT stride=32;auto* vb=draw.vertices;
-            const Limits limits{width_,height_,draw.minDepth,draw.maxDepth};context_->UpdateSubresource(limits_.Get(),0,nullptr,&limits,0,0);
+            const Limits limits{width_,height_,draw.minDepth,draw.maxDepth,draw.rangeIndex};context_->UpdateSubresource(limits_.Get(),0,nullptr,&limits,0,0);
             const D3D11_VIEWPORT vp{0,0,float(width_),float(height_),draw.minDepth,draw.maxDepth};context_->RSSetViewports(1,&vp);context_->RSSetState(draw.raster);
             context_->IASetVertexBuffers(0,1,&vb,&stride,&draw.offset);context_->Draw(draw.count,0);
         }

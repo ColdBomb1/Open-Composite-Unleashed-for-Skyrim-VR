@@ -14,6 +14,9 @@ Texture2D<uint> CurrentMask : register(t2);
 Texture2D<float4> HistoryColor : register(t3);
 Texture2D<float> HistoryDepth : register(t4);
 Texture2D<uint> HistoryMask : register(t5);
+#ifdef AFW_PLAYER_DEPTH_RANGES
+cbuffer HistoricalDepthRanges : register(b1) { float4 ranges[48]; };
+#endif
 
 float2 DepthGradient(float4 clip, float2 range) {
     float3 ndc = clip.xyz / clip.w;
@@ -46,10 +49,22 @@ bool SampleSurface(float4 clip, float2 gradient, bool history, out float3 color,
         int2 p = base + int2(x,y);
         float depth = history ? HistoryDepth.Load(int3(p,0)) : CurrentDepth.Load(int3(p,0));
         uint mask = history ? HistoryMask.Load(int3(p,0)) : CurrentMask.Load(int3(p,0));
+#ifdef AFW_PLAYER_DEPTH_RANGES
+        if(history){
+            if(mask==0||mask>48)continue;
+            range=ranges[mask-1].xy;
+            if(!all(isfinite(range))||range.x<0||range.y>1||range.y<=range.x)continue;
+        }
+        raw=range.x+ndc.z*(range.y-range.x);
+        tolerance=2.4e-7+Limits.z*max(infinity-ndc.z,0)*(range.y-range.x);
+        float2 rawGradient=gradient*(range.y-range.x);
+#else
+        float2 rawGradient=gradient;
+#endif
         // Compare the sampled pixel to the same triangle's depth at that pixel,
         // not to the depth at the center of the target pixel. Steep finger and
         // blade surfaces otherwise lose valid neighboring color samples.
-        float expected = raw + dot(gradient, float2(p)-pixel);
+        float expected = raw + dot(rawGradient, float2(p)-pixel);
         float weight = (x ? f.x : 1-f.x) * (y ? f.y : 1-f.y);
         if (mask != 0) maskSupport += weight;
         if (mask == 0 || abs(depth - expected) > tolerance) continue;
@@ -78,8 +93,13 @@ float4 Main(VertexOutput input) : SV_Target {
     float4 current = mul(CurrentVP, float4(input.currentPosition.xyz + CurrentOriginShift.xyz, 1));
     float4 previous = mul(HistoryVP, float4(input.previousPosition.xyz, 1));
     // Derivatives must be evaluated before divergent visibility/history tests.
+#ifdef AFW_PLAYER_DEPTH_RANGES
+    float2 currentGradient = DepthGradient(current, float2(0,1));
+    float2 previousGradient = DepthGradient(previous, float2(0,1));
+#else
     float2 currentGradient = DepthGradient(current, DepthRange.xy);
     float2 previousGradient = DepthGradient(previous, DepthRange.zw);
+#endif
     float3 rgb; uint reason;
 #ifdef AFW_PLAYER_DIAGNOSTICS
     uint oldReason;

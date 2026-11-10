@@ -19,6 +19,9 @@ class FinishedFramePlayer {
     FinishedFrameOutput::Lease currentLease_,previousLease_;
     std::vector<afw_finished_player::Draw> draws_;
     std::array<float,4> depthRange_{};
+    afw_finished_player::DepthRanges currentRanges_{},previousRanges_{};
+    bool depthRanges_=false;
+    uint64_t mixedRangeFrames_=0;
     bool enabled_=false,prepared_=false,sourceReady_=false,havePrevious_=false;
     UINT width_=0,height_=0,slot_=0,frame_=0,eye_=2;uint64_t generation_=0;
     struct Saved {JSON record;std::array<Ptr<ID3D11Texture2D>,4> planes;};
@@ -29,16 +32,19 @@ public:
     void EnableBackground(Bytes background){if(prepared_)throw std::runtime_error("background_already_prepared");backgroundCode_=std::move(background);}
     void EnableEdge(Bytes compose,Bytes background){if(prepared_)throw std::runtime_error("edge_already_prepared");edgeComposeCode_=std::move(compose);edgeBackgroundCode_=std::move(background);}
     void EnablePacked(Bytes compose){if(prepared_)throw std::runtime_error("packed_already_prepared");packedComposeCode_=std::move(compose);}
+    void EnableDepthRanges(){if(prepared_)throw std::runtime_error("ranges_already_prepared");depthRanges_=true;}
     bool Enabled()const{return enabled_;}
+    uint64_t MixedDepthFrames()const{return mixedRangeFrames_;}
     void Reset(){masks_={};player_={};current_={};previous_={};draws_.clear();saved_.clear();
         currentLease_.reset();previousLease_.reset();
-        width_=height_=slot_=0;prepared_=sourceReady_=havePrevious_=false;}
+        width_=height_=slot_=0;mixedRangeFrames_=0;prepared_=sourceReady_=havePrevious_=false;}
     bool Prepare(ID3D11DeviceContext* c,UINT w,UINT h){
         if(prepared_&&w==width_&&h==height_)return true;
         Reset();if(!enabled_||!c)return false;Ptr<ID3D11Device> d;c->GetDevice(&d);
         afw_finished_player::Programs p{{codes_[0].data(),codes_[0].size()},{codes_[2].data(),codes_[2].size()},{codes_[3].data(),codes_[3].size()},{backgroundCode_.data(),backgroundCode_.size()}};
         p.edgeCompose={edgeComposeCode_.data(),edgeComposeCode_.size()};p.edgeBackground={edgeBackgroundCode_.data(),edgeBackgroundCode_.size()};
         p.packedCompose={packedComposeCode_.data(),packedComposeCode_.size()};
+        p.depthRanges=depthRanges_;
         for(auto& mask:masks_)if(!mask.Prepare(d.Get(),p.vertex,{codes_[1].data(),codes_[1].size()},w,h))return false;
         if(!player_.Prepare(d.Get(),p,w,h,w,h))return false;
         width_=w;height_=h;prepared_=true;return true;
@@ -60,7 +66,15 @@ public:
         if(!current_[0]||!current_[1])throw std::runtime_error("finished_player_source_planes");
         draws_=geometry.Draws(frame_,generation_,eye_);
         const auto range=camera.DepthRange();depthRange_={range[0],range[1],havePrevious_?depthRange_[0]:range[0],havePrevious_?depthRange_[1]:range[1]};
-        if(!draws_.empty()){
+        currentRanges_={};
+        if(depthRanges_){
+            // Encode the producing draw's depth range in the existing mask.
+            // Previous positions sample the previous mask/table, independent
+            // of draw order or a viewport change between physical-eye frames.
+            if(draws_.size()>currentRanges_.size())throw std::runtime_error("finished_player_range_count");
+            for(size_t i=0;i<draws_.size();++i){auto& draw=draws_[i];draw.rangeIndex=UINT(i+1);
+                currentRanges_[i]={draw.minDepth,draw.maxDepth,0,0};}
+        }else if(!draws_.empty()){
             depthRange_[0]=draws_[0].minDepth;depthRange_[1]=draws_[0].maxDepth;
             for(const auto& draw:draws_)if(draw.minDepth!=depthRange_[0]||draw.maxDepth!=depthRange_[1])throw std::runtime_error("finished_player_mixed_viewport");
         }
@@ -69,6 +83,8 @@ public:
         for(UINT y=0;y<4;++y)for(UINT x=0;x<4;++x)projection.values[y*4+x]=cameras_[eye_].vp[x*4+y];
         if(!masks_[slot_].Execute(projection,draws_.data(),UINT(draws_.size()),current_[1].Get()))
             throw std::runtime_error(std::string("finished_player_mask:")+masks_[slot_].Failure());
+        if(!draws_.empty()&&std::any_of(draws_.begin(),draws_.end(),[&](const auto& draw){
+            return draw.minDepth!=draws_[0].minDepth||draw.maxDepth!=draws_[0].maxDepth;}))++mixedRangeFrames_;
         sourceReady_=true;return masks_[slot_].Image()->srv.Get();
     }
     JSON Complete(ID3D11DeviceContext* c,const afw_finished_world::Plane* world,const afw_finished_world::Plane* depth,bool keep,int64_t historyInterval=60000000000ll,float maxJitterPixels=0,const afw_finished_world::EdgeEvidence* edge=nullptr,const afw_finished_player::PackedTarget* packed=nullptr){
@@ -80,7 +96,7 @@ public:
         crop.ui=0; // Target-eye UI is a later, separately owned layer.
         const afw_finished_world::Images source{current_[1].Get(),current_[0].Get(),masks_[slot_].Image()->srv.Get()};
         const afw_finished_world::Images history{previous_[1].Get(),previous_[0].Get(),havePrevious_?masks_[1-slot_].Image()->srv.Get():nullptr};
-        if(!player_.Execute(projection,params,crop,draws_.data(),UINT(draws_.size()),source,havePrevious_?&history:nullptr,world->srv.Get(),depth->srv.Get(),nullptr,edge,packed))
+        if(!player_.Execute(projection,params,crop,draws_.data(),UINT(draws_.size()),source,havePrevious_?&history:nullptr,world->srv.Get(),depth->srv.Get(),nullptr,edge,packed,depthRanges_?&previousRanges_:nullptr))
             throw std::runtime_error(std::string("finished_player_reconstruct:")+player_.Failure());
         JSON record={{"event","finished_frame_player"},{"frame",frame_},{"generation",generation_},{"sourceEye",eye_},{"targetEye",1-eye_},
             {"width",width_},{"height",height_},{"draws",draws_.size()},{"historyUsed",bool(params.history)},{"ready",true},
@@ -94,7 +110,7 @@ public:
                 if(FAILED(d->CreateTexture2D(&desc,nullptr,&saved.planes[i])))throw std::runtime_error("finished_player_snapshot");
                 c->CopyResource(saved.planes[i].Get(),planes[i]->texture.Get());}saved_.push_back(std::move(saved));
         }
-        previous_=current_;previousLease_=std::move(currentLease_);previousCamera_=cameras_[eye_];havePrevious_=true;sourceReady_=false;slot_=1-slot_;return record;
+        previous_=current_;previousLease_=std::move(currentLease_);previousCamera_=cameras_[eye_];previousRanges_=currentRanges_;havePrevious_=true;sourceReady_=false;slot_=1-slot_;return record;
     }
     const afw_finished_world::Plane* Color()const{return player_.Color();}
     const afw_finished_world::Plane* Depth()const{return player_.Depth();}

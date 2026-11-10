@@ -235,6 +235,9 @@ public:
             history->nearZ!=current.nearZ||history->farZ!=current.farZ||history->targetInfinity!=current.targetInfinity||
             !std::equal(current.target,current.target+4,history->target)))return Fail("history_inputs");
         current.historical=0;Visibility disabled{},visibility{};
+        // Low bits describe optional history evidence; high bits identify the
+        // current real source's excluded border (not the old source's grid).
+        visibility.padding=current.border<<8;
         visibility.targetViewToRealView=currentInverse;
         std::copy_n(current.source,4,visibility.source);std::copy_n(current.target,4,visibility.target);
         visibility.width=current.sourceWidth;visibility.height=current.sourceHeight;
@@ -244,7 +247,7 @@ public:
                 !View(primary->player,current.sourceWidth,current.sourceHeight,DXGI_FORMAT_R8_UINT)||
                 !View(primary->water,current.sourceWidth,current.sourceHeight,DXGI_FORMAT_R8G8B8A8_UNORM))return Fail("primary_inputs");
             for(float f:primary->cameraToPrevious)if(!std::isfinite(f))return Fail("primary_camera");
-            visibility.padding=1;visibility.currentCameraToPrevious=primary->cameraToPrevious;
+            visibility.padding|=1;visibility.currentCameraToPrevious=primary->cameraToPrevious;
             if(primary->historyWater||primary->materialMotion){
                 if(!history||!primary->historyFirst||
                     !View(primary->historyWater,history->sourceWidth,history->sourceHeight,DXGI_FORMAT_R8G8B8A8_UNORM)||

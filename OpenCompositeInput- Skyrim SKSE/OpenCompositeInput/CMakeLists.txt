@@ -16,6 +16,8 @@ add_executable(OCUAFWDirectStereoRuntimeTests EXCLUDE_FROM_ALL tests/AFWDirectSt
 target_link_libraries(OCUAFWDirectStereoRuntimeTests PRIVATE d3d11 d3dcompiler dxgi bcrypt minhook_skse nlohmann_json::nlohmann_json)
 add_executable(OCUAFWDirectStereoWarpTests EXCLUDE_FROM_ALL tests/AFWDirectStereoWarpTests.cpp)
 target_link_libraries(OCUAFWDirectStereoWarpTests PRIVATE d3d11 d3dcompiler dxgi bcrypt minhook_skse nlohmann_json::nlohmann_json)
+add_executable(OCUAFWDirectStereoRegressionTests EXCLUDE_FROM_ALL tests/AFWDirectStereoRegressionTests.cpp)
+target_link_libraries(OCUAFWDirectStereoRegressionTests PRIVATE d3d11 d3dcompiler dxgi bcrypt minhook_skse nlohmann_json::nlohmann_json)
 
 # Force VR-only build for CommonLibSSE (no SE/AE)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)

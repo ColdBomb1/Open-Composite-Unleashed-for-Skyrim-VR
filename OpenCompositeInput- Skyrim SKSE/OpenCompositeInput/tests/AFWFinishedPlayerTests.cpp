@@ -36,8 +36,10 @@ int main(int argc,char** argv)try{
         auto root=std::filesystem::path(job.at("compileSource").get<std::string>());JSON manifest=JSON::array();
         for(auto [file,name,profile]:{std::array<const char*,3>{"player-geometry-stream.hlsl","vertex","vs_5_0"},
             {"player-geometry-mask.hlsl","mask","ps_5_0"},{"player-geometry-color.hlsl","color","ps_5_0"},{"player-geometry-composite.hlsl","compose","cs_5_0"},{"world-background.hlsl","background","cs_5_0"}}){
-            auto text=Read(root/(job.value("diagnostic",false)&&std::string(name)=="color"?"player-geometry-diagnostics.hlsl":file));Ptr<ID3DBlob> code,error;const D3D_SHADER_MACRO macros[]{{"AFW_COMPOSE_UI","1"},{"AFW_WORLD_BACKGROUND","1"},{"AFW_REPAIR_GAPS","1"},{nullptr,nullptr}};
-            Includes inc;inc.native=root;auto hr=D3DCompile(text.data(),text.size(),file,macros,&inc,"Main",profile,D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_PACK_MATRIX_ROW_MAJOR|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error);
+            auto text=Read(root/(job.value("diagnostic",false)&&std::string(name)=="color"?"player-geometry-diagnostics.hlsl":file));Ptr<ID3DBlob> code,error;
+            std::vector<D3D_SHADER_MACRO> macros{{"AFW_COMPOSE_UI","1"},{"AFW_WORLD_BACKGROUND","1"},{"AFW_REPAIR_GAPS","1"}};
+            if(job.value("playerDepthRanges",false))macros.push_back({"AFW_PLAYER_DEPTH_RANGES","1"});macros.push_back({nullptr,nullptr});
+            Includes inc;inc.native=root;auto hr=D3DCompile(text.data(),text.size(),file,macros.data(),&inc,"Main",profile,D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_PACK_MATRIX_ROW_MAJOR|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error);
             if(FAILED(hr)&&error)std::cerr<<static_cast<const char*>(error->GetBufferPointer());HR(hr,"compile player");
             auto bytes=Bytes(code.Get());ByteVector owned(bytes.begin(),bytes.end());auto path=std::filesystem::absolute(out/(std::string(name)+".dxbc"));Save(path,owned);
             afw_compact_shader::Digest hash{};Check(afw_compact_shader::Hash(owned,hash),"hash");manifest.push_back({{"entry",name},{"path",path.string()},{"sha256",afw_compact_shader::Hex(hash)}});

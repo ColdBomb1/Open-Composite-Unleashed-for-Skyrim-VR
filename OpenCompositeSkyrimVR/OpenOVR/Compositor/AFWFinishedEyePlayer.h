@@ -7,7 +7,8 @@ using afw_finished_world::Bytecode;
 using afw_finished_world::Images;
 using afw_finished_world::Plane;
 template<class T> using Ptr=afw_finished_world::Ptr<T>;
-struct Programs {Bytecode vertex,color,compose,background,edgeCompose,edgeBackground,packedCompose;};
+struct Programs {Bytecode vertex,color,compose,background,edgeCompose,edgeBackground,packedCompose;bool depthRanges=false;};
+using DepthRanges=std::array<std::array<float,4>,48>;
 struct Projection {std::array<float,24> values{};};
 struct ColorParameters {std::array<float,40> values{};uint32_t width=0,height=0,history=0,padding=0;std::array<float,4> depthRange{};};
 struct Crop {uint32_t x=0,y=0,width=0,height=0,sourceWidth=0,eye=0,ui=0,player=1;};
@@ -15,7 +16,7 @@ struct Crop {uint32_t x=0,y=0,width=0,height=0,sourceWidth=0,eye=0,ui=0,player=1
 // written. This final-output path intentionally has no intermediate depth.
 struct PackedTarget {ID3D11UnorderedAccessView* color=nullptr;ID3D11ShaderResourceView* ui=nullptr;uint32_t x=0;};
 struct PackedCrop {Crop crop;uint32_t uiSourceX=0,outputX=0,padding[2]{};};
-struct Draw {ID3D11Buffer* vertices=nullptr;ID3D11RasterizerState* raster=nullptr;uint32_t offset=0,count=0;float minDepth=0,maxDepth=1;};
+struct Draw {ID3D11Buffer* vertices=nullptr;ID3D11RasterizerState* raster=nullptr;uint32_t offset=0,count=0;float minDepth=0,maxDepth=1;uint32_t rangeIndex=1;};
 static_assert(sizeof(Projection)==96&&sizeof(ColorParameters)==192&&sizeof(Crop)==32&&sizeof(PackedCrop)==48);
 
 // Reproject retained animated positions and sample finished source colors.
@@ -29,14 +30,14 @@ class Player {
     Ptr<ID3D11PixelShader> color_;
     Ptr<ID3D11ComputeShader> compose_;
     Ptr<ID3D11InputLayout> layout_;
-    Ptr<ID3D11Buffer> projection_,parameters_,crop_;
+    Ptr<ID3D11Buffer> projection_,parameters_,crop_,ranges_;
     Ptr<ID3D11DepthStencilState> depthState_;
     Plane playerColor_,playerDepth_,resultColor_,resultDepth_;
     Background background_;
     Ptr<ID3D11RenderTargetView> rtv_;
     Ptr<ID3D11DepthStencilView> dsv_;
     uint32_t w_=0,h_=0,ow_=0,oh_=0;
-    bool prepared_=false,valid_=false,edgeEnabled_=false,packedEnabled_=false;
+    bool prepared_=false,valid_=false,edgeEnabled_=false,packedEnabled_=false,depthRanges_=false;
     const char* failure_="not_prepared";
     bool Fail(const char* why){valid_=false;failure_=why;return false;}
     bool Buffer(Ptr<ID3D11Buffer>& b,UINT size){b.Reset();D3D11_BUFFER_DESC d{};d.ByteWidth=size;d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
@@ -68,7 +69,7 @@ public:
     bool Prepare(ID3D11Device* device,const Programs& code,UINT w,UINT h,UINT ow,UINT oh){
         prepared_=valid_=false;
         if(!device||w<2||h<2||w>8192||h>16384||ow<2||oh<2||ow>w||oh>h||!code.vertex.data||!code.vertex.size||!code.color.data||!code.color.size||!code.compose.data||!code.compose.size)return Fail("setup");
-        device_=device;w_=w;h_=h;ow_=ow;oh_=oh;
+        device_=device;w_=w;h_=h;ow_=ow;oh_=oh;depthRanges_=code.depthRanges;
         edgeEnabled_=code.edgeCompose.data&&code.edgeCompose.size&&code.edgeBackground.data&&code.edgeBackground.size;
         if((code.edgeCompose.data||code.edgeCompose.size||code.edgeBackground.data||code.edgeBackground.size)&&!edgeEnabled_)return Fail("edge_shader_pair");
         if(edgeEnabled_&&(!code.background.data||!code.background.size||w!=ow||h!=oh))return Fail("edge_background_setup");
@@ -84,7 +85,7 @@ public:
         if(FAILED(device->CreateVertexShader(code.vertex.data,code.vertex.size,nullptr,&vertex_))||FAILED(device->CreatePixelShader(code.color.data,code.color.size,nullptr,&color_))||
             FAILED(device->CreateComputeShader(composition.data,composition.size,nullptr,&compose_))||FAILED(device->CreateInputLayout(elements,2,code.vertex.data,code.vertex.size,&layout_)))return Fail("shaders");
         resultColor_={};resultDepth_={};
-        if(!Buffer(projection_,sizeof(Projection))||!Buffer(parameters_,sizeof(ColorParameters))||!Buffer(crop_,sizeof(PackedCrop))||
+        if(!Buffer(projection_,sizeof(Projection))||!Buffer(parameters_,sizeof(ColorParameters))||!Buffer(crop_,sizeof(PackedCrop))||(depthRanges_&&!Buffer(ranges_,sizeof(DepthRanges)))||
             !Make(playerColor_,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_RENDER_TARGET)||!Make(playerDepth_,w,h,DXGI_FORMAT_R32_TYPELESS,D3D11_BIND_DEPTH_STENCIL)||
             (!packedEnabled_&&(!Make(resultColor_,ow,oh,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_UNORDERED_ACCESS)||!Make(resultDepth_,ow,oh,DXGI_FORMAT_R32_FLOAT,D3D11_BIND_UNORDERED_ACCESS))))return Fail("allocation");
         D3D11_DEPTH_STENCIL_VIEW_DESC zv{};zv.Format=DXGI_FORMAT_D32_FLOAT;zv.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
@@ -94,9 +95,11 @@ public:
         prepared_=true;failure_="not_executed";return true;
     }
     bool Execute(const Projection& projection,const ColorParameters& params,const Crop& crop,const Draw* draws,UINT count,const Images& current,const Images* history,
-        ID3D11ShaderResourceView* worldColor,ID3D11ShaderResourceView* worldDepth,ID3D11ShaderResourceView* ui=nullptr,const afw_finished_world::EdgeEvidence* edge=nullptr,const PackedTarget* packed=nullptr){
+        ID3D11ShaderResourceView* worldColor,ID3D11ShaderResourceView* worldDepth,ID3D11ShaderResourceView* ui=nullptr,const afw_finished_world::EdgeEvidence* edge=nullptr,const PackedTarget* packed=nullptr,const DepthRanges* historyRanges=nullptr){
         valid_=false;
         if(!prepared_)return Fail("not_prepared");
+        if(depthRanges_!=bool(historyRanges))return Fail("history_depth_range_contract");
+        if(historyRanges)for(const auto& range:*historyRanges)for(float v:range)if(!std::isfinite(v))return Fail("history_depth_range_value");
         if(packedEnabled_!=bool(packed)||(packed&&(!Target(*packed)||crop.ui||crop.x||crop.y)))return Fail("packed_target");
         if(crop.width!=ow_||crop.height!=oh_||crop.sourceWidth!=w_||uint64_t(crop.x)+ow_>w_||uint64_t(crop.y)+oh_>h_||crop.eye>1||crop.ui>1||crop.player>1||count>48||(count&&!draws)||(!crop.player&&count))return Fail("crop_or_draws");
         if(params.width!=w_||params.height!=h_||params.history>1||params.padding||params.values[38]<0||params.values[38]>.01f||params.values[39]<0||params.values[39]*2+2>=(std::min)(w_,h_))return Fail("parameters");
@@ -117,8 +120,14 @@ public:
         context_->UpdateSubresource(crop_.Get(),0,nullptr,&composition,0,0);context_->OMSetRenderTargets(1,rtv_.GetAddressOf(),dsv_.Get());context_->OMSetDepthStencilState(depthState_.Get(),0);
         context_->IASetInputLayout(layout_.Get());context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);context_->VSSetShader(vertex_.Get(),nullptr,0);context_->PSSetShader(color_.Get(),nullptr,0);
         context_->VSSetConstantBuffers(0,1,projection_.GetAddressOf());context_->PSSetConstantBuffers(0,1,parameters_.GetAddressOf());
+        if(depthRanges_){context_->UpdateSubresource(ranges_.Get(),0,nullptr,historyRanges,0,0);context_->PSSetConstantBuffers(1,1,ranges_.GetAddressOf());}
         ID3D11ShaderResourceView* source[]{current.color,current.depth,current.mask,params.history?history->color:nullptr,params.history?history->depth:nullptr,params.history?history->mask:nullptr};context_->PSSetShaderResources(0,6,source);
+        auto perDraw=params;
         for(UINT i=0;i<count;++i){const auto& item=draws[i];const UINT stride=32;auto* vertices=item.vertices;
+            if(depthRanges_&&(perDraw.depthRange[0]!=item.minDepth||perDraw.depthRange[1]!=item.maxDepth)){
+                perDraw.depthRange[0]=item.minDepth;perDraw.depthRange[1]=item.maxDepth;
+                context_->UpdateSubresource(parameters_.Get(),0,nullptr,&perDraw,0,0);
+            }
             context_->IASetVertexBuffers(0,1,&vertices,&stride,&item.offset);context_->RSSetState(item.raster);
             const D3D11_VIEWPORT vp{0,0,float(w_),float(h_),item.minDepth,item.maxDepth};context_->RSSetViewports(1,&vp);context_->Draw(item.count,0);}
         context_->ClearState();background_.Execute(context_.Get(),worldColor,worldDepth,edge);context_->ClearState();

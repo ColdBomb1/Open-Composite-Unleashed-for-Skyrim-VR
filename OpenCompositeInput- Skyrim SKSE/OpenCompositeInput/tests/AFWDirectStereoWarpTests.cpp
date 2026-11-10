@@ -31,8 +31,13 @@ int main(int argc,char** argv)try{
     Ptr<ID3D11Device> d;Ptr<ID3D11DeviceContext> c;HR(D3D11CreateDevice(nullptr,software?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE,
         nullptr,D3D11_CREATE_DEVICE_DEBUG,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c),"device");Ptr<ID3D11InfoQueue> info;HR(d.As(&info),"info");
     JSON nativeWaterTest;
-    UINT materialLayoutCases=0,finalLayoutCases=0;
+    UINT materialLayoutCases=0,finalLayoutCases=0,playerRangeCases=0;
     const auto materialManifest=JSON::parse(Read(argv[2]));
+    if(materialManifest.value("playerDepthRanges",false))for(UINT index:{1u,2u}){
+        auto wrong=materialManifest;wrong["player"][index]=wrong.at("player").at(3);bool rejected=false;
+        try{afw_direct::LiveWarp probe;probe.Enable(wrong);}catch(const std::runtime_error& e){rejected=std::string(e.what())=="live_player_depth_range_contract";}
+        Check(rejected,"mixed-depth capability requires paired shader layout");++playerRangeCases;
+    }
     if(materialManifest.contains("finalComposePacked"))for(const char* key:{"edgeCompose","uiComposePacked"}){
         auto wrong=materialManifest;wrong["finalComposePacked"]=wrong.at(key);bool rejected=false;
         try{afw_direct::LiveWarp probe;probe.Enable(wrong);}catch(const std::runtime_error& e){rejected=std::string(e.what())=="live_final_compose_contract";}
@@ -322,12 +327,19 @@ int main(int argc,char** argv)try{
         c->OMSetRenderTargets(1,rt.GetAddressOf(),dsv.Get());c->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,0.996f,0);
         afw_probe::ObservedDraw draw{.kind=afw_probe::ObservedDraw::Kind::Instanced,.original=(*reinterpret_cast<uintptr_t**>(c.Get()))[21],.count=3,.instances=2};
         for(UINT i=0;i<12;++i){
+            // Body/hands can use distinct ranges in one frame. Change both
+            // order and range over time, including after history re-priming.
+            if(continuous&&materialManifest.value("playerDepthRanges",false)){
+                auto range=v;range.MinDepth=(i+f)%3==0?.1f:0;range.MaxDepth=(i+f)%3==1?.1f:1;
+                c->RSSetViewports(1,&range);
+            }
             // The diagnostic SO replay must leave native attachments intact.
             std::vector<uint32_t> before,beforeDepth;if(paired&&f%150==0&&i==0){before=Pixels(d.Get(),c.Get(),final.Get());beforeDepth=Pixels(d.Get(),c.Get(),depth.Get());}
             if(!runtime.Draw(c.Get(),draw,true)){
                 if(!before.empty())Check(before==Pixels(d.Get(),c.Get(),final.Get())&&beforeDepth==Pixels(d.Get(),c.Get(),depth.Get()),"native-fed diagnostic never paints material or depth pixels");
                 draw.Replay(c.Get());}
         }
+        c->RSSetViewports(1,&v);
         c->ClearRenderTargetView(uiRT.Get(),emptyUI);c->OMSetRenderTargets(1,uiRT.GetAddressOf(),dsv.Get());c->OMSetDepthStencilState(uiDepthState.Get(),0);
         // Same qualified VS and world DSV as scene geometry: only destination
         // identity separates this UI producer from the reduced scene.
@@ -387,6 +399,7 @@ int main(int argc,char** argv)try{
     Check(integrated.at("warp").at("completed").get<unsigned>()>=720&&generated>0&&((paired||continuous)?blank==0:blank>0)&&nativePairs>360,"all output routes exercised");
     if(continuous){
         Check(integrated.at("kind")=="direct_continuous_gameplay"&&integrated.at("performanceBenchmark")==false&&integrated.at("samples").empty(),"gameplay has no benchmark collection");
+        if(materialManifest.value("playerDepthRanges",false))Check(integrated.at("warp").at("mixedPlayerDepthFrames").get<UINT>()>4000,"mixed player ranges remain active across continuous schedule");
         Check(integrated.at("gpuTimingQueriesAllocated")==false&&integrated.at("blankTextureAllocated")==false,"gameplay never allocates timing queries or blank partner");
         Check(integrated.at("lastFrame").at("handlerMs")==0&&integrated.at("epoch").get<unsigned>()>=3,"no per-draw clocks; requalified interruptions");
         Check(integratedBlurReplacements>0&&integrated.at("fullOutputVerticalBlurReplacements")==integratedBlurReplacements,"full-output blur preserved in continuous runtime");
@@ -455,6 +468,8 @@ int main(int argc,char** argv)try{
         {"phaseSpecializedWorld",integrated.at("warp").at("phaseSpecializedWorld")}});
     report["materialLayoutCases"]=materialLayoutCases;
     report["finalLayoutCases"]=finalLayoutCases;
+    report["playerDepthRangeLayoutCases"]=playerRangeCases;
+    report["mixedPlayerDepthRanges"]=continuous&&materialManifest.value("playerDepthRanges",false);
     report["continuousGameplayTest"]=continuous;
     report["integratedBlurReplacements"]=integratedBlurReplacements;
     report["gpuTimingQueriesAllocated"]=integrated.at("gpuTimingQueriesAllocated");

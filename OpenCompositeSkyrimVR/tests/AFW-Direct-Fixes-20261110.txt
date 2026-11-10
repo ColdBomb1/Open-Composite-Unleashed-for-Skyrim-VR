@@ -1,0 +1,135 @@
+AFW direct renderer: viewport and border corrections -- 2026-11-10
+================================================================
+
+The first continuous candidate achieved a user-reported 16.8 ms / 57 FPS,
+compared with the confirmed 18 ms / 53 FPS AFW baseline. The requested >=1 ms
+opportunity is therefore worth retaining while fixing its regressions. This
+is not a controlled timing measurement or proof that every scene improves.
+
+Reported run archived, including original screenshots and hashed logs, in:
+  SkyrimVR/AFW-Direct-Gameplay-20261110/run-20261110-121127
+Input log is truncated before the runtime report ends; use runtime counters
+to establish the shutdown, not the last timestamp in that log.
+
+Confirmed shutdown cause
+------------------------
+runtime.json records finished_player_mixed_viewport, phase 99, after 10,943
+generated frames and 10,615 uses of history. This is a latched native fallback,
+not an automatic benchmark cutoff. Mixed player draw viewport depth ranges
+were expressly unsupported by the old finished-player adapter.
+
+The new player path encodes each retained draw's range index in its existing
+R8_UINT source mask. A 48-entry table accompanies that source's lifetime.
+Current geometry uses each draw's actual viewport range; historical sampling
+uses the PREVIOUS source mask/table, independent of current draw order or
+range changes. Gradient and depth tolerances scale with the sampled range.
+The prior uniform-range path stays available for old shader manifests.
+
+Manifest playerDepthRanges=true is accepted only with the matching mask/color
+shader ABI. Existing geometry bounds, raster constraints, depth checks and
+history admission remain enforced. Unrelated errors still safely fall back
+to native stereo. mixedPlayerDepthFrames provides a small CPU status counter;
+there is no new GPU diagnostic or readback in gameplay.
+
+Direction-dependent bands: identified inconsistency and candidate correction
+---------------------------------------------------------------------------
+Current-source reconstruction excludes a 2% border. Its historical visibility
+check previously sampled those SAME excluded pixels as evidence that an old
+surface disappeared. It already accepted a wholly out-of-source projection as
+missing evidence. The result was inconsistent at the source-eye frustum edge,
+which can lie well inside the other eye's view because VR frusta differ.
+
+Pass the current source's actual guard size through spare bits of the existing
+visibility constants. Ignore its guarded taps for current motion/player/depth
+validation and normalize depth support over remaining usable taps. With no
+usable current evidence, retain history that passed all preceding historical
+source, motion and projection checks. Interior evidence remains authoritative.
+The planar fallback also requires its entire footprint inside the usable area.
+
+This reproduces and corrects a border rejection defect offline. The screenshot
+alone cannot prove it is the sole cause of the user's blurred strips. The next
+headset run must check the same viewing directions and disocclusion boundaries.
+No global history relaxation, fabricated color, resolution reduction or broad
+edge blur is added. Existing estimated-background fallback remains unchanged.
+
+Cost and scope
+--------------
+No new full-frame texture, reconstruction pass, shader dispatch, timing query,
+readback, overlay or capture. The player path adds one 768-byte constant buffer
+and updates existing constants when a draw's range changes. World visibility
+uses its existing constant buffer. Measured end-to-end cost still needs the
+next user run; do not promise that the 1.2 ms saving is exactly preserved.
+
+Only OpenCompositeInput and three packaged reconstruction shaders change.
+The direct geometry/lighting/post reduction architecture remains active. Core
+openvr_api.dll, its accepted thumbstick fix, CS DLL/shader integration, quality,
+resolution, DLSS/FSR controls and protected checkpoint files are unchanged.
+
+Offline validation
+------------------
+Release Input and tests build. Hardware RTX 4090 and WARP reference both pass:
+- 20 visibility cases per device: asymmetric frustum boundary at x=.78;
+  clear/far depth, motion, nonfinite motion and player ownership at each border;
+  nearer occluders; distinct current/history grids. 5,032 previously rejected
+  history pixels recovered, 27,984 interior rejections retained per device.
+- Mixed-depth player reconstruction: two visible surfaces, actual source-mask
+  rasterization, changed draw order, changed current ranges, forced historical
+  color lookup, wrong/empty historical tables and out-of-range mask IDs.
+  256 color/depth pixel checks per device; invalid history supplies no color.
+- Continuous runtime: 5,000 frames with mixed ranges, menus, lost hook and
+  missing second submission. Over 4,000 mixed-range reconstructed frames,
+  two deliberately incompatible shader layouts refused, eight accepted full-
+  output volumetric blur replacements; no gameplay GPU timing queries.
+- Existing direct draw/runtime tests and the original benchmark path with the
+  original shader pack. No D3D debug warnings in final runs.
+
+Initial new continuous test lacked its sibling native-water-programs.json
+fixture and stopped before execution; the fixture was supplied and all final
+ten suites passed. A projection-rounding boundary in the CPU test classification
+was corrected to account for the 4x4 planar footprint; production rejection
+logic was not weakened to satisfy it.
+
+The original history-gather shader recompiles BYTE-FOR-BYTE from e097a9f and
+the recorded original macro recipe, verifying the provenance of the changed
+variant. Only mask, player color and history-primary gather entries differ
+from the prior runtime shader manifest.
+
+New Input SHA256:
+  3e8b7196c5658a65bac19113b469ade1baabc22a5d0c79a85f5062b964d6fe7c
+New history gather:
+  5d97d761355af1e2e2e66a56a5f773ef0a310d66254ada945b95b7976cd982c8
+New player mask:
+  00e6ac78975ab2c578ce3b53ea830d3d8b66471deefb7abeee6184fa0cd95915
+New player color:
+  ddb7afaab49d0bc55e46f047b2e157455e776427175d45a4123162533f60d631
+Unchanged accepted core:
+  27393bfbe3710dbafc100848c5bd315bff9ca81a790adf809045995d7fdfffdf
+
+Reproduction and deployment
+---------------------------
+Build targets: OpenCompositeInput, OCUAFWDirectStereoRegressionTests,
+OCUAFWDirectStereoWarpTests, OCUAFWFinishedPlayerTests, OCUAFWFinishedWarpTests.
+Regression CLI:
+  OCUAFWDirectStereoRegressionTests.exe hardware|warp <warp-programs.json>
+    <OpenCompositeSkyrimVR/tests/fixtures/finished-eye> <report.json>
+Compile jobs/macros, compiler receipts, run_tests.py, compile.py, test results
+and deployment preparation are preserved in the new kit's evidence directory.
+The source workspace also retains build-foveated/afw-direct-fixes-20261110.
+
+New kit: SkyrimVR/AFW-Direct-Fixes-20261110
+Includes independent, hash-guarded switches for Confirmed, Previous and Candidate.
+Confirmed restores the accepted AFW Input/config and removes the direct marker.
+Previous restores the tested 16.8 ms candidate. Candidate selects these fixes.
+All switches require Skyrim closed and verify protected files and shader packs.
+No old package is overwritten. The latest deployment receipt records the local
+source commit, exact installed hashes and switch validation results.
+
+Protected tags remain:
+  codex/afw-turn-confirmed-20261110 -> f98e73a253f12006d2e382caa957e3b2c04821d7
+  codex/afw-dlss-fsr-checkpoint-20261109 -> 0283080208276aa1232779c94310f599320ea002
+
+Next headset check: same resolution/scene; revisit the direction showing bands,
+look slightly either side, strafe and turn; equip/use hands/weapons and open/
+close a menu. Play 4-5 minutes to exceed the previous failure interval and note
+frame time plus any loss of AFW. No special capture or diagnostic run required.
+Visual/performance acceptance remains pending; this is not the new checkpoint.
