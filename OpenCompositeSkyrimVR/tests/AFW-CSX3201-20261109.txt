@@ -1,5 +1,11 @@
 AFW integration with CSX 3.20.1 - candidate 2026-11-09
 ===================================================
+CURRENT STATUS: candidate rejected after stationary stereo double vision.
+Deployment restored to pre-update CS 1.7.2 + its AFW shaders/cache and original
+runtimeProfile=1. Merged OpenComposite/Input DLLs and user settings preserved.
+See the final section for the failed run and recovery. Prior sections record
+historical candidate work, not the currently installed shader package.
+
 Branch: codex/afw-csx3201-performance
 Parent: fce87e7 (merged runtime/companion deployment)
 Accepted checkpoint retained: codex/afw-dlss-fsr-checkpoint-20261109 -> 0283080208276aa1232779c94310f599320ea002.
@@ -136,3 +142,46 @@ shader blobs against a combined source/compile-state digest before reuse
 (ShaderCache.cpp around 2821); changing Water recompiles its dependencies without
 discarding unrelated compiled families. Allow water recompilation on next launch.
 The corrected integration still needs its first in-game visual/performance test.
+
+Stationary stereo regression and baseline restoration (2026-11-09)
+----------------------------------------------------------------
+User reported 9.4 ms and double images even while completely still. Candidate
+8483167 is rejected. Do not interpret compilation/GPU fixtures as a successful
+end-to-end stereo integration test.
+
+The saved CSX.log reports 1616/1616 startup tasks, zero failures. Input logs show
+selected-eye world draws confirmed on both eyes, restored bindings, no recorded
+state failures. Thus this run was not simply missing AFW shader activation.
+NativeRuntime stayed waiting_pipeline with evidence=0x1, and NativeHands later
+reported ready=0. This establishes another compatibility symptom, not a proven
+cause of the world offset. Shared FrameBuffer.hlsli is unchanged from the old
+installation; the restored GetEyeIndex/GetVRVSOutput AFW math also matches the
+old integration. RuntimeProfile=0 gates timing/diagnostic subscriptions and uses
+a reduced hook installation path; it has also been reverted for baseline recovery.
+No exact cause of the stereo offset has yet been established from these logs.
+
+The runtime logged 5156x2578 packed input (2578x2578 per eye), rather than the
+earlier stated 2516x2516. This is about 5% more pixels. The 9.4 versus 8.8 ms
+comparison therefore cannot establish a same-resolution performance regression.
+Stationary double vision is independently sufficient to reject the candidate.
+
+Recovery was hash-validated against CSX-Pre-3.20.1-20261109 originals:
+- 380 changed files restored/quarantined, including both staged/live shader
+  packages and CS DLLs, plus both AFWEngineEye.ini profiler settings.
+- 150 files introduced by the newer release quarantined, not deleted, to avoid
+  mixing old/new feature declarations. Original checkpoint backups untouched.
+- 3645 baseline game cache files copied from the original backup and verified.
+  Failed-candidate cache moved intact to the recovery kit; staging cache absent.
+- OpenComposite/Input binaries, live AFW-enabled configuration, CS user settings,
+  and vendor upscaler DLLs unchanged (8 protected files verified).
+- AFW enabled; DAPA disabled; runtimeProfile restored to 1.
+
+Kit: C:\SteamLibrary2\steamapps\common\SkyrimVR\AFW-CSX3201-StereoRegression-20261109
+Contains failed-run logs, candidate backups, cache and deployment.json, including
+all original/current hashes. build-foveated/csx3201-afw/stereo-regression contains
+the same logs and the verified restoration script. Earlier deployment/restore
+receipts intentionally remain historical; their guards reject this changed state.
+Current baseline needs a brief in-game check that stereo alignment is normal.
+No new capture, overlay or background GPU diagnostic has been enabled.
+Further CSX 3.20.1/performance work must first resolve the renderer compatibility
+and test the full eye-to-eye path, including current native material/final color.
