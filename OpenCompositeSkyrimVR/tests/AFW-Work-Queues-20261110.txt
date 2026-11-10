@@ -1,6 +1,11 @@
 AFW high-resolution work queues and architecture review -- 2026-11-10
 ==================================================================
 
+CURRENT RESULT: ordinary headset run reported 18 ms / 53 FPS, unchanged from
+the prior AFW result. The high-resolution source queue activated during the run.
+The candidate is preserved for investigation but was not promoted. Confirmed
+AFW runtime restored, AFW enabled / DAPA disabled, quality settings unchanged.
+
 Candidate source: 8af13e9, branch codex/afw-work-queues.
 Control: codex/afw-turn-confirmed-20261110 (f98e73a documentation;
 runtime built from 779f87e). The confirmed turn fix is retained.
@@ -236,11 +241,43 @@ Verified deployment, Skyrim closed:
   none was executed as a real switch. Native .NET SHA256 is used to avoid a
   Windows PowerShell module-loading issue found during package validation.
 
-This is a candidate awaiting user validation, not a new accepted checkpoint.
+The initial deployment was a candidate, not a new accepted checkpoint.
 
-Next test: same save/scene at SteamVR 3560x3560. After settling, compare frame
+Original test request: same save/scene at SteamVR 3560x3560. After settling, compare frame
 time with the prior 18 ms. Check stationary stereo, head movement, locomotion,
 thumbstick turns and release while continuing head motion. Briefly view moving
 NPCs, thin trees, hands and an open menu. Watch for new holes/black patches,
 hand artifacts or stereo separation. One normal run is sufficient; no capture,
 overlay, automatic phase changes or diagnostics are armed.
+
+Headset result and restoration -- 2026-11-10, 11:28-11:31 run
+------------------------------------------------------------
+User: "18ms 53fps". This is the same reported frame time and FPS as the prior
+AFW baseline. There is no observed end-to-end gain at the precision reported.
+The installed candidate hash matched E6380521... and the log loaded the new
+precompiled kernels. Runtime resources were 3647x3647 per eye. Queue messages
+show active=1 legacy1D=0 groups=103968 throughout sustained gameplay intervals,
+starting 11:29:17.430, with 12 active messages. Thus a wholly inactive new
+source-queue path does not explain the unchanged user result.
+
+Native runtime reached active/readiness/evidence=0xf; runtimeProfile was false.
+There were dense-fallback intervals as well. The ordinary logs do not establish
+queue occupancy, target-list allocation success, per-pass time or the limiting
+workload. They cannot distinguish dense repair overhead, a small hidden saving,
+or a bottleneck elsewhere. Do not claim the optimization was faster in-game
+solely because the synthetic tests were faster, or claim an exact zero delta.
+
+Archived the three original logs, tested INI, hashes and result.json under:
+C:/SteamLibrary2/steamapps/common/SkyrimVR/AFW-Work-Queues-20261110/run-20261110-112834
+
+With Skyrim closed, executed the hash-guarded Confirmed switch. Both game and
+Vortex runtime hashes are again 27393BFBE3710DBAFC100848C5BD315BFF9CA81A790ADF809045995D7FDFFFDF.
+AFW remains on, DAPA off. The current INI and all 27 protected live files are
+unchanged by restoration; all 30 accepted snapshot files remain intact. Updated
+deployment.json records the user result and restored state. Candidate code,
+binaries and offline evidence remain available, and the original tags are intact.
+
+No additional small reconstruction trial or capture is requested. Prioritize
+the coordinated single-eye lighting/post/resource architecture described above
+for further engine-side work. This run does not prove which remaining pass
+dominates, nor does it establish an AFW performance ceiling.
