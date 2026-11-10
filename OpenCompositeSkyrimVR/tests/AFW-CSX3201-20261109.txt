@@ -40,7 +40,7 @@ Hardware and WARP each passed:
 Overlay independently reproduced from stock release; all eight output hashes
 match the manifest. Source whitespace check passed; unified-patch data is excluded because its context lines intentionally contain diff prefixes.
 Logs: build-foveated/csx3201-afw/shaders-hardware.log and shaders-warp.log.
-No actual game execution has been observed with this candidate.
+No actual game execution had been observed when the initial candidate was deployed.
 
 Performance work and next boundary
 ----------------------------------
@@ -93,3 +93,46 @@ Original AFW/DLSS/FSR checkpoint kit and pre-CS-update backup remain untouched.
 User test: same 2516x2516 resolution, same scene/settings after compilation.
 Report stable frame time and verify both eyes, hands/weapons, trees/grass,
 water/sky and menu open/close. No full capture is requested for this first run.
+
+Water compatibility correction after first launch (2026-11-09)
+-----------------------------------------------------------
+CSX.log reported 3113/3165 tasks completed, with 52 failed Water pixel shaders.
+Every failure was X4578: cbuffer bank 7 used more than once. Adaptive Balance's
+water-specific point-light data uses b7 in Common/Color.hlsli, overlapping
+AFWWaterEyeV1. The initial offline matrix omitted this feature combination.
+
+Water.hlsl now declares AFW_GEOMETRY_FAMILY only without ADAPTIVE_BALANCE.
+Exclude both VS and PS together: native water retains its correct stereo draw
+and Adaptive Balance lighting. No feature setting was disabled or binding moved.
+Non-Adaptive-Balance water retains the existing AFW contract. Other shader
+families, all DLLs and all runtime/user configurations are unchanged.
+Tradeoff: Adaptive Balance water is not eligible for AFW's selected-eye draw
+reduction. This is a compatibility fallback, not an additional speed improvement.
+
+Regression coverage now includes every descriptor from the 52 failures, using
+the enabled feature macros and NUM_SPECULAR_LIGHTS values 1 through 7. Descriptor
+decoding was checked against release 3af627ea's ShaderCache.cpp/.h. Additional
+cases cover zero point lights and Adaptive Balance without Light Limit Fix.
+The updated test reproduced the original X4578 with the old overlay before the
+guard was applied. With the fixed overlay, hardware and WARP each passed:
+- 324 stock/patched VS/PS compilations, plus both deferred compute variants.
+- All 52 formerly failing water permutations compile; both stages are byte-for-
+  byte identical to stock and expose no AFW draw-reduction contract.
+- The zero-light and no-Light-Limit-Fix water cases also stay native.
+- Existing geometry/vegetation/depth contracts and GPU equivalence still pass;
+  no D3D debug errors. Non-Adaptive-Balance water remains AFW eligible.
+All eight overlay files were independently rebuilt from hash-pinned stock input;
+only Water.hlsl's overlay hash changed. Logs: build-foveated/csx3201-afw/water-fix/
+before.log (expected failure), hardware.log and warp.log (passes).
+
+Incremental deployment replaces Water.hlsl only in game and Vortex staging.
+Backup: C:\SteamLibrary2\steamapps\common\SkyrimVR\AFW-CSX3201-WaterFix-20261109.
+The original AFW-CSX3201-20261109 receipt advances only the two expected Water
+hashes and keeps the original stock backups, so Restore-Pre-Test.cmd remains
+valid. The old receipt/report and old candidate Water files are also preserved
+in the incremental backup. All original checkpoint and pre-CS-update kits remain.
+No cache files were cleared or edited. The packaged CSX source validates loose
+shader blobs against a combined source/compile-state digest before reuse
+(ShaderCache.cpp around 2821); changing Water recompiles its dependencies without
+discarding unrelated compiled families. Allow water recompilation on next launch.
+The corrected integration still needs its first in-game visual/performance test.

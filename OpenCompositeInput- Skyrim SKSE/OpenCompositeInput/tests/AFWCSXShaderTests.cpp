@@ -35,15 +35,26 @@ struct Includes:ID3DInclude {
 struct Variant {const char* file;uint32_t family;std::vector<const char*> flags;};
 static Ptr<ID3DBlob> Compile(const Variant& v,Includes& inc,bool vertex){
     std::vector<D3D_SHADER_MACRO> defs{{"VR","1"},{"WINPC","1"},{"DX11","1"},{vertex?"VSHADER":"PSHADER","1"}};
-    for(auto flag:v.flags)defs.push_back({flag,"1"});defs.push_back({nullptr,nullptr});
+    std::vector<std::pair<std::string,std::string>> values;
+    for(auto flag:v.flags){
+        std::string text=flag;auto equal=text.find('=');
+        values.emplace_back(text.substr(0,equal),equal==std::string::npos?"1":text.substr(equal+1));
+    }
+    for(const auto& [name,value]:values)defs.push_back({name.c_str(),value.c_str()});
+    defs.push_back({nullptr,nullptr});
     auto path=inc.overlay/v.file;if(!std::filesystem::exists(path))path=inc.installed/v.file;
     Ptr<ID3DBlob> code,error;
     auto hr=D3DCompileFromFile(path.c_str(),defs.data(),&inc,"main",vertex?"vs_5_0":"ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error);
-    if(FAILED(hr)){std::cerr<<v.file<<" "<<(vertex?"VS":"PS")<<"\n";if(error)std::cerr<<static_cast<const char*>(error->GetBufferPointer());}
+    if(FAILED(hr)){
+        std::cerr<<v.file<<" "<<(vertex?"VS":"PS")<<"\n";
+        for(auto flag:v.flags)std::cerr<<flag<<" ";std::cerr<<"\n";
+        if(error&&error->GetBufferSize())std::cerr.write(static_cast<const char*>(error->GetBufferPointer()),error->GetBufferSize());
+    }
     Check(SUCCEEDED(hr),"installed shader compilation failed");return code;
 }
 #include "AFWVegetationVertices.h"
 #include "AFWDepthPixels.h"
+#include "AFWCSXWaterVariants.h"
 int main(int argc,char** argv)try{
     Check(argc==4,"usage: CSXShaderTests stockShaders artifactRoot hardware|warp");
     Includes native,patched;native.installed=patched.installed=argv[1];
@@ -51,7 +62,7 @@ int main(int argc,char** argv)try{
     Ptr<ID3D11Device> device;Check(SUCCEEDED(D3D11CreateDevice(nullptr,std::string(argv[3])=="hardware"?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,D3D11_CREATE_DEVICE_DEBUG,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,nullptr)),"device");
     VegetationVertices(device.Get(),native,patched);
     DepthPixels(device.Get(),native,patched);
-    const std::vector<Variant> variants{
+    std::vector<Variant> variants{
         {"Lighting.hlsl",0,{}},{"Lighting.hlsl",0,{"SKINNED"}},{"Lighting.hlsl",0,{"LANDSCAPE"}},
         {"Lighting.hlsl",0,{"TREE_ANIM","DO_ALPHA_TEST"}},
         {"Effect.hlsl",1,{"TEXCOORD","VC"}},{"Effect.hlsl",1,{"TEXCOORD","VC","SKINNED","NORMALS","MOTIONVECTORS_NORMALS"}},
@@ -69,8 +80,9 @@ int main(int argc,char** argv)try{
         {"RunGrass.hlsl",128,{"GRASS_OPTIMIZATIONS","GRASS_LIGHTING","GRASS_COLLISION"}},
         {"RunGrass.hlsl",128,{"PBR_GRASS","GRASS_LIGHTING"}}
     };
+    AppendAdaptiveBalanceWaterVariants(variants);
     unsigned compiled=0;
-    for(const auto& v:variants)for(bool vertex:{true,false}){
+    for(const auto& v:variants)for(bool vertex:{false,true}){
         auto before=Compile(v,native,vertex),after=Compile(v,patched,vertex);compiled+=2;
         Ptr<ID3D11DeviceChild> shader;
         if(vertex){Ptr<ID3D11VertexShader> p;Check(SUCCEEDED(device->CreateVertexShader(after->GetBufferPointer(),after->GetBufferSize(),nullptr,&p)),"VS");shader=p;}

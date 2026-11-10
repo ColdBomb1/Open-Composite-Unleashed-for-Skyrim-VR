@@ -252,12 +252,16 @@
  #	if !defined(VR)
 --- a/Water.hlsl
 +++ b/Water.hlsl
-@@ -14,6 +14,8 @@
+@@ -14,6 +14,12 @@
  }
  #endif
  
 +// AFW V45: scoped indexed geometry, native when b7 is inactive.
++// CSX Adaptive Balance owns water PS b7. Keep both stages native together
++// so a compatible VS cannot authorize eye reduction with a native PS.
++#if !defined(ADAPTIVE_BALANCE)
 +#define AFW_GEOMETRY_FAMILY 2
++#endif
  #if defined(UNDERWATERMASK)
  
  struct VS_INPUT
