@@ -43,6 +43,7 @@ class DirectTimer {
     std::array<Slot,16> slots_{};Ptr<ID3D11DeviceContext> context_;
     Slot* active_=nullptr;size_t next_=0;
 public:
+    bool Initialized()const{return context_!=nullptr;}
     bool Init(ID3D11DeviceContext* c){
         if(context_)return context_.Get()==c;if(!c)return false;
         Ptr<ID3D11Device> d;c->GetDevice(&d);D3D11_QUERY_DESC dj{D3D11_QUERY_TIMESTAMP_DISJOINT,0},ts{D3D11_QUERY_TIMESTAMP,0};
@@ -110,14 +111,18 @@ public:
 class DirectSchedule {
     bool seenWorld_=false,menuAfterWorld_=false;unsigned phase_=99,frames_=0,stable_=0,epoch_=0;
     uint64_t began_=0,lastPreparation_=0;
-    bool withWarp_=false;
+    bool withWarp_=false,continuous_=false;
 public:
     void WithWarp(){withWarp_=true;}
+    // Gameplay has only native preparation and continuous render+warp. Never
+    // enter the benchmark's render-only (blank partner) or completion phases.
+    void Continuous(){continuous_=withWarp_=true;}
     bool Armed()const{return phase_<(withWarp_?6u:4u);}
     unsigned Phase()const{return phase_;}unsigned Epoch()const{return epoch_;}
     const char* WaitingFor()const{
         if(phase_==(withWarp_?6u:4u))return "complete";
-        if(Armed())return "collecting";
+        if(Armed())return continuous_?"active":"collecting";
+        if(continuous_)return "prepared_world_frames";
         if(!seenWorld_)return "gameplay";
         if(!menuAfterWorld_)return "menu_open_close";
         return "prepared_world_frames";
@@ -128,6 +133,13 @@ public:
     bool Settled(uint64_t now)const{return Armed()&&frames_>=120&&now-began_>=3000&&now-lastPreparation_>=3000;}
     void Preparation(uint64_t now){lastPreparation_=now;stable_=0;}
     void Tick(unsigned menuPhase,uint64_t now,bool prepared){
+        if(continuous_){
+            if(menuPhase!=3||!prepared){phase_=99;frames_=stable_=0;began_=now;return;}
+            if(stable_<120)++stable_;
+            if(!Armed()&&stable_>=120&&now-lastPreparation_>=3000){phase_=2;frames_=0;began_=now;++epoch_;}
+            if(Armed()&&frames_<120)++frames_;
+            return;
+        }
         if(menuPhase==3)seenWorld_=true;
         if(menuPhase!=3){
             if(menuPhase==4&&seenWorld_)menuAfterWorld_=true;

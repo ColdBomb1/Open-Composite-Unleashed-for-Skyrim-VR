@@ -8417,6 +8417,10 @@ uint main() : SV_Target { return 255; }
         const bool hooks=hookMask==31;
         afw_direct::runtime.Begin(frame.engine,unsigned(frame.phase),RE::BSGraphics::Renderer::GetSingleton(),hooks,
             g_pBridge&&!g_pBridge->afwRenderSkipEnabled&&!afw_engine::IsolationClient::Mode());
+        if(afw_direct::runtime.Continuous()){
+            static std::string lastState;const std::string state=afw_direct::runtime.State();
+            if(state!=lastState){SKSE::log::info("AFW DirectStereo gameplay state={}",state);lastState=state;}
+        }
         directPlayerOriginal(a,b,c);afw_direct::runtime.PlayerEnd();
     }
     static void InstallDirectStereo(){
@@ -8431,7 +8435,9 @@ uint main() : SV_Target { return 255; }
         ok=ok&&!std::memcmp(reinterpret_cast<void*>(address),bytes,sizeof(bytes));
         if(ok)ok=MH_CreateHook(reinterpret_cast<void*>(address),reinterpret_cast<void*>(&DirectPlayer),reinterpret_cast<void**>(&directPlayerOriginal))==MH_OK;
         if(ok)ok=MH_EnableHook(reinterpret_cast<void*>(address))==MH_OK;
-        SKSE::log::info("AFW DirectStereo runtime installed={} error={} nativeTargets=1 mode=request timing=queue_elapsed trigger=world_menu_close",ok,afw_direct::runtime.Error());
+        SKSE::log::info("AFW DirectStereo runtime installed={} error={} nativeTargets=1 mode={} timing={} trigger={}",ok,afw_direct::runtime.Error(),
+            afw_direct::runtime.Continuous()?"continuous_gameplay":"benchmark",afw_direct::runtime.Continuous()?"disabled":"queue_elapsed",
+            afw_direct::runtime.Continuous()?"prepared_gameplay":"world_menu_close");
     }
 	static bool TryNativeSceneDepthDraw(ID3D11DeviceContext* ctx, const afw_probe::ObservedDraw& draw)
 	{

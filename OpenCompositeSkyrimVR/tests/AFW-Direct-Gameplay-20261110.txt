@@ -1,0 +1,185 @@
+AFW continuous direct renderer candidate -- 2026-11-10
+====================================================
+
+Status: implemented, offline validated and deployed for ONE ordinary gameplay
+comparison. No new headset result yet. Target >=1 ms end-to-end improvement
+over the user's 18 ms / 53 FPS AFW baseline, at unchanged SteamVR 3560 setting
+(actual recent render resources 3647x3647 per eye). Do not claim this target
+has been achieved from the offline results below.
+
+Branch: codex/afw-direct-gameplay. The parent contains the archived work-queue
+experiment; its runtime DLL is NOT deployed or required by this candidate.
+Confirmed core remains built from 779f87e, with the accepted thumbstick turn fix.
+Protected tags remain:
+  codex/afw-turn-confirmed-20261110 -> f98e73a253f12006d2e382caa957e3b2c04821d7
+  codex/afw-dlss-fsr-checkpoint-20261109 -> 0283080208276aa1232779c94310f599320ea002
+
+Why this architecture
+---------------------
+The queue trial activated but did not improve the user's reported 18 ms.
+Further small reconstruction changes do not address the requested target.
+Normal AFW still retains stereo lighting to support its current native partner
+hands. Independently cropping that lighting would break the hand contract.
+
+The primary checkout contains a later V333 direct renderer that the older
+V125-V141 compact-resource reports do not describe. It already coordinates:
+- qualified one-eye geometry, including compatible depth and player draws;
+- native-coordinate single-eye deferred and Burley compute kernels;
+- selected-eye raster coverage for 11 exact spatial postprocessing contracts;
+- finished-world reconstruction, physical-eye water history, retained player
+  geometry, native stereo UI and fused final composition.
+
+Unknown/unadmitted draws, shared effects, exposure and UI remain native. Native
+packed allocations remain in place. This is not complete compact-resource
+closure, universal single-eye rendering, or DAPA's skipped frame cycles.
+
+V333's October acceptance at 7294x3647 recorded native 25.209856 ms versus
+render-plus-warp 18.315264 ms, with user feedback "No new visual problems".
+Those are player-entry-through-both-Submit queue elapsed timings, excluding
+pre-player work. They are not GPU-busy measurements, are not synchronized to
+today's scene, and are NOT evidence of a 6.9 ms gain over today's AFW baseline.
+They establish that the broader engine path ran with real rendering reductions.
+The current test must pay its complete reconstruction/CPU cost and outperform
+the already optimized 18 ms baseline. A sub-millisecond change misses this goal.
+
+Implementation
+--------------
+AFWDirectStereo.request now supports kind=continuous_gameplay. The old benchmark
+modes remain separate and pass their existing regression suites.
+
+The new mode starts with native stereo, requires 120 prepared gameplay frames,
+at least three seconds after program/resource preparation, verified current
+targets/projection, both Submit contracts and a completed previous pair. It
+then continuously alternates the physical source eye using the existing V333
+render/reconstruct path. It never enters render-only, blank-eye, timed switching
+or benchmark-completion phases. Menus, loading, lost hooks and incomplete
+submissions revoke reduction; resuming gameplay requalifies and clears history.
+
+No GPU timing query pool is allocated. Per-draw CPU clocks, timing collection
+and the benchmark's render-count JSON construction are disabled. Diagnostic
+capture options are explicitly rejected in gameplay mode. There is no overlay,
+GPU pixel readback, automatic image capture or intentional saving hitch.
+Small status reports are retained at state transitions / every 600 frames, and
+activation changes are logged. They do not provide a new GPU timing metric.
+
+Preserved the accepted exact-bytecode vertical volumetric blur optimization,
+which V333 otherwise bypassed. It still computes BOTH output halves, uses the
+native inputs/constants, verifies resource/grid compatibility and restores the
+original compute shader. This avoids surrendering an existing optimization
+while adding the larger lighting/post reductions. Horizontal blur is unchanged.
+
+No new shader math, mip bias, resolution, foveation or visual setting was used
+to obtain a claimed saving. V333's existing reconstruction programs are reused
+byte-for-byte. Source-only hashes and manifests are verified before loading.
+
+Installed shader compatibility
+------------------------------
+41 of the 43 admitted vertex programs exactly match bytecode in today's CS disk
+cache. Two vertex programs are absent from that cache; this does not establish
+that the game can never create them. Runtime admission still requires exact
+bytecode; unknown permutations remain native.
+
+Both deferred and Burley native shaders reproduce byte-for-byte from the
+currently installed Data/Shaders tree with the recorded native recipes and the
+current Windows compiler. All four selected-eye variants compile and preserve
+the expected ABI. This validates source/recipe compatibility, not observation
+of those dispatches in the next live run. Thirteen of the sixteen post contract
+hashes are in the current disk cache; bloom pair and native UI composite are
+not present there. Absence from CS's cache alone is not incompatibility.
+The renderer requires observed world/UI boundaries before reducing anything.
+
+Offline qualification
+---------------------
+Release OpenCompositeInput and the direct Draw/Runtime/Warp and Blur targets
+build successfully. An initial command named a compiler target absent from
+this CMake project; this was corrected, not ignored. Native recipe reproduction
+used the existing standalone catalog compiler, recording its inputs/results.
+Known header shadowing/conversion warnings remain; no final build error.
+
+Hardware (RTX 4090) and WARP reference device both pass:
+- Direct draw/compute: 48 cases, 420 negative cases, 1,810,272 compared pixels;
+  input assembly, physical-eye selection and native state restoration.
+- Runtime: all 43 vertex / 2 compute pairs created; 18,000 actual replacements;
+  projection jitter, readiness, query ownership and nested/external submissions.
+- Continuous schedule: 20,720 prepared frames and interruption cases, including
+  remaining active beyond every old benchmark phase duration.
+- Continuous GPU integration: 5,000-frame scenario with menu, lost-hook and
+  missing-second-Submit interruptions; 4,265 / 4,264 generated frames on
+  hardware/WARP (warm-up differences are expected). Both physical-eye water
+  histories reset on each activation. No native current-eye pixel changes,
+  preserved native stereo UI producer, correct final UI and player composition.
+- Eight actual full-output vertical blur replacements through the new runtime
+  on each device, with native shader restoration after dispatch.
+- 40 edge resolve, 16 edge composition, 10 water adapter, 12 water consumer,
+  four packed UI and two compact source cases per integrated suite.
+- No GPU timing queries or blank partner allocations in continuous mode.
+  Zero D3D11 debug warnings in the direct suites.
+- Existing six-phase benchmark regression remains functional on both devices.
+- Standalone blur pixel comparisons: 431,358,759 hardware / 6,009,383 WARP
+  pixels pass exactly, 1,001 / 825 checks. These tests do not use the debug
+  device, so the direct-suite zero-warning statement does not cover them.
+
+Scratch and raw logs:
+  build-foveated/afw-direct-gameplay-20261110
+The first test iterations caught fixture assumptions about benchmark-only water
+resets, a menu-phase test input, a fixture dependency and a UAV member name.
+Final reports were regenerated after correction; only final passing reports
+are accepted evidence. These are offline correctness tests, not an in-game
+performance result or proof that all scenes and mods are compatible.
+
+Deployment / rollback
+---------------------
+Kit: C:/SteamLibrary2/steamapps/common/SkyrimVR/AFW-Direct-Gameplay-20261110
+It contains 167 deduplicated verified shader blobs, two manifests, the candidate
+Input DLL, source/evidence receipts and original Input/config backups. Runtime
+payload is approximately 7.3 MB, not a new large capture collection.
+
+Candidate Input SHA256 (game and Vortex):
+  cd497ccdb04dd0163455972dcecf0932a0fc97b36ff8e32cb60358e076fcd96c
+Confirmed Input SHA256 saved for restoration:
+  067425431e5ff5afd6687da973cb2c65f6ec82b020e962060b1bd0704036e748
+Unchanged accepted OpenComposite core (game and Vortex):
+  27393bfbe3710dbafc100848c5bd315bff9ca81a790adf809045995d7fdfffdf
+Unchanged CommunityShaders DLL:
+  6be2086755ae69390fd956da1cc69719be481560294c8ce99885547a691a40c9
+
+Only game/Vortex Input DLL, game opencomposite.ini and the new request marker
+are switched. Four legacy controls are false: afwEnabled, afwRenderSkip,
+afwNativeSceneDepth, afwNativeHands. They must remain off: the independent
+Input renderer owns this candidate's reconstruction. ASW/DAPA, DLSS, FSR, VRS
+and captures remain off. AFWEngineEye.ini and accepted CS 1.7.2 integration
+remain unchanged; this candidate does not include the rejected CSX upgrade.
+
+Switch-Build.ps1 verifies package/backup/current/protected hashes and exact
+allowed destinations, refuses an open game, and rolls back partial failures.
+Candidate -> Confirmed -> Candidate was actually exercised with Skyrim closed.
+Both switches also pass validation-only. All 30 confirmed snapshot files and
+27 protected live files remain intact. Original checkpoint tags are unchanged.
+
+Use Restore-Confirmed-AFW.cmd with the game closed to return to accepted AFW.
+Use Use-Direct-Gameplay.cmd to select this candidate again. Do not toggle the
+legacy AFW option on while the continuous request is installed.
+
+Next test and remaining limits
+-----------------------------
+One ordinary run, same save/position/view and SteamVR 3560 setting. Allow about
+10 seconds after loading or closing menus, then compare the same frame-time
+metric to 18 ms. Target approximately 17 ms or less without a visual regression.
+Check stationary stereo, head movement, locomotion, thumbstick turn/release
+while continuing head movement, hands, UI/menus and nearby water if available.
+No capture procedure, diagnostic trigger or menu-open benchmark trigger needed.
+
+If performance remains near 18 ms, first inspect normal activation/counters to
+establish that the broader route ran. Do not interpret a native fallback or
+small fluctuating difference as success, and do not start another series of
+sub-millisecond queue/resolve trials. Further work would require coherent
+compact image ownership or shared pre-player work reuse, with their associated
+resource/visibility correctness requirements.
+
+This remains an opt-in candidate. Exact contracts cover a subset of the native
+pipeline; cross-eye shared filters and world occlusion of the native UI layer
+are not universally certified. Allocation/FOV/source-contract failures remain
+latched for the session and future frames return to native rendering. A failure
+after a frame has already reduced rendering cannot retroactively render its
+missing work; that exceptional frame can be invalid before native fallback.
+Do not advertise the offline transitions as a universal mid-frame recovery.

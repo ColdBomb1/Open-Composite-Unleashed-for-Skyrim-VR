@@ -6,6 +6,13 @@ the prior AFW result. The high-resolution source queue activated during the run.
 The candidate is preserved for investigation but was not promoted. Confirmed
 AFW runtime restored, AFW enabled / DAPA disabled, quality settings unchanged.
 
+FOLLOW-UP: AFW-Direct-Gameplay-20261110.txt supersedes the deployment state
+above. A later V333 renderer in the primary checkout already coordinates
+single-eye geometry, lighting, post and finished-eye reconstruction; the older
+compact-resource notes below were not a complete inventory. It is now packaged
+as a continuous gameplay candidate. Queue results remain unchanged; its runtime
+DLL is not deployed. No new end-to-end performance gain has yet been measured.
+
 Candidate source: 8af13e9, branch codex/afw-work-queues.
 Control: codex/afw-turn-confirmed-20261110 (f98e73a documentation;
 runtime built from 779f87e). The confirmed turn fix is retained.

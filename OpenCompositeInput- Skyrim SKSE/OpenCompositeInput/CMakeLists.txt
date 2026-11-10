@@ -339,7 +339,7 @@ add_custom_command(OUTPUT "${AFW_BLUR_HEADER}"
     DEPENDS OCUAFWBlurCompiler src/AFWVolumetricBlur.hlsl tests/fixtures/vl-blur/native-h.dxbc tests/fixtures/vl-blur/native-v.dxbc
     VERBATIM)
 add_custom_target(OCUAFWBlurBytecode DEPENDS "${AFW_BLUR_HEADER}")
-foreach(blur_target OpenCompositeInput OCUAFWVolumetricBlurTests OCUAFWEngineEyeTests OCUAFWGeometryShaderTests OCUAFWDepthShaderTests OCUAFWVegetationShaderTests)
+foreach(blur_target OpenCompositeInput OCUAFWVolumetricBlurTests OCUAFWEngineEyeTests OCUAFWGeometryShaderTests OCUAFWDepthShaderTests OCUAFWVegetationShaderTests OCUAFWDirectStereoRuntimeTests OCUAFWDirectStereoWarpTests)
     add_dependencies(${blur_target} OCUAFWBlurBytecode)
     target_include_directories(${blur_target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 endforeach()

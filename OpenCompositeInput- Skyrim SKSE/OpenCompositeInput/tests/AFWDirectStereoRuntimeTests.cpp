@@ -94,6 +94,20 @@ int main(int argc,char** argv)try{
     }
     Check(schedule.Phase()==4&&!schedule.Armed(),"bounded completion");
 
+    afw_direct::DirectSchedule gameplay;gameplay.Continuous();now=100000;gameplay.Preparation(now);
+    for(unsigned i=0;i<119;++i){now+=30;gameplay.Tick(3,now,true);Check(!gameplay.Armed(),"gameplay startup stays native");}
+    now+=30;gameplay.Tick(3,now,true);
+    Check(gameplay.Armed()&&gameplay.Warp()&&gameplay.Reduced()&&gameplay.Phase()==2,"gameplay activates without menu trigger");
+    const auto firstEpoch=gameplay.Epoch();
+    for(unsigned i=0;i<20000;++i){now+=30;gameplay.Tick(3,now,true);
+        Check(gameplay.Armed()&&gameplay.Warp()&&gameplay.Reduced()&&gameplay.Epoch()==firstEpoch,"gameplay never cycles into blank/native benchmark phases");}
+    for(unsigned reason=0;reason<5;++reason){
+        gameplay.Tick(reason==4?3:reason==3?4:reason,++now,reason!=4);
+        Check(!gameplay.Armed()&&!gameplay.Warp(),"unknown/loading/menu/unprepared immediately retains native pair");
+        for(unsigned i=0;i<120;++i){now+=30;gameplay.Tick(3,now,true);}
+        Check(gameplay.Armed()&&gameplay.Warp()&&gameplay.Epoch()==firstEpoch+reason+1,"gameplay requalifies after interruption");
+    }
+
     // Load the real 43 VS / 2 CS receipt and create every pair on the selected
     // D3D device. Wrong hashes fail before any program can enter the cache.
     auto raw=afw_direct::File(argv[2]);afw_compact_shader::Digest digest{};Check(afw_compact_shader::Hash(raw,digest),"pack hash");
@@ -234,6 +248,7 @@ V o;o.p=float4(p.x*.5+eye-.5,p.y,0,1);o.c=float4(eye,1,0,1);return o;})";
         {"runtimeReplacements",replacements},{"runtimeAcceptedSamples",accepted},{"menuPhaseCases",8},{"readinessCases",6},
         {"projectionCases",projectionCases},{"jitteredRuntimeCompleted",true}};
     result["nestedSubmitAccepted"]=nestedAccepted;result["externalSubmitAccepted"]=externalAccepted;result["missingMarkerRejected"]=missing;
+    result["continuousScheduleFrames"]=20720;
     result["malformedWarpStagesRejected"]=malformedStages;
     result["sourceEvidence"]=sourceEvidence;
     result["materialEvidence"]=materialEvidence;

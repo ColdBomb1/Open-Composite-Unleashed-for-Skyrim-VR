@@ -548,7 +548,12 @@ private:
     }
     static HRESULT STDMETHODCALLTYPE MakeCS(ID3D11Device* d,const void* p,SIZE_T n,ID3D11ClassLinkage* l,ID3D11ComputeShader** out) {
         auto hr=createCS_(d,p,n,l,out);
-        if(afw_direct::Requested()){if(SUCCEEDED(hr)&&out&&*out)afw_ui_capture::Shader(*out,p,n);return hr;}
+        if(afw_direct::Requested()){
+            if(SUCCEEDED(hr)&&out&&*out){
+                afw_ui_capture::Shader(*out,p,n);
+                if(!l)afw_blur::Tag(d,*out,p,n,createCS_,[](ID3D11ComputeShader*,const void*,size_t,uint32_t){});
+            }return hr;
+        }
         if(afw_native_execution::capture.Requested()){
             if(SUCCEEDED(hr)&&out&&*out)afw_native_execution::capture.Shader(*out,p,n,2);return hr;
         }

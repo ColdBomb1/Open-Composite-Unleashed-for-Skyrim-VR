@@ -22,11 +22,12 @@ static std::vector<uint32_t> Pixels(ID3D11Device* d,ID3D11DeviceContext* c,ID3D1
 }
 #include "AFWDirectStereoQualityFixture.h"
 int main(int argc,char** argv)try{
-    Check(argc==4||argc==5,"hardware|warp programs.json report.json [paired|source]");const bool software=std::string(argv[1])=="warp";
+    Check(argc==4||argc==5,"hardware|warp programs.json report.json [paired|source|continuous]");const bool software=std::string(argv[1])=="warp";
     const bool offcenter=argc==5&&std::string(argv[4])=="source-offcenter";
     const bool paired=argc==5&&std::string(argv[4])=="paired",source=offcenter||(argc==5&&std::string(argv[4])=="source");
     const bool waterOnly=argc==5&&std::string(argv[4])=="water";
-    Check(argc==4||paired||source||waterOnly,"diagnostic mode argument");
+    const bool continuous=argc==5&&std::string(argv[4])=="continuous";
+    Check(argc==4||paired||source||waterOnly||continuous,"diagnostic mode argument");
     Ptr<ID3D11Device> d;Ptr<ID3D11DeviceContext> c;HR(D3D11CreateDevice(nullptr,software?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE,
         nullptr,D3D11_CREATE_DEVICE_DEBUG,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c),"device");Ptr<ID3D11InfoQueue> info;HR(d.As(&info),"info");
     JSON nativeWaterTest;
@@ -282,7 +283,25 @@ int main(int argc,char** argv)try{
     c->ClearState();
     D3D11_DEPTH_STENCIL_DESC uiDS{};uiDS.DepthEnable=TRUE;uiDS.DepthFunc=D3D11_COMPARISON_ALWAYS;uiDS.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
     Ptr<ID3D11DepthStencilState> uiDepthState;HR(d->CreateDepthStencilState(&uiDS,&uiDepthState),"UI depth state");
-    afw_direct::Runtime runtime;Check(runtime.Initialize(c.Get(),{{"kind","render_warp_comparison"},{"output",folder.string()},
+    Ptr<ID3D11ComputeShader> blurShader;
+    HR(d->CreateComputeShader(afw_blur::bytecode::NativeV,sizeof(afw_blur::bytecode::NativeV),nullptr,&blurShader),"native blur");
+    Check(afw_blur::Tag(d.Get(),blurShader.Get(),afw_blur::bytecode::NativeV,sizeof(afw_blur::bytecode::NativeV),
+        [](ID3D11Device* d,const void* b,size_t n,ID3D11ClassLinkage* l,ID3D11ComputeShader** s){return d->CreateComputeShader(b,n,l,s);},
+        [](auto...){}),"native blur exact tag");
+    auto blurInput=Tex(d.Get(),A,H,1,nullptr,DXGI_FORMAT_R32_FLOAT),blurDepth=Tex(d.Get(),A,H,1,nullptr,DXGI_FORMAT_R32_FLOAT),
+        blurOutput=Tex(d.Get(),A,H,1,nullptr,DXGI_FORMAT_R32_FLOAT);
+    const float blurClear[4]{};c->ClearUnorderedAccessViewFloat(blurInput.uavs[0].Get(),blurClear);c->ClearUnorderedAccessViewFloat(blurDepth.uavs[0].Get(),blurClear);
+    const UINT blurDims[]{A,H,A-1,H-1};D3D11_BUFFER_DESC blurDesc{};blurDesc.ByteWidth=16;blurDesc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA blurData{blurDims};Ptr<ID3D11Buffer> blurCB;HR(d->CreateBuffer(&blurDesc,&blurData,&blurCB),"blur dims");
+    UINT integratedBlurReplacements=0;
+    if(continuous){
+        for(const char* option:{"pairedCapture","sourceEvidence","sourceEvidenceOffcenterWater","waterMaterialEvidence"}){
+            afw_direct::Runtime rejected;
+            Check(!rejected.Initialize(c.Get(),{{"kind","continuous_gameplay"},{option,true}})&&rejected.Error()=="gameplay_diagnostics_forbidden",
+                "continuous gameplay rejects diagnostic readbacks before allocating resources");
+        }
+    }
+    afw_direct::Runtime runtime;Check(runtime.Initialize(c.Get(),{{"kind",continuous?"continuous_gameplay":"render_warp_comparison"},{"output",folder.string()},
         {"programs",receipt(mp)},{"warpPrograms",receipt(std::filesystem::absolute(argv[2]))},{"pairedCapture",paired},{"sourceEvidence",source},
         {"sourceEvidenceOffcenterWater",offcenter}}),"combined runtime initialize");
     runtime.Hooks(31);const auto origin=GetTickCount64();unsigned generated=0,blank=0,nativePairs=0;
@@ -290,7 +309,9 @@ int main(int argc,char** argv)try{
         // The synthetic clock advances20ms per iteration. Give the diagnostic
         // file thread real wall time as well; production never sleeps/waits.
         if(source&&f%8==0)Sleep(1);
-        runtime.Projection(fov);runtime.Begin(f,f==200?4:3,renderer.data(),true,true,origin+f*20);
+        // Gameplay also exercises a later menu and a lost hook after activation.
+        const bool menu=f==200||(continuous&&f==2500),lostHook=continuous&&f==3200;
+        runtime.Projection(fov);runtime.Begin(f,menu?4:3,renderer.data(),!lostHook,true,origin+f*20);
         c->ClearState();c->UpdateSubresource(final.Get(),0,nullptr,color.data(),A*4,0);
         c->VSSetShader(nativeVS.Get(),nullptr,0);c->PSSetShader(materialPS.Get(),nullptr,0);c->IASetInputLayout(inputLayout.Get());
         c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);UINT stride=8,offset=0;c->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
@@ -334,20 +355,42 @@ int main(int argc,char** argv)try{
         c->CopyResource(tone.Get(),final.Get());c->OMSetRenderTargets(1,rt.GetAddressOf(),nullptr);c->IASetInputLayout(nullptr);
         c->VSSetShader(fullscreenVS.Get(),nullptr,0);c->PSSetShader(fullscreenPS.Get(),nullptr,0);c->PSSetShaderResources(0,1,toneView.GetAddressOf());
         if(!runtime.Draw(c.Get(),post))post.Replay(c.Get());
+        if(continuous&&f%500==0){
+            c->CSSetShader(blurShader.Get(),nullptr,0);c->CSSetConstantBuffers(1,1,blurCB.GetAddressOf());
+            ID3D11ShaderResourceView* inputs[]{blurInput.srv.Get(),blurDepth.srv.Get()};c->CSSetShaderResources(0,2,inputs);
+            c->CSSetUnorderedAccessViews(0,1,blurOutput.uavs[0].GetAddressOf(),nullptr);
+            UINT x=A,y=(H+231)/232,z=1;
+            if(runtime.ComputeBefore(c.Get(),{.x=x,.y=y,.z=z},x,y,z)){
+                Check(x==(A+15)/16&&y==(H+15)/16,"direct runtime retains full-output tiled blur launch");++integratedBlurReplacements;
+            }
+            c->Dispatch(x,y,z);runtime.ComputeAfter();Ptr<ID3D11ComputeShader> restored;c->CSGetShader(&restored,nullptr,nullptr);
+            Check(restored==blurShader,"direct runtime restores native blur shader");
+        }
         if(f&2)runtime.PlayerEnd();
         c->PSSetShader(uiCompositePS.Get(),nullptr,0);c->PSSetShaderResources(0,1,uiView.GetAddressOf());
         Check(!runtime.Draw(c.Get(),post),"native UI composite not reduced");post.Replay(c.Get());
         c->ClearRenderTargetView(uiRT.Get(),emptyUI);
-        bool replaced=false;for(UINT e=0;e<2;++e){auto* t=runtime.Submission(final.Get(),f,e,f!=200,{e*.5f,0,(e+1)*.5f,1});
+        bool replaced=false;for(UINT e=0;e<2;++e){
+            if(continuous&&f==3900&&e==1)continue; // Incomplete previous pair must revoke reduction next frame.
+            auto* t=runtime.Submission(final.Get(),f,e,!menu,{e*.5f,0,(e+1)*.5f,1});
+            if(continuous&&(menu||lostHook))Check(!t,"interrupted gameplay submits native pair");
+            if(continuous&&f==3901)Check(!t,"incomplete prior pair returns next frame to native stereo");
             if(t){replaced=true;Check(e!=(f&1),"real eye never replaced");if(f%150==0){auto px=Pixels(d.Get(),c.Get(),t);
                 if(px[30*A+e*W+65]==0xff000000u)++blank;else{Check(px[16*A+e*W+25]==0x00ff0000u,"runtime generated target UI");++generated;}}}
             runtime.Submitted(f,e,true);}
         if(!(f&2))runtime.PlayerEnd();if(!replaced)++nativePairs;
+        if(continuous&&f>4800)Check(replaced,"continuous gameplay remains active beyond all benchmark phases");
         Check(runtime.Error().empty(),runtime.Error().c_str());if(f%60==0)c->Flush();
     }
     runtime.Save();auto integrated=JSON::parse(afw_direct::File(folder/"runtime.json"));
-    Check(integrated.at("phase")==6&&integrated.at("warpSubmissionWitness")==3,"complete integrated six-phase schedule");
-    Check(integrated.at("warp").at("completed").get<unsigned>()>=720&&generated>0&&(paired?blank==0:blank>0)&&nativePairs>360,"all output routes exercised");
+    Check(integrated.at("phase")== (continuous?2:6)&&integrated.at("warpSubmissionWitness")==3,"complete integrated schedule");
+    Check(integrated.at("warp").at("completed").get<unsigned>()>=720&&generated>0&&((paired||continuous)?blank==0:blank>0)&&nativePairs>360,"all output routes exercised");
+    if(continuous){
+        Check(integrated.at("kind")=="direct_continuous_gameplay"&&integrated.at("performanceBenchmark")==false&&integrated.at("samples").empty(),"gameplay has no benchmark collection");
+        Check(integrated.at("gpuTimingQueriesAllocated")==false&&integrated.at("blankTextureAllocated")==false,"gameplay never allocates timing queries or blank partner");
+        Check(integrated.at("lastFrame").at("handlerMs")==0&&integrated.at("epoch").get<unsigned>()>=3,"no per-draw clocks; requalified interruptions");
+        Check(integratedBlurReplacements>0&&integrated.at("fullOutputVerticalBlurReplacements")==integratedBlurReplacements,"full-output blur preserved in continuous runtime");
+    }
     if(paired){
         Check(integrated.at("kind")=="direct_paired_warp_diagnostic"&&integrated.at("performanceBenchmark")==false&&integrated.at("samples").empty(),"diagnostics cannot be performance measurements");
         const auto& capture=integrated.at("captures");
@@ -377,7 +420,7 @@ int main(int argc,char** argv)try{
             for(const auto& interval:s.at("warpStageMs")){const auto ms=interval.get<double>();Check(std::isfinite(ms)&&ms>=0,"valid stage timing");total+=ms;}
             Check(total<=s.at("gpuWithSubmitMs").get<double>()-s.at("gpuToSubmitMs").get<double>()+1e-6,"warp timings lie inside measured Submit");
         }else Check(s.at("warpTimestampMask")==0,"native and render-only have no warp stage markers");}}
-    Check(paired||source||*std::min_element(accepted.begin(),accepted.end())>40,"settled integrated timestamps in every mode");
+    Check(continuous||paired||source||*std::min_element(accepted.begin(),accepted.end())>40,"settled integrated timestamps in every mode");
     if(source){const auto& capture=integrated.at("sourceEvidence");
         Check(integrated.at("performanceBenchmark")==false&&integrated.at("samples").empty(),"source capture is not performance evidence");
         Check(capture.at("failure")==""&&capture.at("completed")== (offcenter?32:24)&&!capture.at("busy"),"all upstream diagnostic windows completed");
@@ -392,17 +435,18 @@ int main(int argc,char** argv)try{
     const auto waterCases=WaterAdapterCases(d.Get(),c.Get());
     if(!nativeWaterTest.is_null()){
         const auto& hist=integrated.at("nativeWaterHistory");Check(hist.at("rejected")==0&&hist.at("applied").get<UINT>()>(paired?500u:1000u),"native water history integrated in reduced phases");
-        Check(hist.at("reused").get<UINT>()+2==hist.at("applied").get<UINT>(),"history reset at native/reduced transitions only");
+        const UINT expectedCold=continuous?2*integrated.at("epoch").get<UINT>():2;
+        Check(hist.at("reused").get<UINT>()+expectedCold==hist.at("applied").get<UINT>(),"both physical-eye histories reset once per activation");
         report["nativeWaterHistoryTest"]=nativeWaterTest;report["nativeWaterHistory"]=hist;
     }
     UINT warnings=0;for(UINT64 i=0;i<info->GetNumStoredMessagesAllowedByRetrievalFilter();++i){SIZE_T n=0;info->GetMessage(i,nullptr,&n);std::vector<uint8_t> bytes(n);
         auto* m=reinterpret_cast<D3D11_MESSAGE*>(bytes.data());info->GetMessage(i,m,&n);if(m->Severity<=D3D11_MESSAGE_SEVERITY_WARNING){++warnings;std::cerr<<m->pDescription<<"\n";}}
     Check(!warnings,"D3D11 debug warnings");report.update({{"passed",true},{"debugWarnings",warnings},{"pixelChecks",pixelChecks},
-        {"nativeSourceUnchanged",true},{"bindingsRestored",true},{"sixPhaseSchedule",true},{"historicalSuiteRun",false},
+        {"nativeSourceUnchanged",true},{"bindingsRestored",true},{"sixPhaseSchedule",!continuous},{"historicalSuiteRun",false},
         {"playerPixelChecks",playerPixelChecks},{"runtimeAcceptedSamples",accepted},{"runtimeGeneratedFrames",integrated.at("warp").at("completed")},
         {"stereoUIProducerPreserved",true},{"uiSnapshotSurvivesClear",true},{"edgeResolveCases",edgeCases},{"waterAdapterCases",waterCases},
         {"waterConsumerCases",waterConsumerCases},{"runtimeWaterFrames",integrated.at("warp").at("waterFrames")},
-        {"runtimeWaterReadyByEye",waterStats.at("readyFramesByEye")},{"warpStageTimingsValidated",true},
+        {"runtimeWaterReadyByEye",waterStats.at("readyFramesByEye")},{"warpStageTimingsValidated",!continuous},
         {"packedUICases",packedCases},{"compactSourceCases",compactCases},
         {"edgeCompositionCases",edgeCompositionCases},
         {"pairedCaptureTest",paired},{"pairedCaptures",paired?integrated.at("captures"):JSON()},
@@ -411,6 +455,10 @@ int main(int argc,char** argv)try{
         {"phaseSpecializedWorld",integrated.at("warp").at("phaseSpecializedWorld")}});
     report["materialLayoutCases"]=materialLayoutCases;
     report["finalLayoutCases"]=finalLayoutCases;
+    report["continuousGameplayTest"]=continuous;
+    report["integratedBlurReplacements"]=integratedBlurReplacements;
+    report["gpuTimingQueriesAllocated"]=integrated.at("gpuTimingQueriesAllocated");
+    report["blankTextureAllocated"]=integrated.at("blankTextureAllocated");
     Check(report.value("cooperativeMaterial",false)==materialManifest.value("cooperativeMaterial",false),"live material dispatch mode reported");
     std::ofstream(argv[3])<<report.dump(2);std::cout<<"live warp adapter passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

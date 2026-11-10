@@ -13,6 +13,7 @@
 #include "AFWReplayQueryGuard.h"
 #include "AFWDrawObserver.h"
 #include "AFWComputeReadObserver.h"
+#include "AFWVolumetricBlur.h"
 
 namespace afw_direct {
 // Opt-in performance prototype, independent of the diagnostic image companion.
@@ -27,6 +28,7 @@ class Runtime {
     std::map<ID3D11ComputeShader*,ComputeEntry> compute_;
     std::vector<TimingRow> rows_;
     afw_direct_post::RasterHalf postRaster_;void* renderer_=nullptr;
+    afw_blur::Router blur_;uint64_t blurReplaced_=0;
     std::array<std::array<uint64_t,3>,std::size(afw_compact_trial::PostContracts)> postTotals_{};
     std::filesystem::path output_;std::string error_;
     uint32_t frame_=0,width_=0,height_=0,phase_=0;DWORD thread_=0;
@@ -36,7 +38,7 @@ class Runtime {
     uint64_t completed_=0,invalid_=0,seen_=0;
     ProjectionWitness projection_;
     LiveWarp warp_;Ptr<ID3D11Texture2D> warpOutput_;bool withWarp_=false;
-    bool pairedCapture_=false;uint64_t diagnosticPlayerDraws_=0;
+    bool continuous_=false,pairedCapture_=false;uint64_t diagnosticPlayerDraws_=0;
     SourceEvidence sourceEvidence_;
     NativeWaterHistory waterHistory_;
     unsigned warpSubmitWitness_=0;
@@ -120,10 +122,15 @@ public:
     bool Initialize(ID3D11DeviceContext* context,const JSON& request){
         if(ready_)return context_.Get()==context;if(!context)return false;
         try{
-            withWarp_=request.at("kind")=="render_warp_comparison";
+            continuous_=request.at("kind")=="continuous_gameplay";
+            if(continuous_&&(request.value("pairedCapture",false)||request.value("sourceEvidence",false)||
+                request.value("sourceEvidenceOffcenterWater",false)||request.value("waterMaterialEvidence",false)))
+                throw std::runtime_error("gameplay_diagnostics_forbidden");
+            withWarp_=continuous_||request.at("kind")=="render_warp_comparison";
             if(!withWarp_&&request.at("kind")!="render_only_abba")throw std::runtime_error("request_kind");
             if(withWarp_){const auto manifest=JSON::parse(VerifiedFile(request.at("warpPrograms")));warp_.Enable(manifest);schedule_.WithWarp();
                 if(manifest.contains("nativeWaterHistory"))waterHistory_.Enable(VerifiedFile(manifest.at("nativeWaterHistory")));}
+            if(continuous_)schedule_.Continuous();
             output_=std::filesystem::path(request.at("output").get<std::string>());
             pairedCapture_=request.value("pairedCapture",false);if(pairedCapture_&&!withWarp_)throw std::runtime_error("paired_capture_requires_warp");
             if(pairedCapture_)warp_.EnableEvidence(output_/"captures");
@@ -138,9 +145,9 @@ public:
                 }
             }
             std::filesystem::create_directories(output_);pack_=ProgramPack::Load(request.at("programs"));
-            context_=context;context_->GetDevice(&device_);rows_.reserve(16000);
+            context_=context;context_->GetDevice(&device_);if(!continuous_)rows_.reserve(16000);
             for(auto p:pack_.vertices)if(!plans_.Add(device_.Get(),std::move(p)))throw std::runtime_error("vertex_pack");
-            if(!timer_.Init(context))throw std::runtime_error("timer_initialization");
+            if(!continuous_&&!timer_.Init(context))throw std::runtime_error("timer_initialization");
             ready_=true;Save();return true;
         }catch(const std::exception& e){error_=e.what();Save();return false;}
     }
@@ -150,6 +157,8 @@ public:
         catch(const std::exception& e){error_=e.what();return false;}
     }
     bool Ready()const{return ready_;}
+    bool Continuous()const{return continuous_;}
+    const char* State()const{return WaitingFor();}
     const std::string& Error()const{return error_;}
     void Hooks(uint32_t mask){hookMask_=mask;}
     void Projection(const std::array<float,8>& fovs){
@@ -159,8 +168,9 @@ public:
     void Resource(ID3D11DeviceContext* c,const afw_native_resource::Operation& op){if(ready_&&c==context_.Get()){constants_.Observe(op);warp_.Resource(op);}}
     void Begin(uint32_t frame,unsigned menuPhase,void* renderer,bool hooksHealthy,bool legacyInactive,uint64_t now=GetTickCount64()){
         if(!ready_||inPlayer_)return;
-        timer_.Poll([&](const TimingRow& r){if(rows_.size()<16000){rows_.push_back(r);dirty_=true;}});
-        timer_.Cancel();thread_=GetCurrentThreadId();frame_=frame;phase_=menuPhase;submissionMask_=0;previous_=counts_;counts_={};++seen_;
+        if(!continuous_)timer_.Poll([&](const TimingRow& r){if(rows_.size()<16000){rows_.push_back(r);dirty_=true;}});
+        const bool previousComplete=frameValid_&&submissionMask_==3;
+        timer_.Cancel();blur_.End();blur_.ResetCounts();thread_=GetCurrentThreadId();frame_=frame;phase_=menuPhase;submissionMask_=0;previous_=counts_;counts_={};++seen_;
         renderer_=renderer;const bool targets=Targets(renderer);
         const auto rebases=projection_.Rebases();
         const bool projected=targets&&projection_.Check(width_,height_,schedule_.Epoch()!=0);
@@ -172,7 +182,8 @@ public:
             catch(const std::exception& e){warp_.Fail(e.what());}
             if(!warp_.Failure().empty())error_=warp_.Failure();
         }
-        const bool prepared=targets&&hooksHealthy&&legacyInactive&&projected&&submitStable_&&previous_.candidates>10&&!previous_.prepare&&warpReady;
+        const bool prepared=targets&&hooksHealthy&&legacyInactive&&projected&&submitStable_&&previous_.candidates>10&&!previous_.prepare&&warpReady&&
+            (!continuous_||previousComplete);
         if(menuPhase<menuFrames_.size())++menuFrames_[menuPhase];
         targetsReady_=targets;hooksReady_=hooksHealthy;legacyInactive_=legacyInactive;prepared_=prepared;
         schedule_.Tick(menuPhase,now,prepared);
@@ -183,14 +194,14 @@ public:
             warp_.Begin(frame,eye_,schedule_.Armed()&&schedule_.Warp()&&(reduce_||pairedCapture_)&&error_.empty());
             if(pairedCapture_)warp_.EvidenceFrame(frame,eye_,schedule_.Phase()==2?0:schedule_.Phase()==3?1:-1,settled_&&prepared&&menuPhase==3);
         }catch(const std::exception& e){warp_.Fail(e.what());error_=e.what();reduce_=false;}
-        if(lastPhase_!=schedule_.Phase()||lastEpoch_!=schedule_.Epoch()||seen_%120==0){
+        if(lastPhase_!=schedule_.Phase()||lastEpoch_!=schedule_.Epoch()||seen_%(continuous_?600:120)==0){
             lastPhase_=schedule_.Phase();lastEpoch_=schedule_.Epoch();Save();}
         frameValid_=menuPhase==3&&targets&&hooksHealthy&&legacyInactive&&projected&&submitStable_&&error_.empty();frameOpen_=frameValid_;inPlayer_=true;
         sourceEvidence_.Begin(context_.Get(),frame,eye_,schedule_.Phase(),frameValid_&&settled_&&prepared&&schedule_.Armed(),reduce_);
         waterHistory_.Begin(frame,eye_,frameValid_&&reduce_);
         // Sample alternate engine frames. Preparation/initial allocations are
         // flagged in the completed row and never accepted as settled timing.
-        if(!pairedCapture_&&!sourceEvidence_.Enabled()&&frameValid_&&schedule_.Armed()&&(withWarp_?frame%3==0:!(frame&1)))timer_.Begin({.frame=frame,.phase=schedule_.Phase(),.eye=eye_,
+        if(!continuous_&&!pairedCapture_&&!sourceEvidence_.Enabled()&&frameValid_&&schedule_.Armed()&&(withWarp_?frame%3==0:!(frame&1)))timer_.Begin({.frame=frame,.phase=schedule_.Phase(),.eye=eye_,
             .width=width_,.height=height_,.epoch=schedule_.Epoch(),.reduced=reduce_,.settled=settled_});
     }
     void PlayerEnd(){if(!ready_||GetCurrentThreadId()!=thread_)return;inPlayer_=false;
@@ -206,7 +217,7 @@ public:
                     try{warp_.UI(c);}catch(const std::exception& e){warp_.Fail(e.what());error_=e.what();}
             }return false;
         }
-        const double began=ClockMs();struct CPU{FrameCounts& c;double began;~CPU(){c.handlerMs+=ClockMs()-began;}} cpu{counts_,began};
+        const double began=continuous_?0:ClockMs();struct CPU{FrameCounts& c;double began;~CPU(){if(began)c.handlerMs+=ClockMs()-began;}} cpu{counts_,began};
         ++counts_.draws;
         if(withWarp_)warp_.WaterMaterial(c,constants_);
         using K=afw_probe::ObservedDraw::Kind;
@@ -319,6 +330,12 @@ public:
     }
     bool ComputeBefore(ID3D11DeviceContext* c,const afw_probe::ObservedDispatch& d,UINT& x,UINT& y,UINT& z){
         if(!InFrame(c)||!inPlayer_)return false;++counts_.dispatches;if(d.indirect)return false;
+        // Preserve the accepted full-output vertical blur optimization. It is
+        // independent of eye selection: both halves and native bindings remain
+        // valid. Admission still verifies exact bytecode, views, CB and grid.
+        if(continuous_&&reduce_&&!afw_native_mirror::QueryGuard::Blocked(c)&&blur_.Begin(c,x,y,z,true,main_.Get())){
+            ++blurReplaced_;return true;
+        }
         auto* p=ComputePlan();if(!p||!p->plan||!constants_.LegacyInactive(c,true,7,p->magic)||afw_native_mirror::QueryGuard::Blocked(c))return false;
         std::array<ID3D11UnorderedAccessView*,8> views{};c->CSGetUnorderedAccessViews(0,8,views.data());
         Ptr<ID3D11Resource> first;bool valid=views[0]!=nullptr;
@@ -330,7 +347,7 @@ public:
         const auto launch=p->plan->Begin(c,eye_,d.x,d.y,d.z,first.Get(),width_,height_,true);if(!launch.valid)return false;
         x=launch.x;y=launch.y;z=launch.z;++counts_.computeReplaced;counts_.groupsRemoved+=uint64_t(d.x-launch.x)*d.y*d.z;return true;
     }
-    void ComputeAfter(){for(auto& [_,p]:compute_)if(p.plan)p.plan->End();}
+    void ComputeAfter(){blur_.End();for(auto& [_,p]:compute_)if(p.plan)p.plan->End();}
     static bool WarpSubmitContract(unsigned eye,const std::array<float,4>& bounds,int colorSpace,unsigned flags){
         if(eye>1||flags||(colorSpace!=0&&colorSpace!=1))return false;
         const std::array<float,4> expected{eye*.5f,0,(eye+1)*.5f,1};
@@ -364,15 +381,16 @@ public:
         }
         if(withWarp_&&schedule_.Warp()&&warp_.Active()&&(reduce_||pairedCapture_)){
             if(!warpOutput_)try{
-                warp_.EvidenceMetadata("renderCounts",{{"reduced",reduce_},{"geometryReplaced",counts_.replaced},
+                if(pairedCapture_)warp_.EvidenceMetadata("renderCounts",{{"reduced",reduce_},{"geometryReplaced",counts_.replaced},
                     {"postReplaced",counts_.postReplaced},{"computeReplaced",counts_.computeReplaced},{"phase",schedule_.Phase()}});
-                warpOutput_=warp_.Complete(native,projection_.Reference(),&timer_);++counts_.warpCompleted;}
+                warpOutput_=warp_.Complete(native,projection_.Reference(),continuous_?nullptr:&timer_);++counts_.warpCompleted;}
                 catch(const std::exception& e){warp_.Fail(e.what());error_=e.what();++counts_.warpFailed;frameValid_=false;reduce_=false;}
             if(warpOutput_)return eye==eye_?nullptr:warpOutput_.Get();
             return nullptr;
         }
         // Native comparison blocks display the untouched complete native pair.
         if(withWarp_&&!reduce_)return nullptr;
+        if(continuous_)return nullptr; // No blank allocation/submission in gameplay, even on failure.
         if(!schedule_.Armed()||eye==eye_)return nullptr;
         D3D11_TEXTURE2D_DESC d{},b{};native->GetDesc(&d);if(blank_)blank_->GetDesc(&b);
         if(!blank_||d.Width!=b.Width||d.Height!=b.Height||d.Format!=b.Format){
@@ -414,6 +432,15 @@ public:
         if(withWarp_){j["kind"]="direct_render_and_warp_comparison";j["warpEnabled"]=true;
             j["phaseModes"]={"native","render_only","render_plus_warp","render_plus_warp","render_only","native"};
             j["partner"]="native in baseline, blank in render-only, reconstructed in warp blocks";j["warp"]=warp_.Report();}
+        if(continuous_){j["kind"]="direct_continuous_gameplay";j["performanceBenchmark"]=false;
+            j["phaseModes"]={"native_preparation","continuous_render_plus_warp"};
+            j["partner"]="native during preparation/menus, reconstructed in admitted gameplay; never blank";
+            j["readiness"]="120 prepared gameplay frames with completed native pair and 3 seconds after preparation; no menu trigger";
+            j["timingMeaning"]="disabled: no GPU timing queries or per-draw CPU clocks";
+            j["imageCorrectness"]="V333 reconstruction; current gameplay requires user validation";}
+        j["gpuTimingQueriesAllocated"]=timer_.Initialized();
+        j["blankTextureAllocated"]=blank_!=nullptr;
+        j["fullOutputVerticalBlurReplacements"]=blurReplaced_;
         if(pairedCapture_){j["kind"]="direct_paired_warp_diagnostic";j["performanceBenchmark"]=false;j["captures"]=warp_.EvidenceReport();
             j["phaseModes"]={"native","native","native_fed_warp","reduced_afw","native","native"};
             j["diagnosticPlayerStreamOnlyDraws"]=diagnosticPlayerDraws_;
