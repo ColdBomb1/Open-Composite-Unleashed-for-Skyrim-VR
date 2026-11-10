@@ -1,8 +1,10 @@
 AFW integration with CSX 3.20.1 - candidate 2026-11-09
 ===================================================
-CURRENT STATUS: candidate rejected after stationary stereo double vision.
-Deployment restored to pre-update CS 1.7.2 + its AFW shaders/cache and original
-runtimeProfile=1. Merged OpenComposite/Input DLLs and user settings preserved.
+CURRENT STATUS: CSX candidate rejected after stationary stereo double vision.
+The restored CS 1.7.2 AFW setup was user-confirmed stereo-correct at 8.8 ms.
+Current test changes ONLY runtimeProfile=1 to 0, to isolate a confounded change
+in the rejected candidate. Confirmed configuration backed up separately.
+Merged OpenComposite/Input DLLs and user settings preserved.
 See the final section for the failed run and recovery. Prior sections record
 historical candidate work, not the currently installed shader package.
 
@@ -160,10 +162,11 @@ old integration. RuntimeProfile=0 gates timing/diagnostic subscriptions and uses
 a reduced hook installation path; it has also been reverted for baseline recovery.
 No exact cause of the stereo offset has yet been established from these logs.
 
-The runtime logged 5156x2578 packed input (2578x2578 per eye), rather than the
-earlier stated 2516x2516. This is about 5% more pixels. The 9.4 versus 8.8 ms
-comparison therefore cannot establish a same-resolution performance regression.
-Stationary double vision is independently sufficient to reject the candidate.
+Resolution correction from the subsequent run: BOTH logs show 5156x2578 packed
+input (2578x2578 per eye). The user held SteamVR's setting at 2516x2516 for ALL
+tests. The internal size is not evidence of a changed user setting, and does not
+invalidate the 9.4 versus 8.8 ms comparison. Earlier resolution caveat withdrawn.
+Stationary double vision independently rejects the candidate.
 
 Recovery was hash-validated against CSX-Pre-3.20.1-20261109 originals:
 - 380 changed files restored/quarantined, including both staged/live shader
@@ -181,7 +184,48 @@ Contains failed-run logs, candidate backups, cache and deployment.json, includin
 all original/current hashes. build-foveated/csx3201-afw/stereo-regression contains
 the same logs and the verified restoration script. Earlier deployment/restore
 receipts intentionally remain historical; their guards reject this changed state.
-Current baseline needs a brief in-game check that stereo alignment is normal.
+This restored baseline was subsequently confirmed stereo-correct (see below).
 No new capture, overlay or background GPU diagnostic has been enabled.
 Further CSX 3.20.1/performance work must first resolve the renderer compatibility
 and test the full eye-to-eye path, including current native material/final color.
+
+Confirmed baseline and profiler-only isolation (2026-11-10)
+---------------------------------------------------------
+User: restored stereo is correct, 8.8 ms, everything else looks good except
+thumbstick rotation is very choppy/unsmooth, with possible doubling that is hard
+to distinguish perceptually. Do not label that a confirmed stationary offset.
+
+Saved run: build-foveated/csx3201-afw/baseline-confirmed-20261110/{OCUnleashedSKSE,
+OpenCompositeInput,CommunityShaders}.log. The prior CSX.log is stale for this run.
+This run reaches NativeRuntime active, evidence=0xf, NativeHands ready=1 in both
+eyes, and AFW ViewQuality gameProjection=1. The rejected run lacked ready native
+hands and did not report the game-projection native-world path. Production code
+currently gates the latter on nativeHands (ASWProvider.cpp around 4077-4091).
+This is a concrete route difference; it does not yet isolate CSX vs profiler-off.
+
+Thumbstick state was detected and camera MV fields were available. The native
+world route uses the current clip-to-clip matrix for static history; the legacy
+yaw-ratio code logged below it is not proof that that ratio displaced the final
+native-world output. Do not tune yaw ratios merely from those log lines.
+Approximate turning window 23:59:21-38: 75 valid GPU samples, median total 7.934
+ms, maximum 9.709 ms. GPU samples do not measure CPU/compositor/display pacing
+and cannot rule out judder from those sources. No full temporal sequence exists
+for this run. Existing production-shader regressions passed: 98,817 view-edge/
+rotation checks on hardware and 38,432 moving-history checks on WARP, native
+entry, D3D debug. Neither is an end-to-end reproduction of the reported judder.
+
+The rejected candidate changed CS/shaders AND runtimeProfile. Source inspection
+shows profiler-off uses a different hook-installation path, so changing both at
+once confounded that test. Next test deliberately keeps the confirmed CS 1.7.2
+package, all AFW shaders, all binaries and all other settings. Only runtimeProfile
+changes 1 -> 0 in game/staged AFWEngineEye.ini. No shader cache is touched; no
+capture, overlay, GPU probe or request marker is enabled. This is diagnosis,
+not a claimed fix for thumbstick turning or CSX compatibility.
+
+Backup: C:\SteamLibrary2\steamapps\common\SkyrimVR\AFW-Profiler-Isolation-20261110
+Contains both confirmed configs, before/after hashes and Restore-Working-AFW.cmd
+(syntax-checked; not run). 23 runtime/config/shader files verified unchanged.
+Test: brief stationary stereo check, then brief thumbstick turn if stereo is
+normal. Report whether the stationary offset returns and whether turning changes.
+If profiler-off alone loses the native route, fix that lifecycle dependency first.
+If it stays correct, the new CS/shader compatibility remains the separate issue.
