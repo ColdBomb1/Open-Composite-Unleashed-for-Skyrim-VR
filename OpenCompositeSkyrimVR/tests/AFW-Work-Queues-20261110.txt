@@ -1,0 +1,246 @@
+AFW high-resolution work queues and architecture review -- 2026-11-10
+==================================================================
+
+Candidate source: 8af13e9, branch codex/afw-work-queues.
+Control: codex/afw-turn-confirmed-20261110 (f98e73a documentation;
+runtime built from 779f87e). The confirmed turn fix is retained.
+Original AFW/DLSS/FSR checkpoint: 0283080208276aa1232779c94310f599320ea002.
+
+User comparison: SteamVR 3560x3560, AFW 18.0 ms / 53 FPS, DAPA 12.7 ms /
+67 FPS. These are user observations, not synchronized benchmark samples.
+The latest runtime log initializes 3647x3647 per-eye render resources at this
+SteamVR setting. Both requested 3560 and actual 3647 grids are covered below.
+Do not convert differences in displayed GPU time directly into promised FPS.
+
+Implementation
+--------------
+The accepted repair queue uses 8x16 tiles and one-dimensional DispatchIndirect.
+It refuses grids over 65,535 tiles, falling back to dense stereo repair:
+  2578 square: 52,326 tiles, original queue usable.
+  3560 square: 99,235 tiles, original queue disabled.
+  3647 square: 103,968 tiles, original queue disabled.
+This is a concrete high-resolution scaling limitation, not a missing visual
+repair: the fallback was correct but visited the entire image.
+
+The new high-resolution path changes the organization of reconstruction:
+1. The first native-world pass also finishes validated current native hands.
+   Exact current-eye mask=255, finite color/depth/motion and depth in [0,1)
+   are required. It writes the same final tuple as the accepted final pass.
+   This avoids sampling/reconstructing world pixels hidden by current hands.
+2. Remaining holes generate conservative tile demand on the GPU. Source tiles
+   are compacted for the existing stereo depth projection. Indirect arguments
+   support two dimensions instead of the former 65,535-tile ceiling.
+3. One target-tile queue is reused for stereo color and the final hand/gap fill.
+   It includes ALL unresolved pixels, stale silhouettes and invalid native-hand
+   tuples. It is not restricted to the current hand outline. Valid native-hand
+   pixels were already finished; a tile may still revisit them conservatively.
+4. GPU argument construction chooses ordinary dense coordinates when over
+   half the tiles need work. Empty queues dispatch zero groups. No CPU count
+   readback, GPU wait, new history, mask dilation or resolution change is used.
+
+Source projection, accepted disocclusion tests, bounded unknown-background fill,
+camera transforms and motion math are unchanged. Existing capture/debug paths
+and unavailable-resource cases retain dense fallbacks. The original low-grid
+schedule remains selected at <=65,535 tiles because the broader target queue
+did not consistently repay its cost there in exploratory whole-chain timings.
+Its separate 12-byte arguments buffer cannot inherit a stale dense/2-D layout.
+Shader resources/UAVs temporarily used by the queue are restored to the caller.
+All 16 kernels are precompiled at build time; there is no new startup compiler.
+
+The already-used precompile_afw.py was ignored/untracked in this worktree. It
+is now versioned, with its ignore exception, so the new kernel list is reproducible.
+
+Offline verification
+--------------------
+Release OCOVR and all requested test/replay targets build. The pre-existing
+STUBBED macro redefinition warning remains; no new build error was ignored.
+The bytecode test recompiles and compares all 16 embedded release kernels,
+571,540 bytes, and creates them on hardware and WARP debug devices.
+
+Hardware: NVIDIA GeForce RTX 4090, Windows driver 32.0.16.1742.
+On both hardware and WARP:
+- Production source-queue test: 360 projection/coverage cases, 15 large-grid
+  cases, 7,294,725 checks. Exact depth winners; zero debug warnings.
+- Large grids include exactly 65,535 / 65,536 tiles, both user resolutions and
+  16384x16384. Dense, sparse and empty-after-work states check every tile for
+  omission, duplication and overrun. Maximum-grid sparse work crosses the
+  second indirect dimension. Caller SRV10/UAV4/SRV14/SRV15 are checked.
+- Whole reconstruction chain: 128 cases / 356,928 pixels / 305,074 checks per
+  device. Both queue routes run on the same objects. Both eyes, partial tiles,
+  invalid native tuples, partial masks, missing background, border fill and
+  moving depth are exercised. Final RGBA8 color, R32 depth and RG16 motion
+  match byte-for-byte. Intermediate world/depth winners match outside valid
+  current hands, whose transient world writes are intentionally eliminated.
+- Existing view-edge regression: 98,817 checks. Moving-history: 38,432.
+- Turn regression: 14,464 checks, 2,880 simulated frames, nine GPU cases.
+  Current-eye color/depth remain exact, motion zero; legacy ASW yaw preserved.
+
+The whole-chain harness admits the existing debug-layer FLOAT/UNORM return-type
+notice on color UAV0, just as the existing stereo replay does. It reports 512
+such notices per small suite and 1024 in the large suite; other warnings/errors
+fail. Do not describe these suites as having zero total debug notices. Current
+runtime color is RGBA8 UNORM, tested on both devices. Microsoft documents typed
+UNORM loads and float resource declarations, subject to device format support:
+https://learn.microsoft.com/en-us/windows/win32/direct3d11/typed-unordered-access-view-loads
+https://microsoft.github.io/DirectX-Specs/d3d/UAVTypedLoad.html
+
+A refactor that moved final hand/fill code into a helper failed the exact
+gap-fill comparison and was discarded. The original body stays inline in its
+entry point. This is a test-observed rejection, not proof of a compiler bug.
+
+Timing -- complete reconstruction chain, not game frame time
+------------------------------------------------------------
+Final benchmark: benchmark-candidate.log. Standalone hardware debug device;
+ABBA order, 24 samples/mode, eight complete chains per timed sample. GPU timestamp
+intervals include submitted chain work, clears and ordering; they are not an
+isolated engine pass census. Blocking query reads exist only in the test program.
+All 12 cases also pass exact final image comparison: 130,481,172 pixels total.
+No concurrent GPU test was run during this final benchmark.
+
+Grid        Fixture                         Control ms  Candidate ms  Saved ms
+2578x2578   stable world                     0.315112    0.317562     -0.002450
+2578x2578   narrow gap + current hand        0.400804    0.399600      0.001204
+2578x2578   scattered depth + motion        1.085750    0.970544      0.115208
+2578x2578   all current hands (stress)      0.652430    0.637674      0.014756
+3560x3560   stable world                     1.186940    0.499734      0.687204
+3560x3560   narrow gap + current hand        1.256320    0.598156      0.658164
+3560x3560   scattered depth + motion        2.002030    2.027510     -0.025484
+3560x3560   all current hands (stress)      1.303810    0.271102      1.032710
+3647x3647   stable world                     1.253170    0.536034      0.717140
+3647x3647   narrow gap + current hand        1.393510    0.594176      0.799334
+3647x3647   scattered depth + motion        2.089210    2.159890     -0.070684
+3647x3647   all current hands (stress)      1.345510    0.286372      1.059140
+
+Values are rounded independently from the raw samples. Dense/disrupted cases
+varied between small savings and small losses across exploratory runs. Retain
+that uncertainty: this is not a universal speedup. Do not average unrelated
+fixtures or advertise the all-hands stress case as a gameplay gain. Smaller-grid
+controls retain their accepted schedule; their differences also show normal
+measurement variation. Offline samples cannot establish in-headset frame pacing.
+
+Larger architecture findings
+----------------------------
+1. Compact one-eye world-color resources through lighting and post-processing
+   remain the strongest engine-side opportunity. AFW already removes much of
+   the second world geometry instance; retained packed color, lighting/post,
+   depth/visibility and resource traffic are why this is not half of native cost.
+   A compact target must preserve full per-eye resolution and physical-eye camera
+   identity, original VR constant ABI, per-eye temporal histories, effect sample
+   support, native hands, independent UI and finished-pair XR submission.
+
+   Existing V125-V141 allocation/shader/history/submit components are offline
+   proofs, not a finished live compact renderer. The latest live-producer notes
+   explicitly leave seven whole-pipeline readiness domains closed; native IA,
+   camera and post adapters are disconnected from live rendering. Enabling those
+   gates, halving every target width or removing the VR define would not complete
+   the architecture and risks wrong cameras, stale temporal history and UI.
+
+   Best next larger project: finish one coherent compact-world-color path, keep
+   native stereo depth/culling as an initial dependency, separately own the
+   current player/UI contribution, and validate all effect consumers before a
+   coordinated visual/performance trial. This can reduce multiple passes and
+   copies together. It requires a live integration milestone; the current
+   offline proofs are insufficient to deploy it as an overnight optimization.
+
+2. DAPA's most useful transferable pattern is explicit current ownership plus
+   GPU work lists. DapaProvider's native-player correction already operates on
+   validated current pixels from a GPU tile list; world and attached-player
+   motion are kept distinct. The implemented AFW change applies that principle
+   to the entire repair/resolve chain while keeping AFW's original output.
+   DAPA's whole-frame-cycle omission is a separate cadence architecture. AFW
+   still renders an authoritative eye each frame; skipping that work would
+   change the operating mode rather than make the same AFW cheaper.
+
+3. Alternating or adaptive updates to shared shadows could borrow DAPA-style
+   temporal reuse and may affect more engine work than small post optimizations.
+   A valid cache must retain shadow texture, matching matrices/cascades, caster
+   and lighting state together. Skipping draws alone pairs old shadows with
+   current transforms and causes crawling. Camera motion/cascade boundaries,
+   moving NPCs and lights require invalidation. No complete ownership contract
+   was established, so no blind update-rate reduction is deployed.
+
+4. Direct final output / fewer copies can reduce bandwidth, but resource lifetime,
+   cache ownership and OpenXR acquire/release must agree. Avoid a protection copy
+   that costs more than the skipped work. Earlier V89 sparse late-color copies
+   already lost overall; isolated Burley/post changes offered small or unstable
+   gains. Revisit these as consumers of compact color, not repeated small trials.
+
+5. Do not replace native depth/culling with guessed partner depth as a shortcut.
+   The prior mono-depth experiment increased utility/visibility work and failed
+   to save time. Depth is an engine visibility dependency, not just AFW input.
+   Reconstruction quality and culling correctness need a coordinated redesign.
+
+These rankings use current code plus preserved historical experiments. Historical
+pass timings are not added to today's 18 ms or treated as removable budgets.
+Foveation/resolution/effect-quality reductions remain separate comparisons; this
+candidate changes none of them and adds no new heuristic history rejection.
+
+Relevant source and prior evidence (repository-relative)
+---------------------------------------------------------
+DrvOpenXR/AFWRepairQueue.h, ASWProvider.cpp/.h, DapaProvider.cpp, DapaWarpShader.h
+doc/AFW-rendering-opportunities-20260925.md
+doc/AFW-v93-high-resolution-budget-20260928.md
+doc/AFW-v124-results-single-eye-domain-20261002.md
+doc/AFW-compact-feature-work-domain-20261002.md
+doc/AFW-compact-temporal-ownership-20261002.md
+doc/AFW-compact-shader-and-submit-boundaries-20261002.md
+doc/AFW-compact-live-producers-20261002.md
+tests/AFW-CSX3201-20261109.txt (accepted CS 1.7.2 and turn fix)
+
+Local evidence/reproduction
+--------------------------
+Worktree: C:/Users/JLWel/.codex/worktrees/dlss-foveated/Open-Composite-Unleashed-for-Skyrim-VR
+Scratch: build-foveated/afw-architecture-20261110
+Control source is ASWProvider-baseline.cpp, copied before edits from f98e73a.
+Final logs: repair-release-{hardware,warp}.log; chain-release-{hardware,warp}.log;
+OCUAFW{ViewEdge,MovingHistory,TurnRegression}Tests-{hardware,warp}.log;
+precompiled-release.log; runtime-build-release.log; test-build-release.log;
+benchmark-candidate.log (all raw samples). Earlier exploratory logs are retained
+but are not the final candidate's receipt. verification.json records hashes.
+
+Build OCOVR and OCUAFWPrecompiledTests in build-foveated, Release. Test targets
+OCUAFWRepairQueueTests / OCUAFWWorkQueueTests and the existing regressions live
+in build-foveated-input. The queue executables accept:
+  baseline.cpp candidate.cpp hardware|warp [--bench]
+Use --bench only with the whole-chain executable. Run GPU benchmarks in isolation.
+The existing regressions accept candidate.cpp --hardware|--warp.
+
+Candidate DLL SHA256:
+E63805216A1A28B45D17549BBED62F4ABBD13B6B026075404190CF96AE447924
+Accepted DLL SHA256:
+27393BFBE3710DBAFC100848C5BD315BFF9CA81A790ADF809045995D7FDFFFDF
+
+Deployment and next check
+-------------------------
+Deployed with the accepted CS 1.7.2 + AFW shader/companion baseline. The rejected
+CSX 3.20.1 integration is a separate unresolved compatibility issue and is not
+silently included here. The original AFW/DLSS/FSR checkpoint and turn-confirmed
+snapshot remain preserved.
+
+Verified deployment, Skyrim closed:
+- Replaced only game and Vortex openvr_api.dll with the candidate above.
+- Changed only aswEnabled=true -> false and afwEnabled=false -> true in the
+  live INI. Original pre-test DAPA settings are saved. Resolution, quality,
+  DLSS/FSR preferences, accepted shaders and companion remain unchanged.
+- All 27 protected live files and all 30 accepted snapshot files verified.
+  No shader caches were modified. Capture remains off, runtimeProfile remains 0.
+- Kit: C:/SteamLibrary2/steamapps/common/SkyrimVR/AFW-Work-Queues-20261110
+  deployment.json identifies both runtimes, before/after config and hashes.
+  evidence/ contains final logs, all raw benchmark samples and verification.json.
+  Report.txt is this report. Switch-Build.ps1 is hash-guarded and refuses to run
+  with Skyrim open or after unreviewed changes to the saved/runtime/config files.
+  Restore-Confirmed-AFW.cmd selects the accepted runtime with AFW enabled.
+  Use-Candidate-AFW.cmd returns to this candidate with AFW enabled.
+  Restore-Pre-Test-DAPA.cmd restores both original runtime and pre-test DAPA INI.
+  All three switch modes passed validation-only before and after deployment;
+  none was executed as a real switch. Native .NET SHA256 is used to avoid a
+  Windows PowerShell module-loading issue found during package validation.
+
+This is a candidate awaiting user validation, not a new accepted checkpoint.
+
+Next test: same save/scene at SteamVR 3560x3560. After settling, compare frame
+time with the prior 18 ms. Check stationary stereo, head movement, locomotion,
+thumbstick turns and release while continuing head motion. Briefly view moving
+NPCs, thin trees, hands and an open menu. Watch for new holes/black patches,
+hand artifacts or stereo separation. One normal run is sufficient; no capture,
+overlay, automatic phase changes or diagnostics are armed.
