@@ -1,0 +1,201 @@
+Community Shaders VR DLSS comparison -- 2026-11-08
+
+Scope and provenance
+--------------------
+Read-only investigation requested after restoring OCU's foliage motion helpers.
+No runtime, settings, companion, shader, or shader cache changed in this review.
+AFW baseline untouched. No claim of a newly validated foliage candidate.
+
+Remote: https://github.com/ParticleTroned/skyrim-community-shaders
+Branch: main-VR, verified live, pinned to
+e9897918ee80986564386852333aa6722bd73816
+Commit date: 2026-11-06 02:47:27 +0100
+Subject: fix(ui): initialize GPU identity without upscaling
+Source checkout: build-temporal/cs-main-vr-audit-20261109.
+The GitHub connector listed the branch/files but could not fetch the large
+Upscaling.cpp, so a shallow sparse source checkout was used for inspection.
+
+OCU runtime remains AB31F683...9FD49818, source ed843f8, original companion
+5E6D42E8...3109D. This is distinct from later experimental runtime/companion pairs.
+Active profile: K/Balanced; output motion enabled, sky extension enabled with
+radius 12, fallback render-grid dilation enabled (bypassed by output mode).
+
+The installed CS EncodeTexturesCS.hlsl was inspected separately. It already has
+the same depth/distance/motion selection policy described below, but not the new
+shared-depth tile or full-eye horizontal bounds. Its DLL version resource says
+1.7.2.0; this is not evidence that it matches current main-VR. Latest-source
+optimizations must not be attributed to the exact user's test binary.
+
+1. The reported performance comparison included different work
+-------------------------------------------------------------
+User explicitly confirmed CS foveated upscaling was enabled during the comparison.
+Saved CS SettingsUser.json also has foveatedVendorDispatch=true, center setting
+approximately 0.6, and periphery_taa_enable=false. That saved file now has CS
+upscaling disabled/native quality, so its quality setting is NOT a record of the
+earlier Balanced test. User testimony is the evidence for that run's mode.
+
+CS can encode cropped center regions, evaluate DLSS on those smaller regions,
+and use a separate periphery/composite path. OCU's current ordinary DLSS path
+evaluates the whole output of each eye. Equal Balanced input/output dimensions
+therefore do not establish equal SDK workload. This is a plausible substantial
+contributor to the reported ~2 ms difference, not a measured attribution.
+Do not interpret centerArea=0.6 as exactly 60% pixel workload; crop support,
+feathering, center geometry, fallback, and presentation policy also matter.
+
+Sources at pinned commit:
+src/Features/Upscaling.cpp:43279 (foveated selection), 43556 (encode regions),
+68394-68455 (per-eye cropped/full encode), 68515 onward (foveated/full fallback).
+features/Upscaling/Shaders/Upscaling/FoveatedPeripheryCS.hlsl.
+
+2. CS's foliage-relevant motion filter differs from both OCU filters
+-------------------------------------------------------------------
+features/Upscaling/Shaders/Upscaling/EncodeTexturesCS.hlsl:127-167:
+  Start from the current pixel's motion vector.
+  Inspect a 5x5 RENDER-pixel neighborhood, restricted to the same eye.
+  A donor must be closer than the CENTER depth AND have a larger squared
+  motion length than the best vector found so far.
+  Select the longest qualifying vector (not simply the nearest-depth donor).
+  Blend back toward the original motion near the camera:
+    nearFactor = smoothstep(10240, 0, linearDepth)
+    output = lerp(selectedDonor, original, nearFactor)
+
+The installed CS shader has this policy too. New main-VR adds reverse-Z-aware
+depth ordering and explicit per-eye halo boundaries.
+
+Why it may help foliage:
+  Camera translation commonly makes foreground branch motion exceed background
+  motion. The filter can extend this foreground motion onto neighboring sky OR
+  finite-distance backgrounds. Near-camera damping limits overreach there.
+  This is a mechanism/inference, not proof that it causes all observed quality.
+
+OCU comparison:
+  TemporalOutputMotion.h uses nearest-depth selection over 3x3 OUTPUT pixels,
+  plus radius-12 OUTPUT-pixel expansion only when the inner kernel is all sky.
+  TemporalMVDilation.h (older fallback) uses unconditional nearest-depth 5x5
+  RENDER-pixel selection. It has neither CS's motion-length condition nor its
+  near-distance blending. Simply setting dlssMotionDilation=true is not a CS
+  implementation; it is also bypassed while output-resolution mode is enabled.
+
+Limitations worth retaining in the experiment design:
+  Largest motion is a heuristic, not material/actor ownership. Rotation,
+  oppositely moving NPCs, stationary foregrounds, tracked actors, wind, and
+  multiple depth layers can violate the heuristic.
+  Blending two surface velocities yields a vector belonging to neither surface.
+  Radius 2 render pixels is ~3.45 output pixels at our 0.58 Balanced scale,
+  wider than our tight output kernel. Far-away NPC halos could return.
+  Sky-only assistance can be weakened by the smaller support. No guarantee
+  that CS's filter preserves the wide-sky improvement the user just confirmed.
+
+3. The strongest transferable optimization is the pass layout
+------------------------------------------------------------
+CS's EncodeTextures pass combines render-resolution motion filtering, mask
+preparation, and (VR variant) depth output into per-eye textures. Current main-VR
+loads a 12x12 depth tile for each 8x8 group, with a mandatory barrier before
+inactive lanes return. That is 144 shared depth loads for 64 output lanes,
+instead of independently reloading the same 25 depths for every pixel.
+CS sends render-grid motion and input extents to Streamline; constants mark it
+unjittered. It does not require OCU's full-output motion buffer or wide-sky row
+scratch in this normal filter path.
+
+OCU currently extracts depth, builds corrected native motion (also writing
+residual/fallback diagnostics), resolves output-grid motion, and for radius 12
+performs a separable sky-row search before NGX. The latter scratch textures and
+dispatches operate at output or mixed output/render dimensions.
+At scale 0.58, render pixels are ~33.6% of output pixels. This is a pixel-count
+comparison, NOT a 66% frame-time reduction estimate: shader work and DLSS differ.
+
+Earlier same-machine isolated OCU measurements (native-motion-profile-20261108)
+put radius-12 resolution/search at 0.185-0.451 ms/eye in synthetic scenes. The
+user's observed slowdown is credible, but these tests neither measure CS nor
+account for full-eye versus foveated SDK evaluation.
+
+Candidate design to investigate offline:
+  Keep the corrected tree shader and existing native/jitter contract.
+  Fuse render-resolution depth extraction, native-motion correction, and a
+  CS-style conditional filter; use shared depth tiles with eye-safe boundaries.
+  Avoid residual/fallback diagnostic writes in the normal production variant.
+  Feed render-grid motion with MVLowRes set; do not also run either existing
+  dilation or output-grid sky pass. Keep a reversible comparison switch.
+  Compare total preparation + NGX GPU time, not just a cheaper preparation pass.
+An alternative with less quality risk is optimizing the existing output-motion
+policy with shared/reused samples while preserving its output exactly. It may
+save less but avoids changing donor semantics.
+
+4. Masks are present, but are not a secret Model-K foliage fix
+------------------------------------------------------------
+EncodeTexturesCS.hlsl computes reactive = TAA-mask.x * 0.1 + TAA-mask.y, and
+uses normals/water-mask.z for transparency. Streamline.cpp:3298-3305 tags these
+as BiasCurrentColorHint and TransparencyHint, respectively. These are renderer
+signals, not a new explicit tree-ownership/history-rejection mask.
+
+NVIDIA's official DLSS SR guide 310.6.0, March 2026, section 3.15, explicitly
+discourages the current-color-bias buffer for newer models and identifies F as
+the supporting preset. It is not a supported way to fix Model K. Our included
+nvsdk_ngx_helpers.h also labels pInTransparencyMask unused/reserved. A bound
+resource alone does not establish that a model uses it.
+Official reference downloaded/read as text:
+https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf
+Local copy and extracted text are in the audit checkout directory.
+
+OpenCompositeInput implications: access to the game's TAA and material masks
+could be useful for FSR or our own carefully scoped classification, but spending
+another full pass to feed them to K is not justified by this review. The more
+valuable information would be trustworthy producer-stage depth/motion/material
+alignment, if needed by a measured filter experiment. Do not resurrect broad
+NPC redraw/background-recovery work to obtain it.
+
+5. Keep our tree producer corrections; do not replace Lighting wholesale
+-----------------------------------------------------------------------
+Current CS Lighting.hlsl computes previousInputPosition using previous wind,
+but the ordinary non-FUR_SHELLS transform still consumes inputPosition in its
+previous transform (lines 240-272). The code is suspicious for exactly the wind
+history issue already fixed in our installed shader, which uses the previous
+position. Runtime permutation coverage was not established in this audit.
+
+Latest CS Common/LightingAlpha.hlsli:61-72 uses fixed tree threshold 0.1 for VRS;
+our installed tree shader uses engine AlphaTestRefRS. The user already preferred
+the latter in earlier testing. Do not replace it based on this upstream source.
+
+CS MotionBlur.hlsli uses named unjittered current/previous VPs. That does NOT
+justify dropping OCU's jitter correction: our projection injection makes those
+engine matrices contain raster jitter in our runtime, previously checked against
+captures and independently reviewed (Claude response lines 229-231).
+
+6. Other comparison variables
+------------------------------
+Latest CS material mip formula is log2(render/output)-1. OCU uses log2(scale)
+plus configurable offsets. Current OCU DLSS offset is 0. Preserve the user-tested
+mip setting while testing motion policy; changing both obscures attribution.
+CS provides post-DLSS sharpening, but the saved CS sharpnessDLSS is 0, so it is
+not evidence that sharpening explained this user's result. Latest defaults are
+not a record of the installed/tested settings.
+Both systems can select K and use auto exposure. There is no special tree preset
+setting in the normal Streamline path inspected. Color-stage/HDR equivalence,
+vendor DLL identity, actual per-eye extents, and periphery treatment would need
+matching in a controlled speed comparison. Current VR code has multiple routes;
+do not claim CS always runs at a single pre/post-tonemap stage from this review.
+
+Recommended order
+-----------------
+1. Keep the restored foliage profile for normal play. Nothing to test right now
+   is required to accept the code findings.
+2. Separate the performance question: optional same-scene full-eye CS comparison
+   with foveation disabled would measure the integration gap more fairly.
+3. Offline compare raw render motion, old nearest-depth dilation, CS-style
+   conditional filtering, and current output+sky motion on branch/sky,
+   branch/mountain, wall reveals, and moving near/far NPC scenes. Include full
+   SDK time, halo/wake metrics, both eyes, and jittered stationary controls.
+4. Only deploy a fused render-grid candidate if it saves total GPU time without
+   giving back the foliage benefit or NPC silhouette quality.
+5. Consider optional foveated DLSS separately if matching CS's cost is a goal.
+   It reduces SDK workload; it is not a correction to temporal history and
+   requires crop-history continuity, stereo alignment, and periphery-quality
+   decisions. Preserve AFW paths and baselines throughout.
+
+Stable external code links
+--------------------------
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/features/Upscaling/Shaders/Upscaling/EncodeTexturesCS.hlsl
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling.cpp
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/src/Features/Upscaling/Streamline.cpp
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/package/Shaders/Lighting.hlsl
+https://github.com/ParticleTroned/skyrim-community-shaders/blob/e9897918ee80986564386852333aa6722bd73816/package/Shaders/Common/LightingAlpha.hlsli

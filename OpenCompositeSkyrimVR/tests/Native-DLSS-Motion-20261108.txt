@@ -1,0 +1,64 @@
+Native render-resolution DLSS motion profile -- 2026-11-08
+
+Request: remove moving-NPC workaround processing that may contribute to the
+approximately 2 ms Balanced-mode gap reported against Community Shaders DLSS.
+
+Installed state audited
+  Runtime AB31F683AD9ECF315403F6693DC9197A62AC4A44D67B2CE33BBD9C761FD49818
+  Corresponding source ed843f8151572b31e7595908f695c85dce7ba599.
+  Companion 5E6D42E854BE134AC5DC9D16864F7249893ADB9B915738818FEC26B73DA3109D.
+  This pair does not contain the later diagnostic/replay/wake-repair deployments.
+  No temporal capture or wake-trial request was armed.
+
+Active optional processing removed by configuration
+  dlssOutputResolutionMotion=false
+  dlssOutputMotionSkyExtension=false
+  dlssMotionDilation=false
+
+All three were previously true. Disabling only output-resolution motion would
+have re-enabled the older 5x5 render-resolution dilation fallback. Disable that
+as well. The sky search is part of the same output-motion helper. These settings
+skip its dispatches; no DLL rebuild or removal of archived experiments is needed.
+
+Retained
+  actorMV=true: BuildTemporalMotion uses this to accept the game's native TOTAL
+  motion, including animated actors. It is not a switch solely for synthetic
+  actor corrections. Turning it off would fall back to camera-only motion.
+  Native jitter removal, depth/camera fallback, and eye-private DLSS history.
+  DLSS K/Balanced (preset 1), current jitter, mip bias, and Lighting.hlsl.
+  Bias mask remains disabled (base=0 and edge boost=0).
+  AFW, FSR, companion, vendor DLLs, and AFW source are unchanged.
+
+Expected SDK path
+  Raw render-grid unjittered motion; normal MVLowRes flag (66 with AutoExposure).
+  No application motion expansion, sky extension, or custom mask dispatch.
+  DLSS still performs its own internal temporal processing.
+
+Deployment
+  OCU-Native-DLSS-Motion-20261108-233401/deployment.json in SkyrimVR records
+  separate backups of both INIs and protected-file hashes.
+  Game and Vortex INIs now match SHA256
+  113C394316CE1EFCBBA3FF9A8146F82888ADEC19805595C85B5AC14EF7260F29.
+  The game profile was the authority: the user had selected Balanced there;
+  the stale Vortex profile still said Performance. Both now retain Balanced.
+  Runtime, companion, shader, and vendor hashes verified unchanged.
+
+Offline validation
+  Existing OCUDlssContractTest: passed.
+  Existing production-wrapper OCUDlssGpuTest: passed, 29 evaluations, including
+  normal render-resolution motion and independent eye histories. This smoke
+  test is not a moving-NPC or Model-K quality benchmark.
+  Existing output-motion GPU cost harness: zero D3D11 debug errors.
+  At 2114x2114 -> 3644x3644, radius 12 measured 0.185-0.451 ms per eye across
+  synthetic foreground/mixed/sky scenes, 32 warm dispatches each. Roughly
+  0.37-0.90 ms for two eyes in isolation; excludes DLSS and gameplay contention.
+  This does not establish the cause of the full reported 2 ms difference or
+  predict net savings: DLSS also switches from output-grid to render-grid MVs.
+  Raw outputs: build-temporal/native-motion-profile-20261108/.
+
+Next in-game check
+  Same save, view, render/output sizes, Model K/Balanced, capture off. Compare
+  render frame time, moving NPC silhouettes/wakes, and thin branches against
+  sky/buildings while strafing. Foreground edges may regress because this
+  deliberately removes the helper that reduced the halo and branch trails.
+  No in-game performance or quality result is claimed yet.

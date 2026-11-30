@@ -1,0 +1,314 @@
+LATEST CONFIG -- DAPA enabled in live game INI, 2026-11-09, at user request.
+Merged runtime/companion unchanged. User had switched to AFW with upscalers off.
+aswEnabled=true; afwEnabled/renderSkip/nativeSceneDepth/nativeHands=false;
+AFW isolation/source diagnostic flags false. DAPA rotation1, translation0,
+locomotion1, warp1, depth1, nearFade0, edge3, autoNative=false, endSpike12,
+debug0/capturefalse. DLSS/FSR/DLAA retained OFF. Saved Vortex INI not changed.
+Verified game INI SHA256 32185ED6E58C5B173246CAB4D0DA065015CBF545F922E5564A030DFF143502FE.
+Exact pre-change INI and changed-key receipt: OCU-Unstable-Merged-20261109/dapa-config.json.
+Needs fresh game launch for companion DAPA hook selection. Runtime SSW/motion smoothing
+should be off for DAPA testing; external runtime setting was not changed or verified.
+LATEST DEPLOYMENT -- Merged Unstable 2f5b526 installed 2026-11-09 on user request.
+Runtime 6EC8BC466E5A2EB13FE00DEF81FF8EA0D6581CA37265C8F8960DB1B20C7A02CD;
+companion 067425431E5FF5AFD6687DA973CB2C65F6EC82B020E962060B1BD0704036E748.
+Both verified in game + Vortex. Settings/shaders/vendors unchanged; FSR .59/full-eye,
+shader-owned mip offset0, diagnostics off. No configurator deployment.
+Rollback: SkyrimVR/OCU-Unstable-Merged-20261109/Restore-Checkpoint.cmd (game closed).
+Switches runtime + companion in both locations; retains user settings.
+Active source: dlss-foveated worktree, codex/fsr-correctness. Read Unstable-Merge-20261109.txt.
+Original AFW/DLSS/FSR checkpoint and primary AFW worktree preserved. In-game test pending.
+LATEST -- Accepted AFW / DLSS / FSR checkpoint and local Unstable merge, 2026-11-09.
+Active worktree: C:\Users\JLWel\.codex\worktrees\dlss-foveated\Open-Composite-Unleashed-for-Skyrim-VR
+Active branch: codex/fsr-correctness. Checkpoint 0283080, tag codex/afw-dlss-fsr-checkpoint-20261109.
+Merged upstream/Unstable 3fa81b9 in merge commit 2f5b526. Tracked tree clean.
+Read tests/AFW-DLSS-FSR-Checkpoint-20261109.txt and tests/Unstable-Merge-20261109.txt there.
+Runtime, companion and configurator build; offline temporal/AFW/menu/DAPA/input checks pass.
+The merged build was NOT deployed. Installed runtime/INI/companion/shaders/vendor DLLs unchanged.
+Checkpoint kit: C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-AFW-DLSS-FSR-Checkpoint-20261109
+Current installed FSR offset0/shader-owned bias accepted as stopping point; motion audit OFF.
+Residual foliage/texture aliasing remains; no further headset tests requested for FSR tuning.
+Primary AFW worktree remains tracked-clean at dd80f73. No pushes.
+LATEST -- FSR sampling comparison selected2026-11-09.
+User repeatedrun: believes shader-ownedbias improved solidobjects/terrain maybe
+nearCS; strongstaticonfartrunks/foliage, neartrunksmorestable. Keepownershipfix.
+14:16run128samples nozero/nonfinite/copyerrors; archivedrun-1416inMotionPixelskit.
+CustomDLSSthinbranch/dilation/peripheralfilters NOTactiveinFSR; reactiveboosts0,
+postAAoff; sharedLightingenginealphacutoff. FSRinternalheuristicsnotruledout.
+New CONFIGONLYtrial: fsr3MipBiasOffset=0.00 (was-1), biasnowlog2(.59)=-.761;
+shaderownershipretainedtrue. Matches reviewedmain-VRFSRpolicy, notprovenexact
+installedCSbinarypolicy. Samplingstability/detailtradeoff, nothistoryfixclaim.
+fsr3MotionAudit=false: backgroundGPUcheckoff, neededdataalreadycollected.
+Runtimeunchanged2E820765... game+Vortex. GameINI DB1F23EE9AAA3D30B0DDAE6565434BDA591AB15D18D769DE276BACE7B94D2EB0.
+Kit OCU-FSR-Sampling-20261109: FSR-CSBias.cmd(current), FSR-Detailed.cmd(restores
+-1withauditstilloff), before.ini exactprior. Companion/shaders/vendors/CSunchanged.
+Read tests/FSR-Distant-Sampling-20261109.txt inactivedlss-foveatedworktree,
+branchcodex/fsr-correctness. Nexttestnormalrestart fartrunk/foliageslowheadturns,
+judgestationarydetailandterrain. No capture/timingsequence. Acceptancepending.
+
+LATEST LIVE MV RESULT -- 14:11-14:13 on2026-11-09.
+64samples/eye,576positions each:73,728 samples/stage, NO zero/nonfinite vectors
+in raw/prepared/SDK and NO prepared->SDK bit differences. MVs reach shared SDK
+input populated. All sample median camera errors below.04renderpx; medianofmedians
+~.008px. BUT late P90 residuals reach221pxleft/270pxright; localizedoutliers NOT
+explained/classified, do not claim all motion correct. First56samples/eye maxP90
+1.41/3.53px; >10px outliers start14:12:36.773right/37.573left.
+Probe window14:12:14.314-39.594 hit64cap; final head-still strafe likely NOTsampled.
+User did still ->slowheadturn15s ->strafe+turn5-10s ->strafeheadstill5-10s ->exit.
+Both new settings parsedTRUE and shader-ownedmip logconfirmed; CS consumesbias.
+User still sawstatic butdidnotjudge improvementmagnitude. Correctlyactivatedmip
+candidate NOT established as unchanged orfixed. No new deployment thisturn.
+Runtime2E820765... andINI951D3A88... unchanged. Source worktree dlss-foveated,
+branchcodex/fsr-correctness. Readupdated tests/FSR-Motion-Pixels-20261109.txt.
+Logs/CSV savedin OCU-FSR-Motion-Pixels-20261109/run-1411.log,run-1411-cs.log,
+run-1412-summary.csv. Next unresolved: finalcolor/depth/MV association, internal
+FSRrejection, localizedlateresiduals. No justificationforzeroMVrepair/blindtuning.
+
+LATEST -- bounded FSR live MV pixel check deployed 2026-11-09.
+User asks if MVs actually populated; approved small background GPU checks, no
+full-frame captures/overlay/blocking readback. Earlier no-diagnostics constraint
+superseded ONLY for this bounded probe. No live pixel result yet.
+IMPORTANT: previous mip candidate option appended under [configurator] ignored!
+14:01 run no improvement was NOT an active test. User informed. Corrected both
+options into global [] section and section-validated candidate/installed bytes.
+fsr3MipBiasViaShaders=true; fsr3MotionAudit=true. All other settings unchanged.
+Runtime2E8207656006FFA54404B2B78501ABD3202226E58FEE9D158461BA523EDDEF65
+in game+Vortex; INI951D3A88E2C4385B85C43ED7E6A8C09D118DEDD803FA1BB8E18F40443A33EE27.
+Implementation94b4bd4 in dlss-foveated/codex/fsr-correctness. Current report:
+OpenCompositeSkyrimVR/tests/FSR-Motion-Pixels-20261109.txt.
+Kit OCU-FSR-Motion-Pixels-20261109 backs up prior runtime+INI; Restore-Before.cmd
+restores exact prior (ignored-key) state. Companion/shaders/vendors/CS unchanged.
+Probe samples9x8x8 patches of raw/prepared/shared-SDK MV plus SDK depth.64max/eye,
+after120 stable frames, every30 until2010; six staging slots; MapDO_NOT_WAIT;
+no added flush/wait/shader. Reports zero/nonfinite/magnitude/hash/copy mismatch,
+normalization error and depth+camera predicted motion residual. No automaticfix.
+Eight stereo synthetic diagnostic cases passed. Real-wrapper160stereo frames
+emitted4 populated matching payload samples, both eyes, no copy discrepancy.
+Full temporal GPU suite and runtime build passed; primary AFW preserved.
+Next run: once scene visible3secstill,15secslowheadturns atrock/ground,5secstrafe;
+remain~30sec thenexit. Confirm configparse+shader-ownedlog and inspectFSR3 MV pixels.
+
+LATEST CANDIDATE -- FSR shader-owned mip bias deployed 2026-11-09.
+User: CS Balanced/full-eye has no rock/terrain/solid head-turn static; ours does.
+User asks whether history is rejected on headset movement: no ongoing full resets
+observed, but per-pixel rejection remains possible. GPU input alignment unproven.
+Actual OCU and CS logs both apply/consume -1.761 bias. Installed CS Lighting uses
+SampleBias with SharedData::MipBias, while OCU sampler hook adds MipLODBias.
+Offline PS GPU fixture confirms stacking for trilinear and anisotropic samplers.
+Candidate fsr3MipBiasViaShaders=true disables only the duplicate sampler override
+for native FSR; published shader bias stays -1.761. DLSS/DLAA/AFW/ASW excluded.
+Default is false for unverified shader stacks. No vendor, companion or shader edits.
+Runtime D9987E4778F24860599074DA80D8EA9EF88DC529D40BE5F6DF1709496AC50F11
+in game+Vortex. Game INI A07EE611AC6D731E8509EC7B2553E7603E099031173C574BEF8CB71F60C9BBB2.
+Other settings unchanged. Source implementation0057309 in dlss-foveated worktree,
+branch codex/fsr-correctness. See tests/FSR-Mip-Ownership-20261109.txt.
+Kit OCU-FSR-Mip-Ownership-20261109 has before/candidate, receipt and Restore-Before.cmd.
+Runtime Release build, GPU mip test and full temporal regression passed. Isolated
+CS newer DLL gave same reported metrics in all24 camera cases; vendor swap rejected.
+Next normal test: slow head turns at rock/terrain, then trees; compare stationary
+detail and head-still strafing. No capture/overlay. Live improvement not yet known.
+
+LATEST FSR RESULT -- alignment run 13:40-13:41 completed 2026-11-09.
+3,000 consecutive post-loading comparisons PER EYE, zero VP/origin/jitter
+mismatches; engine/XR rotation steps track through ~1.6 degrees/frame. Earlier
+loading-overlap window had two mismatch events/eye, one huge finite origin;
+not evidence for persistent gameplay grain. CPU checks cannot certify GPU pixels.
+Log archived in OCU-FSR-Alignment-20261109/alignment-run-1340.log.
+Source branch codex/fsr-correctness now 68824ad (tests/docs only since ecac734).
+Runtime still E57B2240... in game+Vortex, normal INI SHA48E751A2... unchanged.
+No new visual candidate deployed. DLSS accepted and primary AFW preserved.
+Offline 20-stream/1,280-dispatch rotation rejection sweep, including matched-speed
+translation, found no useful shading/accumulation/disocclusion tuning benefit.
+Velocity=0 reduces variation at major detail cost; do not repeat rejected trial.
+Full temporal GPU regression passed. Read active dlss-foveated worktree report:
+OpenCompositeSkyrimVR/tests/FSR-Frame-Alignment-CS-Review-20261109.txt.
+Next useful comparison is actual Community Shaders FSR Balanced/full eye versus
+our FSR, same scene and head rotation. Never enable both simultaneously. Disable
+CS foveation and FSR4 for comparison. No capture/overlay needed. CS currently OFF;
+settings were NOT switched this turn. Actual user file is
+Data/SKSE/Plugins/CommunityShaders/SettingsUser.json, not old CommunityShadersUSER.json.
+Installed CS logs v1-7-2-0, not asserted identical to reviewed main-VR e9897918.
+
+LATEST FSR BUILD -- passive CPU alignment observation deployed 2026-11-09.
+User: raw-native/custom-pass bypass did not improve head-turn static. Restored
+fsr3CameraMV=true, actorMV=true, velocityFactor=1. All tuning trials rejected.
+Game INI byte-exact baseline SHA48E751A2..., Vortex settings unchanged.
+Active source dlss-foveated worktree / codex/fsr-correctness, ecac734.
+Runtime E57B2240D04AE2D3EE7D9F623F72C4AEC7D0412A7E79D361C7E07A9A9665C20C
+deployed game+Vortex. Kit C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-FSR-Alignment-20261109
+Adds FSR-native CPU metadata association checks once/600 eye submissions. No
+quality changes, GPU readback/pass, captures, overlays or save hitch. Expected
+to look unchanged. Next normal run: slow head turns/strafe 15-20sec, exit, read
+FSR3 alignment/status lines. These cannot prove GPU pixel/frame correspondence.
+Config query answered: fsr3JitterCancellation is ignored compatibility entry;
+actual SDK cancellation follows MV source (now logged). fsr3CamMVSource obsolete.
+Reviewed ParticleTroned/main-VR pinned e9897918: producer-time temporal snapshots
+are useful precedent; no generic extra FSR head-rotation correction. CS legacy
+HDR color-mode flags gave no meaningful offline improvement; not adopted.
+Read active tests/FSR-Frame-Alignment-CS-Review-20261109.txt. Full GPU regression,
+metadata positive/negative controls, color-mode provider tests passed. AFW dd80f738
+and DLSS complete tag c3ab789 preserved; companion/shaders/vendors unchanged.
+
+PRIOR FSR COMPARISON -- custom motion pass BYPASSED 2026-11-09.
+User: velocity-factor zero may soften, does not improve head-turn static. Restored
+fsr3VelocityFactor=1.00. actorMV=true. New comparison ONLY fsr3CameraMV=false:
+BuildTemporalMotion returns early; FSR receives native vectors, SDK automatically
+cancels jitter. This actually bypasses our custom pass; earlier camera-only test
+did not. Camera compensation/frame association has NOT been fully ruled out.
+Runtime remains 9FBE7349... (8ae0fed), source/tests/docs now d32e841 on
+codex/fsr-correctness in dlss-foveated worktree. New raw-MV real-provider rotation
+tests passed; historical metadata aligns jitter/previous VP, but not current FSR.
+Kit C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-FSR-Motion-Bypass-20261109
+Restore-Normal-Motion.cmd restores fsr3CameraMV=true before DLSS tests.
+No capture/overlay; no DLL, shader, companion or Vortex settings changes.
+Next: user compare head-turn static. Read active FSR-Rotation-Followup-20261109.txt.
+
+PRIOR FSR COMPARISON -- velocity-factor zero selected 2026-11-09.
+Camera-only test: user reports added NPC trails, no improvement to head-turn
+static. Restored actorMV=true. Then changed ONLY fsr3VelocityFactor=1.00 -> 0.00
+in game INI to test provider motion-dependent history weighting. Not a default.
+Runtime stays 9FBE7349... (8ae0fed). Source/docs now ce5b3a3 on codex/fsr-correctness
+in the dlss-foveated worktree. No companion/shader/runtime/Vortex settings change.
+Latest 13:15 run had matching dt in both eyes, no repeated gameplay failures;
+one reset increment near end, otherwise stable. No new clock fix justified.
+Kit C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-FSR-History-Comparison-20261109
+Restore-Default-History.cmd restores velocity factor 1, preserving other settings.
+Test head-turn grain, detail softness and NPC/wall-edge trails. No capture.
+Zero already tested offline: reduced temporal fluctuations but worse analytic
+reconstruction MSE; this live comparison determines relevance, not a claimed fix.
+Read active tests/FSR-Rotation-Followup-20261109.txt updated top section.
+
+PRIOR FSR COMPARISON -- camera-only motion selected 2026-11-09.
+User reports static on head rotation, clear head-still strafing. 13:05 normal-run
+counters show stable successful accumulation after loading, no new failures/resets.
+Active source still dlss-foveated worktree, codex/fsr-correctness, now 767d348.
+Runtime remains 8ae0fed / SHA 9FBE7349...; no new production code this follow-up.
+Only game INI actorMV changed true -> false for one static-scene comparison;
+fsr3CameraMV remains true, all quality settings unchanged. This removes native
+object motion and uses depth/camera reconstruction. NOT a permanent fix.
+Kit C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-FSR-Rotation-Comparison-20261109
+Use-Native-Motion.cmd restores actorMV=true before DLSS or judging moving NPCs.
+Vortex settings, runtime, companion and shaders unchanged. No capture enabled.
+Next user test: static trees/ground while head turns; compare static amount.
+Read active tests/FSR-Rotation-Followup-20261109.txt for evidence/limitations.
+Actual shader yaw/pitch regression and full GPU suite passed. Do not add camera
+rotation to native total MV without evidence; historical native/camera match.
+
+PRIOR FSR CANDIDATE -- deployed and verified 2026-11-09.
+Active source: .codex/worktrees/dlss-foveated/Open-Composite-Unleashed-for-Skyrim-VR
+Branch codex/fsr-correctness, commit 8ae0fed330e448038c880e52ad2d405561cbb908.
+Runtime SHA256 9FBE73492A7EE6DC93D50D9126E937A59E0C0D6919C23DCE58EB77F2280751FB.
+Kit: C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-FSR-Correctness-20261109
+Runtime-only game + Vortex deployment. INIs, companion, shaders, vendors unchanged.
+Native FSR stereo timing/readiness fixes, zero reactive work bypass, bounded CPU logs.
+Offline real-provider tests passed. Head-motion grain root cause NOT yet established.
+Next: normal gameplay comparison (turning vs leaning vs head-still strafing), no capture.
+Full report in active worktree: OpenCompositeSkyrimVR/tests/FSR-Correctness-20261109.txt.
+DLSS completion tag and primary AFW dd80f738 preserved. Do not deploy from this old
+temporal worktree; its binaries are not the current accepted DLSS/FSR line.
+
+DLSS COMPLETE -- user accepted 2026-11-09.
+Tag: codex/dlss-complete-20261109 -> c3ab78919ca87393f6732158c7a28c0d8277d31c.
+Checkpoint: C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-DLSS-Complete-20261109
+Runtime/companion/lighting and DLSS profile backed up; current handoff INI saved separately.
+Active configuration left unchanged. User is moving on to FSR testing. Preserve DLSS baseline.
+See active worktree tests/DLSS-Complete-20261109.txt.
+
+LATEST: conservative peripheral UI raster coverage, 2026-11-09
+Active source: dlss-foveated worktree, c3ab78919ca87393f6732158c7a28c0d8277d31c.
+Kit: C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-DLSS-Peripheral-Raster-20261109
+Runtime: 873258E03A93E51CE247DBCD382A95474F71C626E26F9EC41D6FD31DB946EDEC
+Companion still 86E83B5E..., INI still 246CC010...; primary AFW baseline preserved.
+09:20-09:23 run observer attached, but temporal AA remained spatial-fallback
+because UI boundary=raster. User reports residual flicker on plant shadows.
+BeforeNative now accepts conservative solid-raster cull/scissor/default coverage;
+AFW exact replacement remains strict. 69,659 UI hardware checks; shadow-pattern
+variance .0276137 of spatial fixture; existing hand/UI and NGX tests passed.
+No shader/history tuning, companion update or capture. Next normal game run must
+establish BOTH UI/player readiness and active=1. Do not presume live activation.
+Report: tests/DLSS-Peripheral-Coverage-Raster-20261109.txt in active worktree.
+
+--- Earlier deployment history ---
+LATEST: protected peripheral AA native startup repair, 2026-11-09
+Active source: dlss-foveated worktree, commit 3cad7a835764573f87ec7b9fc941e03ce4c25854.
+Kit: C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-DLSS-Peripheral-Native-20261109
+Runtime: 3AE176FE28E4BBBF8261C7975E5AF43DE1B8EF711DEAFB20D5D6625BF8A4059D
+Companion: 86E83B5E7680EF38A990E64E93072A47CAE12C98238E467C7B9BF54110991D78
+INI unchanged: 246CC0103B10C2B57C87D4D327F88B5A6F8AC8C15CD607EDAFAD9F194222B2F9
+Native right-first UI validation and passive observer startup fixed. The earlier
+protection run actually stayed spatial-fallback. Installed old companion lacked
+SourceInputsSubmit; deployed rebuilt checked-in AFW companion source, with original
+5E6D42... backed up in kit. No later NPC diagnostics included. Primary AFW clean.
+Hardware UI/menu/body/NGX and hook lifecycle tests passed. No captures/markers.
+Actual native protected temporal activation still awaits an ordinary game run:
+look for UI=1 player=1 and 'DLSS peripheral temporal: eye=0/1 active=1'.
+Report: active worktree tests/DLSS-Peripheral-Native-Startup-20261109.txt.
+Restore-Before.cmd restores runtime, companion and settings in game and Vortex.
+
+--- Earlier deployment history ---
+LATEST: HAND/UI PROTECTION DEPLOYED -- 2026-11-09
+Active foveated worktree branch codex/dlss-foveated-comparison now HEAD 2fbb7ae873f2a7fbf03a476eb92337f030dde3b6.
+Runtime SHA256 408126D432A9CF41638A482F636BEA9741AD723F02B52750939824CC3B89AB9D (game + Vortex).
+INI unchanged: 34DF43A215DE007FA09470469ED97D039D7341F7DDA8C72CFD883C3E849A215B.
+Kit: C:/SteamLibrary2/steamapps/common/SkyrimVR/OCU-DLSS-Peripheral-Protection-20261109.
+Report: OpenCompositeSkyrimVR/tests/DLSS-Peripheral-Protection-20261109.txt in the dlss-foveated worktree.
+Current + previous renderer-owned player/UI coverage excluded from temporal history. Missing coverage falls back to spatial periphery.
+Companion, tree shader, vendor libraries and AFW baseline unchanged. No headset captures/diagnostics armed/requested.
+User had confirmed trees looked good but hands/UI made large trails; this candidate fixes the synthetic wrong-motion wake offline. Actual game coverage availability is unverified; passive log 'DLSS peripheral coverage' reports readiness.
+Older handoff entries below are historical.
+LATEST DEPLOYMENT UPDATE -- 2026-11-09
+Peripheral temporal AA is implemented, offline validated, deployed and enabled.
+Active source worktree remains .codex/worktrees/dlss-foveated/Open-Composite-Unleashed-for-Skyrim-VR.
+Branch codex/dlss-foveated-comparison; commit 028ce9fabe5d50b161ade084db1132d2198bf1a7.
+Game and Vortex runtime: B51862F5AC655FC41002B7AF3B3300F737B2F54C792F0A8BD81C83BE2E684D09.
+Active INI: 34DF43A215DE007FA09470469ED97D039D7341F7DDA8C72CFD883C3E849A215B.
+Kit: C:/SteamLibrary2/steamapps/common/SkyrimVR/OCU-DLSS-Peripheral-Temporal-20261109.
+Read deployment.json and final-verification.json there for backups/protected hashes.
+Detailed implementation and offline validation: OpenCompositeSkyrimVR/tests/DLSS-Peripheral-Temporal-20261109.txt in the active worktree.
+User requested NO IN-HEADSET DIAGNOSTICS. No capture is armed and none is needed/requested.
+Temporal periphery favors foliage coverage stability over aggressive ghost rejection;
+sharp DLSS center, original foliage helpers, Model K/Balanced and AFW baseline are retained.
+Use-Spatial-Periphery.cmd in the new kit restores prior improved spatial behavior;
+Use-Foveated.cmd re-enables temporal periphery. Exit game/configurator before switching.
+Old deployment notes below are historical, not current state.
+Current deployment handoff -- 2026-11-09
+
+User requested optional foveation while retaining the successful foliage helpers.
+Implemented in isolated source worktree:
+C:\Users\JLWel\.codex\worktrees\dlss-foveated\Open-Composite-Unleashed-for-Skyrim-VR
+Branch codex/dlss-foveated-comparison, HEAD ed5488f.
+Runtime source commit b9f8c775d338a8c27ef0cfd4d178e76619f61c78, based directly on
+ed843f8 (the AB31 runtime), not later experimental NPC companion/runtime pairs.
+ed5488f fixes only the PowerShell switch-script default directory.
+
+Installed game + Vortex runtime SHA256:
+69BE962A286F7788447A5BABD29EE53F497E4C1B767A8EB5AC76D92D35D3D618
+Active INI SHA256:
+9E6E31EE33B942E26DA63216497B06C2B9274371A0F40692FC1725F861B2F6A5
+
+Deployment kit:
+C:\SteamLibrary2\steamapps\common\SkyrimVR\OCU-DLSS-Foveated-20261109
+deployment.json records snapshots, source, hashes, and protected companions.
+final-verification.json confirms actual Windows PowerShell switching FullEye ->
+Foveated restored the exact active profile. Both .cmd controls use the same DLL.
+Previous AB31 runtime/settings backed up in kit/before. No capture armed.
+
+Active: dlssFoveated=true, centerScale=.60, feather=.05, horizontalScale=1.0.
+Preserved: Model K/Balanced, output-resolution motion, sky extension radius 12,
+mip settings, Lighting.hlsl 0772BF93..., companion 5E6D42E8..., vendor DLLs.
+Original AFW checkout tracked files unchanged, HEAD dd80f738....
+
+Offline: full Release build passed, contract and existing NGX GPU tests passed,
+new GPU/real-NGX geometry, stereo, motion, jitter, history, transition tests passed
+with zero D3D11 debug errors. Initial full/foveated stereo 4.734/3.498 ms;
+post-build benchmark 4.680/3.335 ms at 2114 -> 3644 per eye. Synthetic only.
+Crop 1496 -> 2579, about 50.09% of full output pixels through NGX. Full-eye
+foliage preparation remains; only SDK coverage is reduced, followed by composite.
+
+The ordinary temporal capture helper intentionally selects full-eye DLSS because
+its metadata cannot describe the cropped SDK evaluation. Do not arm that helper
+for this performance test. OpenXR screenshot function is fine. Ask for normal
+gameplay timing and quality feedback first.
+
+Detailed implementation/testing report is in the isolated worktree at
+OpenCompositeSkyrimVR/tests/DLSS-Foveated-Comparison-20261109.txt and copied into
+the game deployment kit. Runtime logs include 'DLSS foveation' crop/active records.
